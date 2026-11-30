@@ -28,4 +28,6 @@ The authorized bootstrap commit was placed on the previously empty `main`. Work 
 
 The Debian prototype build and extracted launcher were verified locally on Debian 13. The package CI runs install, launch, removal, and uploads the unsigned prototype with its checksum. See [distribution.md](docs/distribution.md).
 
-Next, finish the native macOS smoke investigation and establish the first measured baseline before choosing the next capture change.
+The [first benchmark](docs/benchmark-results.md) persisted every measured response at 250 requests/s in three short trials. Under the 32-client workload, the proxy delivered 42.8–54.4% of direct response throughput and the project missed 7,159 of 13,390 successful responses. The harness separates client errors from missing successful responses. Burp performance, long-run memory, and release thresholds remain open.
+
+Next, reproduce and isolate queue saturation and worker admission drops. Record them separately, batch transactional writes under load, and rerun the same harness. Continue the macOS smoke investigation in parallel.

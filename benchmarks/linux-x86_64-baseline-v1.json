@@ -1,0 +1,1051 @@
+{
+  "environment": {
+    "clock": "namespace(implementation='clock_gettime(CLOCK_MONOTONIC)', monotonic=True, adjustable=False, resolution=1e-09)",
+    "cpu": "AMD EPYC 9V74 80-Core Processor",
+    "filesystem": "ext4\next4",
+    "git_commit": "f82fd4152867414650ab42d0ea743fc37af76863",
+    "harness_sha256": "65e1e30276ddb8ee021015a9de4bf922da3ee338598015c93b457c9fdcc97ccf",
+    "host_memory": "10206472 kB",
+    "logical_cpu_count": 9,
+    "machine": "x86_64",
+    "os": "Linux-6.18.57-x86_64-with-glibc2.41",
+    "product_file_sha256": {
+      "wiresift/__init__.py": "05e927a657a09fe89e2f40390bc9849849c8df11699214a95579305ebc2cf593",
+      "wiresift/__main__.py": "fa08b956ee12c1ebdfe46aff14cc29ef31faeb940382e270cc1b996c8ad779b0",
+      "wiresift/capture.py": "709f8a8f5b654240cb95753beb4df848fcb7763a056cc7641f787b3ec62b3e72",
+      "wiresift/l10n.py": "61ada273c3c0fa7ac47ae41e08403a2fe511b887fe642b088deb80ccb5c00af7",
+      "wiresift/model.py": "91bb1a9e21c91356086b938b81e73f59e6250ea61c1b2c8192b819779b0c3d2c",
+      "wiresift/project.py": "8b17faa9d6128cffd310cb82ebb8d4205cc8c90f78edf1affec09d5c728da100",
+      "wiresift/proxy.py": "ec49832e005b6ffa4a5649d9930716ed58d09a1ff3b2e9964072bf64784f0448",
+      "wiresift/relay.py": "f016c480dfb7dc7014f8fb8f61e76417feb5658a5ebc7721c12ef33c69c0539e",
+      "wiresift/ui.py": "50597a8c0758fa12ff06bc41716e8852884c2a6d2be3e9cd8a38ed800ec7421a"
+    },
+    "product_tree_status": null,
+    "python": "3.12.14",
+    "sqlite": "3.53.1"
+  },
+  "fixture": {
+    "host": "127.0.0.1",
+    "http_version": "HTTP/1.1",
+    "latency_response_bytes": 16384,
+    "latency_workers": 32,
+    "max_pending_requests": 64,
+    "preview_limit_bytes": 16384,
+    "proxy_worker_limit": 16,
+    "request_bytes": 1024,
+    "request_timeout_seconds": 3,
+    "reuse_connections": false,
+    "throughput_response_bytes": 65536
+  },
+  "fixture_version": "http-loopback-v1",
+  "profile": "baseline",
+  "results": {
+    "latency": [
+      {
+        "comparison": {
+          "added_latency_ms": {
+            "p50": 0.406902,
+            "p95": 0.405461,
+            "p99": 0.841644
+          },
+          "throughput_percent_of_direct": 99.99916547330263
+        },
+        "direct": {
+          "client_errors": {},
+          "completed": 2000,
+          "elapsed_seconds": 8.000276449,
+          "latency_histogram_ms": {
+            "<0.25": 0,
+            "<0.5": 0,
+            "<1": 1854,
+            "<1024": 0,
+            "<128": 0,
+            "<16": 0,
+            "<2": 114,
+            "<256": 0,
+            "<32": 0,
+            "<4": 28,
+            "<512": 0,
+            "<64": 0,
+            "<8": 4,
+            ">=1024": 0
+          },
+          "latency_ns": {
+            "p50": 747334,
+            "p95": 1132607,
+            "p99": 2679329
+          },
+          "mode": "direct",
+          "offered": 2000,
+          "payload_bytes": 32768000,
+          "payload_mib_per_second": 3.9061150198011116,
+          "warmup": {
+            "client_errors": {},
+            "completed": 500,
+            "elapsed_seconds": 2.000215545,
+            "latency_histogram_ms": {
+              "<0.25": 0,
+              "<0.5": 0,
+              "<1": 449,
+              "<1024": 0,
+              "<128": 0,
+              "<16": 0,
+              "<2": 43,
+              "<256": 0,
+              "<32": 0,
+              "<4": 7,
+              "<512": 0,
+              "<64": 0,
+              "<8": 1,
+              ">=1024": 0
+            },
+            "latency_ns": {
+              "p50": 776993,
+              "p95": 1099994,
+              "p99": 2682447
+            },
+            "offered": 500,
+            "payload_bytes": 8192000,
+            "payload_mib_per_second": 3.9058290590377345
+          }
+        },
+        "order": [
+          "direct",
+          "proxy"
+        ],
+        "proxy": {
+          "client_errors": {},
+          "completed": 2000,
+          "elapsed_seconds": 8.000343214,
+          "latency_histogram_ms": {
+            "<0.25": 0,
+            "<0.5": 0,
+            "<1": 9,
+            "<1024": 0,
+            "<128": 0,
+            "<16": 6,
+            "<2": 1933,
+            "<256": 0,
+            "<32": 2,
+            "<4": 43,
+            "<512": 0,
+            "<64": 0,
+            "<8": 7,
+            ">=1024": 0
+          },
+          "latency_ns": {
+            "p50": 1154236,
+            "p95": 1538068,
+            "p99": 3520973
+          },
+          "mode": "proxy",
+          "offered": 2000,
+          "payload_bytes": 32768000,
+          "payload_mib_per_second": 3.9060824222284416,
+          "persistence": {
+            "persisted_duplicates": 0,
+            "persisted_measured_rows": 2000,
+            "persisted_without_success": 0,
+            "project_bytes": 46104576,
+            "session_including_warmup": {
+              "failed": 0,
+              "saved": 2500,
+              "skipped": 0,
+              "writer_failed": false
+            },
+            "successful_unpersisted": 0
+          },
+          "warmup": {
+            "client_errors": {},
+            "completed": 500,
+            "elapsed_seconds": 2.000293036,
+            "latency_histogram_ms": {
+              "<0.25": 0,
+              "<0.5": 0,
+              "<1": 0,
+              "<1024": 0,
+              "<128": 0,
+              "<16": 2,
+              "<2": 477,
+              "<256": 0,
+              "<32": 0,
+              "<4": 18,
+              "<512": 0,
+              "<64": 0,
+              "<8": 3,
+              ">=1024": 0
+            },
+            "latency_ns": {
+              "p50": 1219104,
+              "p95": 1958538,
+              "p99": 3801411
+            },
+            "offered": 500,
+            "payload_bytes": 8192000,
+            "payload_mib_per_second": 3.905677747907732
+          }
+        }
+      },
+      {
+        "comparison": {
+          "added_latency_ms": {
+            "p50": 0.43038,
+            "p95": -0.88289,
+            "p99": -26.713788
+          },
+          "throughput_percent_of_direct": 100.01469923851249
+        },
+        "direct": {
+          "client_errors": {},
+          "completed": 2000,
+          "elapsed_seconds": 8.001549612,
+          "latency_histogram_ms": {
+            "<0.25": 0,
+            "<0.5": 0,
+            "<1": 1728,
+            "<1024": 0,
+            "<128": 3,
+            "<16": 16,
+            "<2": 150,
+            "<256": 0,
+            "<32": 21,
+            "<4": 47,
+            "<512": 0,
+            "<64": 17,
+            "<8": 18,
+            ">=1024": 0
+          },
+          "latency_ns": {
+            "p50": 733825,
+            "p95": 2617071,
+            "p99": 30588567
+          },
+          "mode": "direct",
+          "offered": 2000,
+          "payload_bytes": 32768000,
+          "payload_mib_per_second": 3.9054935000508,
+          "warmup": {
+            "client_errors": {},
+            "completed": 500,
+            "elapsed_seconds": 2.001335368,
+            "latency_histogram_ms": {
+              "<0.25": 0,
+              "<0.5": 0,
+              "<1": 426,
+              "<1024": 0,
+              "<128": 0,
+              "<16": 3,
+              "<2": 39,
+              "<256": 0,
+              "<32": 6,
+              "<4": 11,
+              "<512": 0,
+              "<64": 14,
+              "<8": 1,
+              ">=1024": 0
+            },
+            "latency_ns": {
+              "p50": 768521,
+              "p95": 3520688,
+              "p99": 53397352
+            },
+            "offered": 500,
+            "payload_bytes": 8192000,
+            "payload_mib_per_second": 3.903643599626827
+          }
+        },
+        "order": [
+          "proxy",
+          "direct"
+        ],
+        "proxy": {
+          "client_errors": {},
+          "completed": 2000,
+          "elapsed_seconds": 8.000373618,
+          "latency_histogram_ms": {
+            "<0.25": 0,
+            "<0.5": 0,
+            "<1": 6,
+            "<1024": 0,
+            "<128": 0,
+            "<16": 7,
+            "<2": 1912,
+            "<256": 0,
+            "<32": 1,
+            "<4": 64,
+            "<512": 0,
+            "<64": 0,
+            "<8": 10,
+            ">=1024": 0
+          },
+          "latency_ns": {
+            "p50": 1164205,
+            "p95": 1734181,
+            "p99": 3874779
+          },
+          "mode": "proxy",
+          "offered": 2000,
+          "payload_bytes": 32768000,
+          "payload_mib_per_second": 3.9060675778554623,
+          "persistence": {
+            "persisted_duplicates": 0,
+            "persisted_measured_rows": 2000,
+            "persisted_without_success": 0,
+            "project_bytes": 46104576,
+            "session_including_warmup": {
+              "failed": 0,
+              "saved": 2500,
+              "skipped": 0,
+              "writer_failed": false
+            },
+            "successful_unpersisted": 0
+          },
+          "warmup": {
+            "client_errors": {},
+            "completed": 500,
+            "elapsed_seconds": 2.000202063,
+            "latency_histogram_ms": {
+              "<0.25": 0,
+              "<0.5": 0,
+              "<1": 5,
+              "<1024": 0,
+              "<128": 0,
+              "<16": 0,
+              "<2": 483,
+              "<256": 0,
+              "<32": 0,
+              "<4": 8,
+              "<512": 0,
+              "<64": 0,
+              "<8": 4,
+              ">=1024": 0
+            },
+            "latency_ns": {
+              "p50": 1112364,
+              "p95": 1429516,
+              "p99": 3242844
+            },
+            "offered": 500,
+            "payload_bytes": 8192000,
+            "payload_mib_per_second": 3.9058553855716123
+          }
+        }
+      },
+      {
+        "comparison": {
+          "added_latency_ms": {
+            "p50": 0.636487,
+            "p95": 1.565845,
+            "p99": -7.069402
+          },
+          "throughput_percent_of_direct": 99.97928873275812
+        },
+        "direct": {
+          "client_errors": {},
+          "completed": 2000,
+          "elapsed_seconds": 8.001116959,
+          "latency_histogram_ms": {
+            "<0.25": 0,
+            "<0.5": 1,
+            "<1": 1873,
+            "<1024": 0,
+            "<128": 0,
+            "<16": 11,
+            "<2": 64,
+            "<256": 0,
+            "<32": 11,
+            "<4": 27,
+            "<512": 0,
+            "<64": 3,
+            "<8": 10,
+            ">=1024": 0
+          },
+          "latency_ns": {
+            "p50": 679290,
+            "p95": 1188810,
+            "p99": 11725034
+          },
+          "mode": "direct",
+          "offered": 2000,
+          "payload_bytes": 32768000,
+          "payload_mib_per_second": 3.9057046859999534,
+          "warmup": {
+            "client_errors": {},
+            "completed": 500,
+            "elapsed_seconds": 2.000284885,
+            "latency_histogram_ms": {
+              "<0.25": 0,
+              "<0.5": 0,
+              "<1": 454,
+              "<1024": 0,
+              "<128": 0,
+              "<16": 1,
+              "<2": 23,
+              "<256": 0,
+              "<32": 0,
+              "<4": 15,
+              "<512": 0,
+              "<64": 0,
+              "<8": 7,
+              ">=1024": 0
+            },
+            "latency_ns": {
+              "p50": 682303,
+              "p95": 1840087,
+              "p99": 4391555
+            },
+            "offered": 500,
+            "payload_bytes": 8192000,
+            "payload_mib_per_second": 3.905693663230375
+          }
+        },
+        "order": [
+          "direct",
+          "proxy"
+        ],
+        "proxy": {
+          "client_errors": {},
+          "completed": 2000,
+          "elapsed_seconds": 8.002774435,
+          "latency_histogram_ms": {
+            "<0.25": 0,
+            "<0.5": 0,
+            "<1": 13,
+            "<1024": 0,
+            "<128": 0,
+            "<16": 5,
+            "<2": 1785,
+            "<256": 0,
+            "<32": 0,
+            "<4": 174,
+            "<512": 0,
+            "<64": 0,
+            "<8": 23,
+            ">=1024": 0
+          },
+          "latency_ns": {
+            "p50": 1315777,
+            "p95": 2754655,
+            "p99": 4655632
+          },
+          "mode": "proxy",
+          "offered": 2000,
+          "payload_bytes": 32768000,
+          "payload_mib_per_second": 3.904895765064757,
+          "persistence": {
+            "persisted_duplicates": 0,
+            "persisted_measured_rows": 2000,
+            "persisted_without_success": 0,
+            "project_bytes": 46104576,
+            "session_including_warmup": {
+              "failed": 0,
+              "saved": 2500,
+              "skipped": 0,
+              "writer_failed": false
+            },
+            "successful_unpersisted": 0
+          },
+          "warmup": {
+            "client_errors": {},
+            "completed": 500,
+            "elapsed_seconds": 2.000495687,
+            "latency_histogram_ms": {
+              "<0.25": 0,
+              "<0.5": 0,
+              "<1": 1,
+              "<1024": 0,
+              "<128": 0,
+              "<16": 3,
+              "<2": 480,
+              "<256": 0,
+              "<32": 3,
+              "<4": 11,
+              "<512": 0,
+              "<64": 0,
+              "<8": 2,
+              ">=1024": 0
+            },
+            "latency_ns": {
+              "p50": 1162094,
+              "p95": 1693392,
+              "p99": 8440230
+            },
+            "offered": 500,
+            "payload_bytes": 8192000,
+            "payload_mib_per_second": 3.9052821012155476
+          }
+        }
+      }
+    ],
+    "memory": {
+      "capture_process_rss_kib": {
+        "maximum": 23100,
+        "p95": 23100,
+        "samples": [
+          22768,
+          22796,
+          22848,
+          22868,
+          22896,
+          22908,
+          22960,
+          22988,
+          23012,
+          23024,
+          23028,
+          23036,
+          23040,
+          23048,
+          23064,
+          23072,
+          23076,
+          23080,
+          23100,
+          23100
+        ]
+      },
+      "client_errors": {},
+      "completed": 2000,
+      "elapsed_seconds": 20.000483027,
+      "latency_histogram_ms": {
+        "<0.25": 0,
+        "<0.5": 0,
+        "<1": 0,
+        "<1024": 0,
+        "<128": 0,
+        "<16": 11,
+        "<2": 1741,
+        "<256": 0,
+        "<32": 8,
+        "<4": 206,
+        "<512": 0,
+        "<64": 0,
+        "<8": 34,
+        ">=1024": 0
+      },
+      "latency_ns": {
+        "p50": 1387622,
+        "p95": 3338062,
+        "p99": 7344538
+      },
+      "mode": "proxy",
+      "offered": 2000,
+      "payload_bytes": 32768000,
+      "payload_mib_per_second": 1.5624622644269899,
+      "persistence": {
+        "persisted_duplicates": 0,
+        "persisted_measured_rows": 2000,
+        "persisted_without_success": 0,
+        "project_bytes": 40570880,
+        "session_including_warmup": {
+          "failed": 0,
+          "saved": 2200,
+          "skipped": 0,
+          "writer_failed": false
+        },
+        "successful_unpersisted": 0
+      },
+      "warmup": {
+        "client_errors": {},
+        "completed": 200,
+        "elapsed_seconds": 2.000351348,
+        "latency_histogram_ms": {
+          "<0.25": 0,
+          "<0.5": 0,
+          "<1": 0,
+          "<1024": 0,
+          "<128": 0,
+          "<16": 0,
+          "<2": 163,
+          "<256": 0,
+          "<32": 2,
+          "<4": 26,
+          "<512": 0,
+          "<64": 1,
+          "<8": 8,
+          ">=1024": 0
+        },
+        "latency_ns": {
+          "p50": 1474685,
+          "p95": 4009510,
+          "p99": 17530369
+        },
+        "offered": 200,
+        "payload_bytes": 3276800,
+        "payload_mib_per_second": 1.5622255575873962
+      }
+    },
+    "throughput": [
+      {
+        "comparison": {
+          "added_latency_ms": {
+            "p50": -0.894505,
+            "p95": -2.280241,
+            "p99": 993.271378
+          },
+          "throughput_percent_of_direct": 54.38629018960825
+        },
+        "direct": {
+          "client_errors": {},
+          "completed": 7454,
+          "elapsed_seconds": 5.015817723,
+          "latency_histogram_ms": {
+            "<0.25": 0,
+            "<0.5": 0,
+            "<1": 0,
+            "<1024": 0,
+            "<128": 38,
+            "<16": 21,
+            "<2": 1,
+            "<256": 0,
+            "<32": 7262,
+            "<4": 1,
+            "<512": 0,
+            "<64": 126,
+            "<8": 5,
+            ">=1024": 0
+          },
+          "latency_ns": {
+            "p50": 20518235,
+            "p95": 27307459,
+            "p99": 36748682
+          },
+          "mode": "direct",
+          "offered": 7454,
+          "payload_bytes": 488505344,
+          "payload_mib_per_second": 92.88116628794806,
+          "warmup": {
+            "client_errors": {},
+            "completed": 1316,
+            "elapsed_seconds": 1.018838891,
+            "latency_histogram_ms": {
+              "<0.25": 0,
+              "<0.5": 0,
+              "<1": 0,
+              "<1024": 0,
+              "<128": 30,
+              "<16": 11,
+              "<2": 0,
+              "<256": 0,
+              "<32": 1260,
+              "<4": 1,
+              "<512": 0,
+              "<64": 8,
+              "<8": 6,
+              ">=1024": 0
+            },
+            "latency_ns": {
+              "p50": 22796705,
+              "p95": 27673980,
+              "p99": 86420377
+            },
+            "offered": 1316,
+            "payload_bytes": 86245376,
+            "payload_mib_per_second": 80.72915229931088
+          }
+        },
+        "order": [
+          "direct",
+          "proxy"
+        ],
+        "proxy": {
+          "client_errors": {},
+          "completed": 4784,
+          "elapsed_seconds": 5.919078403,
+          "latency_histogram_ms": {
+            "<0.25": 0,
+            "<0.5": 0,
+            "<1": 0,
+            "<1024": 13,
+            "<128": 0,
+            "<16": 231,
+            "<2": 0,
+            "<256": 0,
+            "<32": 4480,
+            "<4": 0,
+            "<512": 0,
+            "<64": 2,
+            "<8": 2,
+            ">=1024": 56
+          },
+          "latency_ns": {
+            "p50": 19623730,
+            "p95": 25027218,
+            "p99": 1030020060
+          },
+          "mode": "proxy",
+          "offered": 4784,
+          "payload_bytes": 313524224,
+          "payload_mib_per_second": 50.51462062885603,
+          "persistence": {
+            "persisted_duplicates": 0,
+            "persisted_measured_rows": 2008,
+            "persisted_without_success": 0,
+            "project_bytes": 45903872,
+            "session_including_warmup": {
+              "failed": 0,
+              "saved": 2489,
+              "skipped": 3275,
+              "writer_failed": false
+            },
+            "successful_unpersisted": 2776
+          },
+          "warmup": {
+            "client_errors": {
+              "RemoteDisconnected": 4
+            },
+            "completed": 976,
+            "elapsed_seconds": 1.37544491,
+            "latency_histogram_ms": {
+              "<0.25": 0,
+              "<0.5": 0,
+              "<1": 0,
+              "<1024": 6,
+              "<128": 0,
+              "<16": 79,
+              "<2": 0,
+              "<256": 0,
+              "<32": 868,
+              "<4": 0,
+              "<512": 0,
+              "<64": 14,
+              "<8": 1,
+              ">=1024": 8
+            },
+            "latency_ns": {
+              "p50": 19052571,
+              "p95": 27064818,
+              "p99": 1018045772
+            },
+            "offered": 980,
+            "payload_bytes": 63963136,
+            "payload_mib_per_second": 44.349286224775085
+          }
+        }
+      },
+      {
+        "comparison": {
+          "added_latency_ms": {
+            "p50": -0.21381,
+            "p95": 23.66493,
+            "p99": 974.191831
+          },
+          "throughput_percent_of_direct": 42.806896524571684
+        },
+        "direct": {
+          "client_errors": {},
+          "completed": 7636,
+          "elapsed_seconds": 5.030429771,
+          "latency_histogram_ms": {
+            "<0.25": 0,
+            "<0.5": 0,
+            "<1": 0,
+            "<1024": 0,
+            "<128": 29,
+            "<16": 17,
+            "<2": 0,
+            "<256": 0,
+            "<32": 7474,
+            "<4": 1,
+            "<512": 0,
+            "<64": 110,
+            "<8": 5,
+            ">=1024": 0
+          },
+          "latency_ns": {
+            "p50": 20015916,
+            "p95": 26545436,
+            "p99": 38877011
+          },
+          "mode": "direct",
+          "offered": 7636,
+          "payload_bytes": 500432896,
+          "payload_mib_per_second": 94.87260964287897,
+          "warmup": {
+            "client_errors": {},
+            "completed": 1534,
+            "elapsed_seconds": 1.01574381,
+            "latency_histogram_ms": {
+              "<0.25": 0,
+              "<0.5": 0,
+              "<1": 0,
+              "<1024": 0,
+              "<128": 31,
+              "<16": 23,
+              "<2": 0,
+              "<256": 0,
+              "<32": 1448,
+              "<4": 1,
+              "<512": 0,
+              "<64": 26,
+              "<8": 5,
+              ">=1024": 0
+            },
+            "latency_ns": {
+              "p50": 19056356,
+              "p95": 26917066,
+              "p99": 73885391
+            },
+            "offered": 1534,
+            "payload_bytes": 100532224,
+            "payload_mib_per_second": 94.38895817637324
+          }
+        },
+        "order": [
+          "proxy",
+          "direct"
+        ],
+        "proxy": {
+          "client_errors": {
+            "BrokenPipeError": 5947,
+            "RemoteDisconnected": 187
+          },
+          "completed": 3636,
+          "elapsed_seconds": 5.595634024,
+          "latency_histogram_ms": {
+            "<0.25": 0,
+            "<0.5": 0,
+            "<1": 0,
+            "<1024": 13,
+            "<128": 18,
+            "<16": 311,
+            "<2": 0,
+            "<256": 0,
+            "<32": 2481,
+            "<4": 0,
+            "<512": 0,
+            "<64": 786,
+            "<8": 0,
+            ">=1024": 27
+          },
+          "latency_ns": {
+            "p50": 19802106,
+            "p95": 50210366,
+            "p99": 1013068842
+          },
+          "mode": "proxy",
+          "offered": 9770,
+          "payload_bytes": 238288896,
+          "payload_mib_per_second": 40.61201983998802,
+          "persistence": {
+            "persisted_duplicates": 0,
+            "persisted_measured_rows": 2064,
+            "persisted_without_success": 0,
+            "project_bytes": 47341568,
+            "session_including_warmup": {
+              "failed": 0,
+              "saved": 2567,
+              "skipped": 8158,
+              "writer_failed": false
+            },
+            "successful_unpersisted": 1572
+          },
+          "warmup": {
+            "client_errors": {},
+            "completed": 955,
+            "elapsed_seconds": 1.166798252,
+            "latency_histogram_ms": {
+              "<0.25": 0,
+              "<0.5": 0,
+              "<1": 0,
+              "<1024": 5,
+              "<128": 0,
+              "<16": 70,
+              "<2": 0,
+              "<256": 0,
+              "<32": 868,
+              "<4": 1,
+              "<512": 0,
+              "<64": 2,
+              "<8": 0,
+              ">=1024": 9
+            },
+            "latency_ns": {
+              "p50": 19424257,
+              "p95": 25371104,
+              "p99": 1019118940
+            },
+            "offered": 955,
+            "payload_bytes": 62586880,
+            "payload_mib_per_second": 51.15494465104838
+          }
+        }
+      },
+      {
+        "comparison": {
+          "added_latency_ms": {
+            "p50": -0.856301,
+            "p95": 0.195685,
+            "p99": 1000.025558
+          },
+          "throughput_percent_of_direct": 52.1854540442436
+        },
+        "direct": {
+          "client_errors": {},
+          "completed": 7982,
+          "elapsed_seconds": 5.041662589,
+          "latency_histogram_ms": {
+            "<0.25": 0,
+            "<0.5": 0,
+            "<1": 0,
+            "<1024": 0,
+            "<128": 0,
+            "<16": 17,
+            "<2": 0,
+            "<256": 0,
+            "<32": 7891,
+            "<4": 1,
+            "<512": 0,
+            "<64": 68,
+            "<8": 5,
+            ">=1024": 0
+          },
+          "latency_ns": {
+            "p50": 19504964,
+            "p95": 23567967,
+            "p99": 29040959
+          },
+          "mode": "direct",
+          "offered": 7982,
+          "payload_bytes": 523108352,
+          "payload_mib_per_second": 98.95049325364522,
+          "warmup": {
+            "client_errors": {},
+            "completed": 1055,
+            "elapsed_seconds": 1.017492281,
+            "latency_histogram_ms": {
+              "<0.25": 0,
+              "<0.5": 0,
+              "<1": 0,
+              "<1024": 0,
+              "<128": 30,
+              "<16": 14,
+              "<2": 0,
+              "<256": 0,
+              "<32": 679,
+              "<4": 2,
+              "<512": 0,
+              "<64": 329,
+              "<8": 1,
+              ">=1024": 0
+            },
+            "latency_ns": {
+              "p50": 23764201,
+              "p95": 52144405,
+              "p99": 80651256
+            },
+            "offered": 1055,
+            "payload_bytes": 69140480,
+            "payload_mib_per_second": 64.80393142166746
+          }
+        },
+        "order": [
+          "direct",
+          "proxy"
+        ],
+        "proxy": {
+          "client_errors": {},
+          "completed": 4970,
+          "elapsed_seconds": 6.015461841,
+          "latency_histogram_ms": {
+            "<0.25": 0,
+            "<0.5": 0,
+            "<1": 0,
+            "<1024": 10,
+            "<128": 0,
+            "<16": 379,
+            "<2": 0,
+            "<256": 0,
+            "<32": 4487,
+            "<4": 1,
+            "<512": 0,
+            "<64": 33,
+            "<8": 3,
+            ">=1024": 57
+          },
+          "latency_ns": {
+            "p50": 18648663,
+            "p95": 23763652,
+            "p99": 1029066517
+          },
+          "mode": "proxy",
+          "offered": 4970,
+          "payload_bytes": 325713920,
+          "payload_mib_per_second": 51.63776418343338,
+          "persistence": {
+            "persisted_duplicates": 0,
+            "persisted_measured_rows": 2159,
+            "persisted_without_success": 0,
+            "project_bytes": 49459200,
+            "session_including_warmup": {
+              "failed": 0,
+              "saved": 2682,
+              "skipped": 3272,
+              "writer_failed": false
+            },
+            "successful_unpersisted": 2811
+          },
+          "warmup": {
+            "client_errors": {
+              "RemoteDisconnected": 1
+            },
+            "completed": 983,
+            "elapsed_seconds": 1.571906796,
+            "latency_histogram_ms": {
+              "<0.25": 0,
+              "<0.5": 0,
+              "<1": 0,
+              "<1024": 5,
+              "<128": 0,
+              "<16": 52,
+              "<2": 0,
+              "<256": 0,
+              "<32": 913,
+              "<4": 0,
+              "<512": 0,
+              "<64": 3,
+              "<8": 1,
+              ">=1024": 9
+            },
+            "latency_ns": {
+              "p50": 19175354,
+              "p95": 24895225,
+              "p99": 1018251478
+            },
+            "offered": 984,
+            "payload_bytes": 64421888,
+            "payload_mib_per_second": 39.084696469497295
+          }
+        }
+      }
+    ]
+  },
+  "schema_version": 1,
+  "settings": {
+    "latency_duration": 8,
+    "latency_warmup": 2,
+    "memory_duration": 20,
+    "memory_warmup": 2,
+    "repetitions": 3,
+    "throughput_duration": 5,
+    "throughput_warmup": 1
+  },
+  "targets": {
+    "added_latency_ms": {
+      "p50": 1,
+      "p95": 3,
+      "p99": 8
+    },
+    "latency_connection_reuse": true,
+    "latency_measured_seconds": 300,
+    "latency_requests_per_second": 250,
+    "latency_warmup_seconds": 60,
+    "soak_hours": 8,
+    "soak_max_growth_mib": 32,
+    "soak_max_p95_rss_mib": 384,
+    "soak_missing_exchanges": 0,
+    "soak_requests_per_second": 100,
+    "throughput_concurrent_clients": 32,
+    "throughput_percent_of_direct": 80
+  }
+}
