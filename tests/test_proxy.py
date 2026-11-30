@@ -1,0 +1,185 @@
+"""Exercise the local HTTP proxy with synthetic traffic and real sockets."""
+
+import queue
+import socket
+import threading
+import unittest
+from http.client import HTTPConnection, IncompleteRead
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
+
+from wiresift.proxy import HEADER_LIMIT, PREVIEW_LIMIT, Proxy
+
+
+class _OriginHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format, *args):
+        pass
+
+    def do_GET(self):
+        if self.path in ("/chunked", "/chunked-truncated"):
+            self.send_response_only(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close, X-Hop")
+            self.send_header("X-Hop", "upstream-only")
+            self.end_headers()
+            self.wfile.write(b"3\r\nabc\r\n4\r\n\x00xyz\r\n")
+            if self.path == "/chunked":
+                self.wfile.write(b"0\r\n\r\n")
+            return
+        if self.path == "/large-headers":
+            self.send_response_only(200)
+            self.send_header("X-One", "a" * (HEADER_LIMIT // 2))
+            self.send_header("X-Two", "a" * (HEADER_LIMIT // 2))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/truncated":
+            self.send_response_only(200)
+            self.send_header("Content-Length", "12")
+            self.end_headers()
+            self.wfile.write(b"short")
+            return
+        body = self.path.encode("ascii")
+        self._reply(body)
+
+    def do_HEAD(self):
+        self._reply(b"synthetic metadata")
+
+    def do_POST(self):
+        self.server.arrivals.put((self.path, tuple(self.headers.items())))
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if len(body) == int(self.headers["Content-Length"]):
+            self._reply(body)
+
+    def _reply(self, body):
+        self.send_response_only(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Set-Cookie", "synthetic_a=1")
+        self.send_header("Set-Cookie", "synthetic_b=2")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+
+class ProxyTests(unittest.TestCase):
+    def setUp(self):
+        self.origin = ThreadingHTTPServer(("127.0.0.1", 0), _OriginHandler)
+        self.origin.arrivals = queue.Queue()
+        self.origin_url = f"http://127.0.0.1:{self.origin.server_port}"
+        self.records = queue.Queue()
+        self.proxy = Proxy(self.origin_url, self.records.put_nowait)
+        self.origin_thread = threading.Thread(target=self.origin.serve_forever, kwargs={"poll_interval": 0.02})
+        self.origin_thread.start()
+        self.addCleanup(self.close_origin)
+        self.addCleanup(self.proxy.stop)
+        self.port = self.proxy.start()
+
+    def close_origin(self):
+        self.origin.shutdown()
+        self.origin.server_close()
+        self.origin_thread.join()
+
+    def request(self, method, path, *, body=None, headers=None):
+        client = HTTPConnection("127.0.0.1", self.port, timeout=2)
+        try:
+            client.request(method, self.origin_url + path, body=body, headers=headers or {})
+            with client.getresponse() as response:
+                return response.status, response.getheaders(), response.read()
+        finally:
+            client.close()
+
+    def test_records_http_exchange_and_preserves_duplicate_headers(self):
+        status, headers, body = self.request("GET", "/sample?q=%C5%BC")
+        self.assertEqual((status, body), (200, b"/sample?q=%C5%BC"))
+        self.assertEqual([value for name, value in headers if name == "Set-Cookie"],
+                         ["synthetic_a=1", "synthetic_b=2"])
+        exchange = self.records.get(timeout=2)
+        self.assertEqual((exchange.method, exchange.url, exchange.status),
+                         ("GET", self.origin_url + "/sample?q=%C5%BC", 200))
+        self.assertEqual(exchange.response_preview, body)
+        self.assertEqual(exchange.response_bytes, len(body))
+        self.assertEqual(exchange.request_bytes, 0)
+        self.assertGreater(exchange.duration_ns, 0)
+
+    def test_streams_binary_body_and_bounds_previews(self):
+        payload = b"\x00\x01\xff\xfe" * (PREVIEW_LIMIT + 50)
+        headers = {"Connection": "X-Hop", "X-Hop": "discard", "Proxy-Authorization": "Synthetic discard"}
+        status, _, body = self.request("POST", "/echo", headers=headers, body=payload)
+        self.assertEqual((status, body), (200, payload))
+        _, request_headers = self.origin.arrivals.get(timeout=2)
+        self.assertNotIn("X-Hop", dict(request_headers))
+        self.assertNotIn("Proxy-Authorization", dict(request_headers))
+        exchange = self.records.get(timeout=2)
+        self.assertEqual((exchange.request_bytes, exchange.response_bytes), (len(payload), len(payload)))
+        self.assertEqual(exchange.request_preview, payload[:PREVIEW_LIMIT])
+        self.assertEqual(exchange.response_preview, payload[:PREVIEW_LIMIT])
+
+    def test_dechunks_response_and_retains_bodyless_head(self):
+        status, headers, body = self.request("GET", "/chunked")
+        self.assertEqual((status, body), (200, b"abc\x00xyz"))
+        self.assertEqual(dict(headers)["Transfer-Encoding"], "chunked")
+        self.assertNotIn("X-Hop", dict(headers))
+        self.assertEqual(self.records.get(timeout=2).response_preview, body)
+        status, headers, body = self.request("HEAD", "/sample")
+        self.assertEqual((status, dict(headers)["Content-Length"], body), (200, "18", b""))
+        self.assertEqual(self.records.get(timeout=2).response_bytes, 0)
+
+    def test_incomplete_response_is_unrecorded_and_visible_to_client(self):
+        for path in ("/truncated", "/chunked-truncated"):
+            with self.subTest(path=path), self.assertRaises(IncompleteRead):
+                self.request("GET", path)
+        self.assertTrue(self.records.empty())
+        self.assertEqual(self.proxy.failed_connections, 2)
+
+    def test_refuses_a_different_local_origin(self):
+        with ThreadingHTTPServer(("127.0.0.1", 0), _OriginHandler) as other:
+            client = HTTPConnection("127.0.0.1", self.port, timeout=2)
+            try:
+                client.request("GET", f"http://127.0.0.1:{other.server_port}/")
+                with client.getresponse() as response:
+                    self.assertEqual(response.status, 403)
+            finally:
+                client.close()
+        self.assertTrue(self.records.empty())
+        self.assertEqual(self.proxy.failed_connections, 1)
+
+    def test_origin_requires_loopback_http_and_origin_form(self):
+        for value in ("http://192.0.2.1:8080", "https://127.0.0.1", "http://127.0.0.1/path",
+                      "http://user@127.0.0.1", "http://127.0.0.1:0", "http://localhost?", "http://[::1]:"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                Proxy(value, self.records.put_nowait)
+
+    def test_bounds_request_and_response_headers(self):
+        headers = {name: "a" * (HEADER_LIMIT // 2) for name in ("X-One", "X-Two")}
+        self.assertEqual(self.request("GET", "/sample", headers=headers)[0], 431)
+        self.assertEqual(self.request("GET", "/large-headers")[0], 502)
+        self.assertTrue(self.records.empty())
+        self.assertEqual(self.proxy.failed_connections, 2)
+
+    def test_bound_worker_pool_and_stop_with_incomplete_request(self):
+        self.proxy.stop()
+        with patch("wiresift.proxy.WORKER_LIMIT", 1):
+            self.port = self.proxy.start()
+        with socket.create_connection(("127.0.0.1", self.port), timeout=2) as first:
+            first.sendall(f"POST {self.origin_url}/echo HTTP/1.1\r\nHost: {self.origin_url[7:]}\r\n"
+                          "Content-Length: 1\r\n\r\n".encode("ascii"))
+            self.origin.arrivals.get(timeout=2)
+            with socket.create_connection(("127.0.0.1", self.port), timeout=2) as second:
+                self.assertEqual(second.recv(1), b"")
+            self.assertEqual(self.proxy.dropped_connections, 1)
+            self.proxy.stop()
+            self.assertEqual(first.recv(1), b"")
+        self.assertTrue(self.records.empty())
+        self.assertEqual(self.proxy.dropped_connections, 1)
+
+    def test_absolute_lifetime_ends_partial_request(self):
+        self.proxy.stop()
+        with patch("wiresift.proxy.CONNECTION_LIFETIME", 0.2):
+            self.port = self.proxy.start()
+            with socket.create_connection(("127.0.0.1", self.port), timeout=2) as client:
+                client.sendall(b"GET /partial")
+                self.assertEqual(client.recv(1), b"")
+        self.assertTrue(self.records.empty())

@@ -1,0 +1,493 @@
+"""Tk workspace for capturing, searching, and inspecting local HTTP exchanges."""
+
+from __future__ import annotations
+
+import sqlite3
+import sys
+import tkinter as tk
+from datetime import datetime
+from pathlib import Path
+from tkinter import filedialog, font, ttk
+
+from .capture import CaptureSession, CaptureStatus
+from .l10n import LANGUAGES, MESSAGES, load_language, number, save_language
+from .model import Exchange, HistoryRow
+from .project import Project, ProjectFormatError
+
+PAGE_SIZE = 200
+PROJECT_SUFFIX = ".wiresift"
+COLUMNS = ("time", "method", "url", "status", "duration")
+SURFACE = "#ffffff"
+CANVAS = "#f4f6fb"
+INK = "#17233b"
+MUTED = "#54627c"
+ACCENT = "#2255bb"
+
+
+class WireSiftApp:
+    def __init__(self, root: tk.Tk, project_path: Path | None = None):
+        self.root = root
+        self.origin = tk.StringVar(root, "http://127.0.0.1:8000")
+        self.search = tk.StringVar(root)
+        self._language = tk.StringVar(root, load_language())
+        self._project: Project | None = None
+        self._path: Path | None = None
+        self._session: CaptureSession | None = None
+        self._status = CaptureStatus()
+        self._after_stop = None
+        self._stopping = False
+        self._notice: str | None = None
+        self._search_job: str | None = None
+        self._pages: list[int | None] = [None]
+        self._next_page: int | None = None
+        self._visible_rows: list[HistoryRow] = []
+        self._rendered_language: str | None = None
+        self.bound_port: int | None = None
+
+        root.title("WireSift")
+        root.geometry("1140x760")
+        root.minsize(720, 520)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        self._style()
+        self._build()
+        self._translate()
+        self.search.trace_add("write", self._schedule_search)
+        if project_path is not None:
+            self._open_path(project_path)
+        self.root.after(120, self._poll)
+
+    @property
+    def language(self) -> str:
+        return self._language.get()
+
+    def tr(self, key: str, **values: str) -> str:
+        return MESSAGES[self.language].get(key, MESSAGES["en"][key]).format(**values)
+
+    def _style(self) -> None:
+        self.root.configure(background=CANVAS)
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        title = font.nametofont("TkHeadingFont").copy()
+        title.configure(size=21, weight="bold")
+        label = font.nametofont("TkDefaultFont").copy()
+        label.configure(weight="bold")
+        self._fonts = (title, label)
+        style.configure("TFrame", background=CANVAS)
+        style.configure("TLabel", background=CANVAS, foreground=INK)
+        style.configure("Title.TLabel", font=title, foreground=INK)
+        style.configure("Section.TLabel", font=label, foreground=INK)
+        style.configure("Muted.TLabel", foreground=MUTED)
+        style.configure("Notice.TLabel", foreground="#932b36")
+        style.configure("TButton", padding=(11, 6), foreground=INK)
+        style.configure("Accent.TButton", background=ACCENT, foreground=SURFACE)
+        style.map(
+            "Accent.TButton",
+            background=[("disabled", "#dce4f0"), ("pressed", "#163d8f"), ("active", "#2c63d1")],
+            foreground=[("disabled", MUTED)],
+        )
+        line_height = font.nametofont("TkDefaultFont").metrics("linespace")
+        style.configure("Treeview", rowheight=line_height + 12, fieldbackground=SURFACE, foreground=INK)
+        style.map("Treeview", background=[("selected", ACCENT)], foreground=[("selected", SURFACE)])
+        style.configure("Treeview.Heading", padding=(8, 6), foreground=INK)
+
+    def _build(self) -> None:
+        self._menu = tk.Menu(self.root, tearoff=False)
+        self._project_menu = tk.Menu(self._menu, tearoff=False)
+        self._language_menu = tk.Menu(self._menu, tearoff=False)
+        self._menu.add_cascade(menu=self._project_menu)
+        self._menu.add_cascade(menu=self._language_menu)
+        for tag, name in LANGUAGES.items():
+            self._language_menu.add_radiobutton(
+                label=name, value=tag, variable=self._language, command=self._change_language
+            )
+        self.root.configure(menu=self._menu)
+        modifier = "Command" if sys.platform == "darwin" else "Control"
+        for key, action in (("n", self.new_project), ("o", self.open_project), ("w", self.close)):
+            self.root.bind(f"<{modifier}-{key}>", lambda _event, action=action: action())
+        self.root.bind(f"<{modifier}-f>", self._focus_search)
+        self._shortcut = "⌘" if sys.platform == "darwin" else "Ctrl+"
+
+        shell = ttk.Frame(self.root, padding=(22, 16))
+        shell.pack(fill="both", expand=True)
+        shell.columnconfigure(0, weight=1)
+        shell.rowconfigure(4, weight=1)
+
+        heading = ttk.Frame(shell)
+        heading.grid(row=0, column=0, sticky="ew")
+        heading.columnconfigure(0, weight=1)
+        ttk.Label(heading, text="WireSift", style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        self._new_button = ttk.Button(heading, command=self.new_project)
+        self._new_button.grid(row=0, column=1, padx=(0, 7))
+        self._open_button = ttk.Button(heading, command=self.open_project)
+        self._open_button.grid(row=0, column=2)
+        self._project_label = ttk.Label(heading, style="Muted.TLabel")
+        self._project_label.grid(row=1, column=0, sticky="w", pady=(1, 13), columnspan=3)
+
+        controls = ttk.Frame(shell)
+        controls.grid(row=1, column=0, sticky="ew")
+        controls.columnconfigure(1, weight=1)
+        self._origin_label = ttk.Label(controls)
+        self._origin_label.grid(row=0, column=0, sticky="w", padx=(0, 9))
+        self._origin_entry = ttk.Entry(controls, textvariable=self.origin, width=28)
+        self._origin_entry.grid(row=0, column=1, sticky="ew", padx=(0, 10), ipady=3)
+        self.start_button = ttk.Button(controls, command=self._toggle_capture, style="Accent.TButton")
+        self.start_button.grid(row=0, column=2, sticky="ew")
+        self._notice_label = ttk.Label(shell, style="Notice.TLabel", wraplength=670)
+        self._notice_label.grid(row=2, column=0, sticky="w", pady=(6, 8))
+        self._notice_label.grid_remove()
+
+        search = ttk.Frame(shell)
+        search.grid(row=3, column=0, sticky="ew", pady=(14, 8))
+        search.columnconfigure(1, weight=1)
+        ttk.Separator(search).grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 11))
+        self._history_title = ttk.Label(search, style="Section.TLabel")
+        self._history_title.grid(row=1, column=0, sticky="w", padx=(0, 12))
+        self._search_label = ttk.Label(search, style="Muted.TLabel")
+        self._search_label.grid(row=1, column=1, sticky="e", padx=(0, 8))
+        self._search_entry = ttk.Entry(search, textvariable=self.search, width=25)
+        self._search_entry.grid(row=1, column=2, sticky="ew", ipady=3)
+        self._search_entry.bind("<Escape>", lambda _event: self.search.set(""))
+
+        panes = ttk.Panedwindow(shell, orient="vertical")
+        panes.grid(row=4, column=0, sticky="nsew")
+        history_panel = ttk.Frame(panes)
+        history_panel.columnconfigure(0, weight=1)
+        history_panel.rowconfigure(0, weight=1)
+        panes.add(history_panel, weight=3)
+        self.history = ttk.Treeview(history_panel, columns=COLUMNS, show="headings", selectmode="browse", height=12)
+        self.history.grid(row=0, column=0, sticky="nsew")
+        for column, width in zip(COLUMNS, (153, 85, 440, 60, 110)):
+            self.history.column(column, width=width, minwidth=46, stretch=column == "url")
+        scrollbar = ttk.Scrollbar(history_panel, orient="vertical", command=self.history.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.history.configure(yscrollcommand=scrollbar.set)
+        self.history.bind("<<TreeviewSelect>>", lambda _event: self._inspect())
+
+        paging = ttk.Frame(history_panel, padding=(0, 4))
+        paging.grid(row=1, column=0, columnspan=2, sticky="ew")
+        paging.columnconfigure(0, weight=1)
+        self._empty_label = ttk.Label(paging, style="Muted.TLabel")
+        self._empty_label.grid(row=0, column=0, sticky="w")
+        self._newer_button = ttk.Button(paging, command=self._newer)
+        self._newer_button.grid(row=0, column=1, padx=(0, 7))
+        self._older_button = ttk.Button(paging, command=self._older)
+        self._older_button.grid(row=0, column=2)
+
+        detail = ttk.Panedwindow(panes, orient="horizontal")
+        panes.add(detail, weight=2)
+        self._request_label, self._request_size, self.request_text = self._message_panel(detail)
+        self._response_label, self._response_size, self.response_text = self._message_panel(detail)
+
+        footer = ttk.Frame(shell)
+        footer.grid(row=5, column=0, sticky="ew", pady=(11, 0))
+        footer.columnconfigure(0, weight=1)
+        self._capture_state = ttk.Label(footer, style="Section.TLabel")
+        self._capture_state.grid(row=0, column=0, sticky="w")
+        self._capture_counts = ttk.Label(footer, style="Muted.TLabel")
+        self._capture_counts.grid(row=0, column=1, sticky="e")
+        self._new_button.focus_set()
+
+    def _message_panel(self, parent: ttk.Panedwindow) -> tuple[ttk.Label, ttk.Label, tk.Text]:
+        panel = ttk.Frame(parent, padding=(0, 6, 0, 0))
+        panel.columnconfigure(0, weight=1)
+        panel.rowconfigure(1, weight=1)
+        parent.add(panel, weight=1)
+        title = ttk.Label(panel, style="Section.TLabel")
+        title.grid(row=0, column=0, sticky="w", pady=(0, 6))
+        size = ttk.Label(panel, style="Muted.TLabel")
+        size.grid(row=0, column=0, sticky="e", pady=(0, 6), padx=(3, 10))
+        body = tk.Text(
+            panel, wrap="word", state="disabled", width=22, height=9, padx=9, pady=8,
+            relief="flat", background=SURFACE, foreground=INK, font="TkFixedFont",
+            highlightthickness=1, highlightbackground="#d2dae8", highlightcolor=ACCENT,
+        )
+        body.grid(row=1, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(panel, orient="vertical", command=body.yview)
+        scroll.grid(row=1, column=1, sticky="ns")
+        body.configure(yscrollcommand=scroll.set)
+        return title, size, body
+
+    def _translate(self) -> None:
+        self._menu.entryconfigure(0, label=self.tr("project"))
+        self._menu.entryconfigure(1, label=self.tr("language"))
+        self._project_menu.delete(0, "end")
+        for key, suffix, action in (
+            ("new", "N", self.new_project), ("open", "O", self.open_project), ("close", "W", self.close)
+        ):
+            self._project_menu.add_command(label=self.tr(key), accelerator=self._shortcut + suffix, command=action)
+        for widget, key in (
+            (self._new_button, "new"), (self._open_button, "open"), (self._origin_label, "origin"),
+            (self._history_title, "history"), (self._search_label, "search"),
+            (self._request_label, "request"), (self._response_label, "response"),
+            (self._newer_button, "newer"), (self._older_button, "older"),
+        ):
+            widget.configure(text=self.tr(key))
+        for column in COLUMNS:
+            self.history.heading(column, text=self.tr(column))
+        self._project_label.configure(text=self._path.name if self._path else self.tr("project_none"))
+        self._sync_capture_controls()
+        self._render_status()
+        self._refresh_history()
+        self._inspect()
+        self._show_notice(self._notice)
+
+    def _change_language(self) -> None:
+        self._translate()
+        try:
+            save_language(self.language)
+        except OSError:
+            self._show_notice("language_error")
+
+    def _show_notice(self, key: str | None) -> None:
+        self._notice = key
+        if key is None:
+            self._notice_label.grid_remove()
+        else:
+            self._notice_label.configure(text=self.tr(key))
+            self._notice_label.grid()
+
+    def _file_types(self) -> list[tuple[str, str]]:
+        return [(self.tr("project_type"), f"*{PROJECT_SUFFIX}"), (self.tr("all_files"), "*")]
+
+    def new_project(self) -> None:
+        if self._stopping:
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self.root, title=self.tr("project_new"), defaultextension=PROJECT_SUFFIX,
+            filetypes=self._file_types(), confirmoverwrite=False,
+        )
+        if path:
+            filename = Path(path)
+            if filename.exists():
+                self._show_notice("project_exists")
+                return
+            self._open_path(filename, create=True)
+
+    def open_project(self) -> None:
+        if self._stopping:
+            return
+        path = filedialog.askopenfilename(parent=self.root, title=self.tr("project_open"), filetypes=self._file_types())
+        if path:
+            self._open_path(Path(path))
+
+    def _open_path(self, path: Path, *, create: bool = False) -> None:
+        def open_when_ready() -> None:
+            try:
+                new_project = Project(path, create=create)
+            except ProjectFormatError:
+                self._show_notice("project_invalid")
+                return
+            except (OSError, sqlite3.Error):
+                self._show_notice("project_error")
+                return
+            if self._project is not None:
+                self._project.close()
+            self._project = new_project
+            self._path = path
+            self._status = CaptureStatus()
+            self._project_label.configure(text=path.name)
+            self._show_notice(None)
+            self._pages = [None]
+            self.history.selection_remove(*self.history.selection())
+            self.search.set("")
+            self._refresh_history()
+            self._inspect()
+            self._render_status()
+            self._sync_capture_controls()
+            self._origin_entry.focus_set()
+
+        self._stop_capture(open_when_ready)
+
+    def _toggle_capture(self) -> None:
+        if self._session is not None:
+            self._stop_capture()
+        elif self._path is not None:
+            try:
+                session = CaptureSession(self._path, self.origin.get().strip())
+                self.bound_port = session.start()
+            except ValueError:
+                self._show_notice("origin_error")
+                return
+            except OSError:
+                self._show_notice("proxy_error")
+                return
+            self._session = session
+            self._status = CaptureStatus()
+            self._show_notice(None)
+            self._sync_capture_controls()
+            self._render_status()
+
+    def _stop_capture(self, on_done=None) -> None:
+        if self._session is None:
+            if on_done is not None:
+                on_done()
+            return
+        if on_done is not None:
+            self._after_stop = on_done
+        if not self._stopping:
+            self._stopping = True
+            self._session.stop()
+            self._sync_capture_controls()
+            self._render_status()
+
+    def _sync_capture_controls(self) -> None:
+        enabled = self._project is not None and not self._stopping
+        self.start_button.configure(
+            text=self.tr("stop" if self._session else "start"), state="normal" if enabled else "disabled"
+        )
+        self._origin_entry.configure(state="normal" if self._session is None else "disabled")
+        for index, button in enumerate((self._new_button, self._open_button)):
+            state = "disabled" if self._stopping else "normal"
+            button.configure(state=state)
+            self._project_menu.entryconfigure(index, state=state)
+
+    def _render_status(self) -> None:
+        if self._stopping:
+            state = self.tr("stopping")
+        elif self.bound_port is not None:
+            state = self.tr("running", address=f"127.0.0.1:{self.bound_port}")
+        else:
+            state = self.tr("stopped")
+        self._capture_state.configure(text=state)
+        self._capture_counts.configure(text=self.tr(
+            "counts", saved=number(self.language, self._status.saved), skipped=number(self.language, self._status.skipped),
+            failed=number(self.language, self._status.failed),
+        ))
+
+    def _poll(self) -> None:
+        if self._session is not None:
+            stopped = self._session.stopped
+            status = self._session.status
+            if status.saved != self._status.saved and len(self._pages) == 1:
+                self._refresh_history()
+            if status != self._status:
+                if status.writer_failed:
+                    self._show_notice("writer_error")
+                elif status.failed != self._status.failed:
+                    self._show_notice("capture_error")
+                self._status = status
+                self._render_status()
+            if stopped:
+                self._session = None
+                self.bound_port = None
+                self._stopping = False
+                self._sync_capture_controls()
+                self._render_status()
+                on_done, self._after_stop = self._after_stop, None
+                if on_done is not None:
+                    self.root.after(0, on_done)
+        self.root.after(120, self._poll)
+
+    def _focus_search(self, _event: tk.Event) -> str:
+        self._search_entry.focus_set()
+        self._search_entry.selection_range(0, "end")
+        return "break"
+
+    def _schedule_search(self, *_args: str) -> None:
+        if self._search_job is not None:
+            self.root.after_cancel(self._search_job)
+        self._search_job = self.root.after(120, self._apply_search)
+
+    def _apply_search(self) -> None:
+        self._search_job = None
+        self._pages = [None]
+        self._refresh_history()
+
+    def _older(self) -> None:
+        if self._next_page is not None:
+            self._pages.append(self._next_page)
+            self._refresh_history()
+
+    def _newer(self) -> None:
+        if len(self._pages) > 1:
+            self._pages.pop()
+            self._refresh_history()
+
+    def _refresh_history(self) -> None:
+        try:
+            rows = (
+                self._project.history(self.search.get().strip(), limit=PAGE_SIZE + 1, before_id=self._pages[-1])
+                if self._project is not None else []
+            )
+        except (OSError, sqlite3.Error):
+            self._show_notice("history_error")
+            return
+        self._next_page = rows[PAGE_SIZE - 1].id if len(rows) > PAGE_SIZE else None
+        self._older_button.configure(state="normal" if self._next_page else "disabled")
+        self._newer_button.configure(state="normal" if len(self._pages) > 1 else "disabled")
+        empty_key = "history_no_match" if self.search.get().strip() else "history_empty"
+        self._empty_label.configure(text="" if rows else self.tr(empty_key))
+        rows = rows[:PAGE_SIZE]
+        if rows == self._visible_rows and self.language == self._rendered_language:
+            return
+        self._visible_rows = rows
+        self._rendered_language = self.language
+        previous = self.history.selection()
+        viewport = self.history.yview()[0]
+        self.history.delete(*self.history.get_children())
+        time_format = "%d.%m.%Y %H:%M:%S" if self.language == "pl" else "%Y-%m-%d %H:%M:%S"
+        for row in rows:
+            timestamp = datetime.fromtimestamp(row.started_ns / 1e9).strftime(time_format)
+            duration = self.tr("duration_value", value=number(self.language, row.duration_ns / 1e6, 1))
+            self.history.insert("", "end", iid=str(row.id), values=(timestamp, row.method, row.url, row.status, duration))
+        if previous and self.history.exists(previous[0]):
+            self.history.selection_set(previous[0])
+            self.history.focus(previous[0])
+            self.history.yview_moveto(viewport)
+        else:
+            self._inspect()
+
+    def _inspect(self) -> None:
+        selected = self.history.selection()
+        try:
+            exchange = self._project.get(int(selected[0])) if self._project is not None and selected else None
+        except (OSError, sqlite3.Error):
+            self._show_notice("history_error")
+            exchange = None
+        if exchange is None:
+            for body, label in ((self.request_text, self._request_size), (self.response_text, self._response_size)):
+                self._set_text(body, self.tr("inspector_empty"))
+                label.configure(text="")
+            return
+        self._render_exchange(exchange)
+
+    def _render_exchange(self, exchange: Exchange) -> None:
+        self._message(
+            self.request_text, self._request_size, f"{exchange.method} {exchange.url}",
+            exchange.request_headers, exchange.request_preview, exchange.request_bytes,
+        )
+        self._message(
+            self.response_text, self._response_size, f"HTTP {exchange.status}",
+            exchange.response_headers, exchange.response_preview, exchange.response_bytes,
+        )
+
+    def _message(
+        self, widget: tk.Text, label: ttk.Label, first_line: str,
+        headers: tuple[tuple[str, str], ...], preview: bytes, total: int,
+    ) -> None:
+        lines = [first_line, *(f"{name}: {value}" for name, value in headers)]
+        text = "\n".join(lines)
+        if preview:
+            text += "\n\n" + preview.decode("utf-8", errors="backslashreplace")
+        safe_text = "".join(
+            char if char.isprintable() or char in "\n\t" else f"\\u{ord(char):04x}" for char in text
+        )
+        self._set_text(widget, safe_text)
+        label.configure(text=self.tr(
+            "inspect_size", shown=number(self.language, len(preview)), total=number(self.language, total)
+        ) if total else self.tr("inspect_empty"))
+
+    @staticmethod
+    def _set_text(widget: tk.Text, text: str) -> None:
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", text)
+        widget.configure(state="disabled")
+
+    def close(self) -> None:
+        def close_when_ready() -> None:
+            if self._project is not None:
+                self._project.close()
+            self.root.destroy()
+
+        self._stop_capture(close_when_ready)
