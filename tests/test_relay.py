@@ -6,7 +6,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from wiresift.relay import PREVIEW_LIMIT, Relay
+from wiresift.relay import CONNECT_TIMEOUT, PREVIEW_LIMIT, Relay
 
 
 def _read_to_eof(peer):
@@ -115,7 +115,10 @@ class RelayTests(unittest.TestCase):
     def test_connect_failure_keeps_an_empty_record_and_counts_failure(self):
         service = self.listener(listen=False)
         relay, port, endpoint = self.start_relay(service)
+        # Release the reserved port after the relay has bound its own socket.
+        service.close()
         client = self.client(port)
+        client.settimeout(CONNECT_TIMEOUT + 2)
         self.assertEqual(_read_to_eof(client), b"")
         record = self.records.get(timeout=2)
         self.assertEqual(record.outcome, "connect_error")

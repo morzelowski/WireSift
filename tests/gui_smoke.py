@@ -1,12 +1,13 @@
 """Exercise the Tk application and an HTTP exchange across two process runs."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
+import faulthandler
 import subprocess
 import sys
 import tempfile
@@ -66,7 +67,9 @@ def request_through_proxy(port: int, origin: str) -> tuple[int, bytes]:
 
 class Desktop:
     def __init__(self):
-        self.root = tk.Tk()
+        print(f"Creating Tk {tk.TkVersion} root", flush=True)
+        self.root = tk.Tk(className="WireSift")
+        print(f"Creating WireSift workspace ({self.root.tk.call('tk', 'windowingsystem')})", flush=True)
         self.callback_errors: list[BaseException] = []
         self.root.report_callback_exception = self.report_callback_exception
         self.app = WireSiftApp(self.root)
@@ -76,10 +79,11 @@ class Desktop:
         self.callback_errors.append(error)
 
     def until(self, condition, description: str):
+        print(f"Waiting for {description}", flush=True)
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             if self.callback_errors:
-                raise self.callback_errors[0]
+                raise self.callback_errors.pop(0)
             if condition():
                 return
             self.root.update()
@@ -106,6 +110,8 @@ class Desktop:
         )
 
     def close(self):
+        if not self.root.tk.call("info", "commands", "."):
+            return
         command = self.root.protocol("WM_DELETE_WINDOW")
         assert command, "WireSift did not register a window-close action"
         self.root.tk.call(command)
@@ -113,39 +119,45 @@ class Desktop:
 
 
 def record_project(path: Path):
-    desktop = Desktop()
-    with patch("wiresift.ui.filedialog.asksaveasfilename", return_value=str(path)):
-        desktop.app._new_button.invoke()
-    with serve_origin() as origin:
-        desktop.app.origin.set(origin)
-        desktop.app.start_button.invoke()
-        desktop.until(lambda: desktop.app.bound_port is not None, "proxy listener")
-        with ThreadPoolExecutor(max_workers=1) as clients:
-            exchange = clients.submit(request_through_proxy, desktop.app.bound_port, origin)
-            desktop.until(exchange.done, "HTTP response through the actual proxy")
-            assert exchange.result() == (201, RESPONSE_BODY)
-        desktop.inspect_exchange()
-        desktop.close()
+    with closing(Desktop()) as desktop:
+        with patch("wiresift.ui.filedialog.asksaveasfilename", return_value=str(path)):
+            desktop.app._new_button.invoke()
+        with serve_origin() as origin:
+            desktop.app.origin.set(origin)
+            desktop.app.start_button.invoke()
+            desktop.until(lambda: desktop.app.bound_port is not None, "proxy listener")
+            with ThreadPoolExecutor(max_workers=1) as clients:
+                exchange = clients.submit(request_through_proxy, desktop.app.bound_port, origin)
+                desktop.until(exchange.done, "HTTP response through the actual proxy")
+                assert exchange.result() == (201, RESPONSE_BODY)
+            desktop.inspect_exchange()
     assert path.is_file(), "The project file was not created"
     print("Created project, captured POST 201, displayed both bodies, and closed the desktop.")
 
 
 def reopen_project(path: Path):
-    desktop = Desktop()
-    with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
-        desktop.app._open_button.invoke()
-    desktop.app.search.set("no-such-fixture")
-    desktop.until(lambda: not desktop.app.history.get_children(), "nonmatching search")
-    desktop.app.search.set("inventory-check")
-    desktop.inspect_exchange()
-    desktop.close()
+    with closing(Desktop()) as desktop:
+        with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
+            desktop.app._open_button.invoke()
+        desktop.app.search.set("no-such-fixture")
+        desktop.until(lambda: not desktop.app.history.get_children(), "nonmatching search")
+        desktop.app.search.set("inventory-check")
+        desktop.inspect_exchange()
     print("Reopened the project in a fresh process, searched history, and inspected both bodies.")
+
+
+def run_phase(phase, path: Path):
+    faulthandler.dump_traceback_later(20)
+    try:
+        phase(path)
+    finally:
+        faulthandler.cancel_dump_traceback_later()
 
 
 def main():
     if len(sys.argv) > 1:
         phase = {"record": record_project, "reopen": reopen_project}[sys.argv[1]]
-        phase(Path(sys.argv[2]))
+        run_phase(phase, Path(sys.argv[2]))
         return
 
     with tempfile.TemporaryDirectory(prefix="wiresift-gui-") as temporary:

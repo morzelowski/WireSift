@@ -5,10 +5,11 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.gui_smoke import Desktop
+from tests.gui_smoke import Desktop, run_phase
 
 
 CLIENT_BYTES = b"synthetic relay request\n"
@@ -66,45 +67,43 @@ def inspect_flow(desktop: Desktop, upstream: str | None = None):
 
 
 def record_project(path: Path):
-    desktop = Desktop()
-    with patch("wiresift.ui.filedialog.asksaveasfilename", return_value=str(path)):
-        desktop.app._new_button.invoke()
-    select_relay_tab(desktop)
-    with socket.create_server(("127.0.0.1", 0)) as origin:
-        upstream = f"127.0.0.1:{origin.getsockname()[1]}"
-        desktop.app.relay_destination.set(upstream)
-        desktop.app.relay_start_button.invoke()
-        desktop.until(lambda: desktop.app.relay_bound_port is not None, "TCP relay listener")
-        with ThreadPoolExecutor(max_workers=2) as sockets:
-            received = sockets.submit(reply_after_client_fin, origin)
-            response = sockets.submit(send_then_half_close, desktop.app.relay_bound_port)
-            desktop.until(lambda: received.done() and response.done(), "bidirectional half-close exchange")
-            assert received.result() == CLIENT_BYTES
-            assert response.result() == UPSTREAM_BYTES
-        inspect_flow(desktop, upstream)
-        desktop.close()
+    with closing(Desktop()) as desktop:
+        with patch("wiresift.ui.filedialog.asksaveasfilename", return_value=str(path)):
+            desktop.app._new_button.invoke()
+        select_relay_tab(desktop)
+        with socket.create_server(("127.0.0.1", 0)) as origin:
+            upstream = f"127.0.0.1:{origin.getsockname()[1]}"
+            desktop.app.relay_destination.set(upstream)
+            desktop.app.relay_start_button.invoke()
+            desktop.until(lambda: desktop.app.relay_bound_port is not None, "TCP relay listener")
+            with ThreadPoolExecutor(max_workers=2) as sockets:
+                received = sockets.submit(reply_after_client_fin, origin)
+                response = sockets.submit(send_then_half_close, desktop.app.relay_bound_port)
+                desktop.until(lambda: received.done() and response.done(), "bidirectional half-close exchange")
+                assert received.result() == CLIENT_BYTES
+                assert response.result() == UPSTREAM_BYTES
+            inspect_flow(desktop, upstream)
     assert path.is_file(), "The project file was not created"
     print("Recorded both TCP directions and FINs in a project, displayed the connection, and closed the desktop.")
 
 
 def reopen_project(path: Path):
-    desktop = Desktop()
-    with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
-        desktop.app._open_button.invoke()
-    select_relay_tab(desktop)
-    desktop.until(desktop.app.relay_history.get_children, "saved TCP connection")
-    desktop.app.search.set("no-such-endpoint")
-    desktop.until(lambda: not desktop.app.relay_history.get_children(), "nonmatching TCP search")
-    desktop.app.search.set("127.0.0.1")
-    inspect_flow(desktop)
-    desktop.close()
+    with closing(Desktop()) as desktop:
+        with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
+            desktop.app._open_button.invoke()
+        select_relay_tab(desktop)
+        desktop.until(desktop.app.relay_history.get_children, "saved TCP connection")
+        desktop.app.search.set("no-such-endpoint")
+        desktop.until(lambda: not desktop.app.relay_history.get_children(), "nonmatching TCP search")
+        desktop.app.search.set("127.0.0.1")
+        inspect_flow(desktop)
     print("Reopened the project in a fresh process, found the TCP connection, and inspected both directions.")
 
 
 def main():
     if len(sys.argv) > 1:
         phase = {"record": record_project, "reopen": reopen_project}[sys.argv[1]]
-        phase(Path(sys.argv[2]))
+        run_phase(phase, Path(sys.argv[2]))
         return
 
     with tempfile.TemporaryDirectory(prefix="wiresift-relay-gui-") as temporary:
