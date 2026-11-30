@@ -38,6 +38,7 @@ jobs:
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_https_smoke
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_tls_relay_smoke
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_diagnostics_smoke
+      - run: xvfb-run -a /usr/bin/python3 -m tests.gui_launch_smoke
 
   native-desktop:
     name: Native Tk capture and reopen (${{ matrix.os }})
@@ -58,6 +59,7 @@ jobs:
       - run: python -m tests.gui_https_smoke
       - run: python -m tests.gui_tls_relay_smoke
       - run: python -m tests.gui_diagnostics_smoke
+      - run: python -m tests.gui_launch_smoke
 
   debian-package:
     name: Linux prototype package

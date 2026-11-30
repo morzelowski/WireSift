@@ -29,6 +29,12 @@ Open an existing project directly with `python3 -m wiresift path/to/project.wire
 
 The listener forwards to exactly one configured loopback origin. The HTTP view records forwarded headers and bounded body previews. A project may contain sensitive local traffic. Store it in a private location and copy it only after closing the application.
 
+## Capture from a chosen program
+
+Start capture for a local HTTP origin, then select **Launch client**. Choose **Program**, browse to the executable and enter any arguments with one argument per line. The selected client must support HTTP proxy settings from its environment. This launch uses the currently displayed loopback route.
+
+Choose **New Chromium window** to launch a Chromium-family executable with a separate temporary profile at the configured HTTP origin. On macOS, the browser executable is in the app bundle's `Contents/MacOS` directory. Close the diagnostic browser while WireSift is open to allow the app to remove the temporary profile. The launcher shows which executable started. The project still records traffic that reached the local listener, with process and window attribution tracked separately.
+
 ## Inspect a local HTTPS origin
 
 Enter the address of a loopback service you operate, such as `https://localhost:8443`. WireSift checks the origin's certificate chain and the hostname or IP in that address. For a service using a private CA, select its public PEM CA certificate with **Choose CA certificate**. The choice applies to the current workspace session. Select **Use runtime roots only** to remove it.

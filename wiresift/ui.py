@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import subprocess
 import sys
 import tkinter as tk
 from datetime import datetime
@@ -11,6 +12,8 @@ from tkinter import filedialog, font, ttk
 from uuid import uuid4
 
 from .capture import CaptureSession, CaptureStatus
+from .client_launch import BrowserLaunch, launch_chromium, launch_client
+from .client_launch_ui import ClientLaunchDialog
 from .diagnostic_ui import DiagnosticWindow
 from .diagnostics import DiagnosticLog, Event
 from .l10n import DATE_FORMATS, LANGUAGES, MESSAGES, configuration_path, load_language, number, save_language
@@ -51,6 +54,9 @@ class WireSiftApp:
         self._diagnostic_session: str | None = None
         self._diagnostic_counts: dict[Event, int] = {}
         self._diagnostic_failed = False
+        self._client_processes: list[subprocess.Popen[bytes]] = []
+        self._browser_processes: list[BrowserLaunch] = []
+        self._client_source: str | None = None
         self._after_stop = None
         self._stopping = False
         self._notice: str | None = None
@@ -161,6 +167,14 @@ class WireSiftApp:
         self._tls_ca_button.grid(row=0, column=1, padx=(5, 0))
         self._tls_reset_button = ttk.Button(self._tls_options, command=self._reset_ca)
         self._tls_reset_button.grid(row=0, column=2, padx=(5, 0))
+        self._client_options = ttk.Frame(controls)
+        self._client_options.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        self._client_options.columnconfigure(0, weight=1)
+        self._client_source_label = ttk.Label(self._client_options, style="Muted.TLabel", wraplength=585)
+        self._client_source_label.grid(row=0, column=0, sticky="w")
+        self._client_button = ttk.Button(self._client_options, command=self._choose_client)
+        self._client_button.grid(row=0, column=1, sticky="e")
+        self._client_options.grid_remove()
         self._notice_label = ttk.Label(shell, style="Notice.TLabel", wraplength=670)
         self._notice_label.grid(row=2, column=0, sticky="w", pady=(6, 8))
         self._notice_label.grid_remove()
@@ -297,6 +311,7 @@ class WireSiftApp:
             (self._relay_client_label, "relay_client"), (self._relay_upstream_label, "relay_upstream"),
             (self.annotation_button, "annotation"), (self._bookmark_filter, "bookmark_filter"),
             (self._tls_ca_button, "tls_choose_ca"), (self._tls_reset_button, "tls_reset_ca"),
+            (self._client_button, "client_launch"),
             (self._newer_button, "newer"), (self._older_button, "older"),
         ):
             widget.configure(text=self.tr(key))
@@ -366,6 +381,7 @@ class WireSiftApp:
             self._project = new_project
             self._path = path
             self._ca_file = None
+            self._client_source = None
             self._status = CaptureStatus()
             self._project_label.configure(text=path.name)
             self._show_notice(None)
@@ -411,6 +427,7 @@ class WireSiftApp:
                 return
             self._session = session
             self._session_is_relay = relay
+            self._client_source = None
             self.relay_bound_port = port if relay else None
             self.bound_port = None if relay else port
             self._status = CaptureStatus()
@@ -502,6 +519,50 @@ class WireSiftApp:
             button.configure(state=state)
             self._project_menu.entryconfigure(index, state=state)
         self._refresh_tls_controls()
+        self._refresh_client_controls()
+
+    def _refresh_client_controls(self) -> None:
+        if self._relay_active or self._https_origin:
+            self._client_options.grid_remove()
+            return
+        self._client_options.grid()
+        self._client_button.configure(state="normal" if self.bound_port is not None and not self._stopping else "disabled")
+        key = "client_launched" if self._client_source else "client_ready"
+        self._client_source_label.configure(text=self.tr(key, name=self._client_source or ""))
+
+    def _choose_client(self) -> None:
+        if self.bound_port is None or self._stopping or self._https_origin:
+            return
+        route = self.origin.get().strip()
+        ClientLaunchDialog(self.root, self.tr, route, self._start_client)
+
+    def _start_client(self, executable: Path, arguments: list[str], browser: bool) -> str | None:
+        port = self.bound_port
+        if port is None or self._stopping or self._https_origin:
+            return "client_capture_required"
+        try:
+            if browser:
+                self._browser_processes.append(launch_chromium(executable, self.origin.get().strip(), port))
+            else:
+                self._client_processes.append(launch_client(executable, arguments, port))
+        except (OSError, ValueError):
+            return "client_launch_error"
+        self._client_source = executable.name
+        self._refresh_client_controls()
+        return None
+
+    def _reap_clients(self) -> None:
+        self._client_processes = [process for process in self._client_processes if process.poll() is None]
+        running_browsers = []
+        for browser in self._browser_processes:
+            try:
+                cleaned = browser.clean_up()
+            except OSError:
+                # Browser helper processes can release profile files after the main process exits.
+                cleaned = False
+            if not cleaned:
+                running_browsers.append(browser)
+        self._browser_processes = running_browsers
 
     @property
     def _https_origin(self) -> bool:
@@ -509,6 +570,7 @@ class WireSiftApp:
 
     def _origin_changed(self, *_args: str) -> None:
         self._refresh_tls_controls()
+        self._refresh_client_controls()
 
     def _refresh_tls_controls(self) -> None:
         if self._relay_active or not self._https_origin:
@@ -569,6 +631,7 @@ class WireSiftApp:
             self._tls_counts.grid_remove()
 
     def _poll(self) -> None:
+        self._reap_clients()
         if self._session is not None:
             stopped = self._session.stopped
             status = self._session.status
@@ -817,6 +880,7 @@ class WireSiftApp:
 
     def close(self) -> None:
         def close_when_ready() -> None:
+            self._reap_clients()
             if self._project is not None:
                 self._project.close()
             if self._diagnostic_log is not None:
