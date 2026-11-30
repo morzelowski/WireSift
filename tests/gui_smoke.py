@@ -153,7 +153,12 @@ def reopen_project(path: Path):
 def run_phase(phase, path: Path):
     faulthandler.dump_traceback_later(20)
     try:
-        phase(path)
+        settings = path.with_suffix(".preferences.json")
+        with (
+            patch("wiresift.l10n.configuration_path", return_value=settings),
+            patch("wiresift.ui.configuration_path", return_value=settings),
+        ):
+            phase(path)
     finally:
         faulthandler.cancel_dump_traceback_later()
 

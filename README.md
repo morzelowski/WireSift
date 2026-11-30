@@ -72,3 +72,8 @@ The branch CI publishes Debian-format Linux, macOS Apple Silicon, and Windows x6
 Select an HTTP exchange, open **Note and Bookmark**, enter context, check **Bookmark**, and save. Use **Bookmarks only** after reopening the project to go directly to bookmarked exchanges. The file contains captured message previews and notes. Inspect what is in the project before sharing it under your organization's data handling rules.
 
 The **Language** menu offers English, Polish, German, French, and Brazilian Portuguese. The interface remembers the selected locale across projects and launches.
+
+
+## Prepare a diagnostic report
+
+Open **Support → Diagnostics**. The report preview shows the local operational event log with UTC time, event, module, severity, opaque session ID and count. Select a severity, refresh the view, and use **Export visible rows** to save JSON containing the filtered events and stable event codes. The diagnostic store is separate from project history and retains the most recent 1,024 events within a 1 MiB database. WireSift never adds captured URLs, payloads, headers, certificate paths or process arguments to these events.

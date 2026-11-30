@@ -25,6 +25,7 @@ class CaptureStatus:
     listener_drops: int = 0
     queue_drops: int = 0
     tls_failed: int = 0
+    write_failures: int = 0
 
 
 class CaptureSession:
@@ -72,6 +73,7 @@ class CaptureSession:
                 listener_drops=listener_drops,
                 queue_drops=self._queue_drops,
                 tls_failed=self._listener.tls_failed_connections if isinstance(self._listener, Proxy) else 0,
+                write_failures=self._failed,
             )
 
     def _record(self, exchange: Exchange | RelayConnection) -> None:

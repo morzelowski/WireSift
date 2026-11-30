@@ -8,9 +8,12 @@ import tkinter as tk
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, font, ttk
+from uuid import uuid4
 
 from .capture import CaptureSession, CaptureStatus
-from .l10n import DATE_FORMATS, LANGUAGES, MESSAGES, load_language, number, save_language
+from .diagnostic_ui import DiagnosticWindow
+from .diagnostics import DiagnosticLog, Event
+from .l10n import DATE_FORMATS, LANGUAGES, MESSAGES, configuration_path, load_language, number, save_language
 from .model import Annotation, Exchange, HistoryRow, RelayRow
 from .project import NOTE_LIMIT, Project, ProjectFormatError
 from .proxy import TrustAnchorError
@@ -43,6 +46,11 @@ class WireSiftApp:
         self._queries = {False: "", True: ""}
         self._status = CaptureStatus()
         self._ca_file: Path | None = None
+        self._diagnostic_log: DiagnosticLog | None = None
+        self._diagnostic_window: DiagnosticWindow | None = None
+        self._diagnostic_session: str | None = None
+        self._diagnostic_counts: dict[Event, int] = {}
+        self._diagnostic_failed = False
         self._after_stop = None
         self._stopping = False
         self._notice: str | None = None
@@ -105,8 +113,11 @@ class WireSiftApp:
         self._menu = tk.Menu(self.root, tearoff=False)
         self._project_menu = tk.Menu(self._menu, tearoff=False)
         self._language_menu = tk.Menu(self._menu, tearoff=False)
+        self._support_menu = tk.Menu(self._menu, tearoff=False)
         self._menu.add_cascade(menu=self._project_menu)
         self._menu.add_cascade(menu=self._language_menu)
+        self._menu.add_cascade(menu=self._support_menu)
+        self._support_menu.add_command(command=self._open_diagnostics)
         for tag, name in LANGUAGES.items():
             self._language_menu.add_radiobutton(
                 label=name, value=tag, variable=self._language, command=self._change_language
@@ -270,6 +281,8 @@ class WireSiftApp:
     def _translate(self) -> None:
         self._menu.entryconfigure(0, label=self.tr("project"))
         self._menu.entryconfigure(1, label=self.tr("language"))
+        self._menu.entryconfigure(2, label=self.tr("support"))
+        self._support_menu.entryconfigure(0, label=self.tr("diagnostics"))
         self._project_menu.delete(0, "end")
         for key, suffix, action in (
             ("new", "N", self.new_project), ("open", "O", self.open_project), ("close", "W", self.close)
@@ -377,18 +390,23 @@ class WireSiftApp:
         if self._session is not None:
             self._stop_capture()
         elif self._path is not None:
+            self._diagnostic_session = str(uuid4())
+            self._diagnostic_counts.clear()
             try:
                 target = self.relay_destination.get() if relay else self.origin.get()
                 ca_file = self._ca_file if not relay and self._https_origin else None
                 session = CaptureSession(self._path, target.strip(), relay=relay, ca_file=ca_file)
                 port = session.start()
             except TrustAnchorError:
+                self._record_diagnostic(Event.PROXY_CONFIG_INVALID)
                 self._show_notice("tls_ca_error")
                 return
             except ValueError:
+                self._record_diagnostic(Event.RELAY_CONFIG_INVALID if relay else Event.PROXY_CONFIG_INVALID)
                 self._show_notice("relay_port_error" if relay else "origin_error")
                 return
             except OSError:
+                self._record_diagnostic(Event.RELAY_BIND_FAILED if relay else Event.PROXY_BIND_FAILED)
                 self._show_notice("proxy_error")
                 return
             self._session = session
@@ -397,8 +415,52 @@ class WireSiftApp:
             self.bound_port = None if relay else port
             self._status = CaptureStatus()
             self._show_notice(None)
+            self._record_diagnostic(Event.RELAY_STARTED if relay else Event.PROXY_STARTED)
             self._sync_capture_controls()
             self._render_status()
+
+    def _ensure_diagnostics(self) -> DiagnosticLog:
+        if self._diagnostic_log is None:
+            self._diagnostic_log = DiagnosticLog(configuration_path().parent / "diagnostics.sqlite3")
+        return self._diagnostic_log
+
+    def _record_diagnostic(self, event: Event, count: int = 1) -> None:
+        if self._diagnostic_failed:
+            return
+        try:
+            self._ensure_diagnostics().record(event, session=self._diagnostic_session, count=count)
+        except (OSError, sqlite3.Error, ValueError):
+            self._diagnostic_failed = True
+            if self._notice is None:
+                self._show_notice("diag_unavailable")
+
+    def _open_diagnostics(self) -> None:
+        current = self._diagnostic_window
+        if current is not None and current.window.winfo_exists():
+            current.window.lift()
+            return
+        try:
+            log = self._ensure_diagnostics()
+        except (OSError, sqlite3.Error, ValueError):
+            self._show_notice("diag_unavailable")
+            return
+        self._diagnostic_failed = False
+        self._diagnostic_window = DiagnosticWindow(self.root, log, self.tr)
+
+    def _report_capture_diagnostics(self, status: CaptureStatus, stopped: bool) -> None:
+        events = (
+            (Event.TLS_VERIFICATION_FAILED, status.tls_failed),
+            (Event.WRITER_FAILED, max(status.write_failures, int(status.writer_failed))),
+            (Event.RELAY_NETWORK_FAILED if self._session_is_relay else Event.PROXY_NETWORK_FAILED,
+             max(0, status.failed - status.tls_failed - status.write_failures)),
+            (Event.LISTENER_DROPPED, status.listener_drops),
+            (Event.QUEUE_DROPPED, status.queue_drops),
+        )
+        for event, total in events:
+            recorded = self._diagnostic_counts.get(event, 0)
+            if total > recorded and (not recorded or stopped):
+                self._record_diagnostic(event, total - recorded)
+                self._diagnostic_counts[event] = total
 
     def _stop_capture(self, on_done=None) -> None:
         if self._session is None:
@@ -510,6 +572,8 @@ class WireSiftApp:
         if self._session is not None:
             stopped = self._session.stopped
             status = self._session.status
+            if status != self._status or stopped:
+                self._report_capture_diagnostics(status, stopped)
             if status.saved != self._status.saved and len(self._pages) == 1 and self._session_is_relay == self._relay_active:
                 self._refresh_history()
             if status != self._status:
@@ -522,6 +586,7 @@ class WireSiftApp:
                 self._status = status
                 self._render_status()
             if stopped:
+                self._record_diagnostic(Event.CAPTURE_STOPPED)
                 self._session = None
                 self.bound_port = None
                 self.relay_bound_port = None
@@ -754,6 +819,8 @@ class WireSiftApp:
         def close_when_ready() -> None:
             if self._project is not None:
                 self._project.close()
+            if self._diagnostic_log is not None:
+                self._diagnostic_log.close()
             self.root.destroy()
 
         self._stop_capture(close_when_ready)
