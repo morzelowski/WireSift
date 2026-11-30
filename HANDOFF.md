@@ -30,4 +30,4 @@ The Debian prototype build and extracted launcher were verified locally on Debia
 
 The [first benchmark](docs/benchmark-results.md) persisted every measured response at 250 requests/s in three short trials. Under the 32-client workload, the proxy delivered 42.8–54.4% of direct response throughput and the project missed 7,159 of 13,390 successful responses. The harness separates client errors from missing successful responses. Burp performance, long-run memory, and release thresholds remain open.
 
-Next, reproduce and isolate queue saturation and worker admission drops. Record them separately, batch transactional writes under load, and rerun the same harness. Keep the five-language and QA smoke jobs in the verification matrix.
+The HTTP writer now groups up to 32 immediately available exchanges and commits each group atomically. The UI distinguishes listener admission drops from queue drops. The smoke suites and rollback tests pass locally. Next, rerun the same fixed benchmark and verify whether the batching reduces missing history rows while preserving responsiveness.

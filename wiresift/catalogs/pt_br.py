@@ -55,7 +55,7 @@ MESSAGES = {
     "stopped": "Captura parada",
     "stopping": "Finalizando a captura e salvando os registros…",
     "running": "Escutando em {address}",
-    "counts": "Salvos {saved}   ·   Ignorados {skipped}   ·   Falhas {failed}",
+    "counts": "Salvos {saved}   ·   Conexões recusadas {admission}   ·   Registros descartados {queued}   ·   Falhas {failed}",
     "inspect_size": "Exibindo {shown} de {total} bytes",
     "inspect_empty": "Sem corpo",
     "project_exists": "Escolha outro nome. Já existe um arquivo com esse nome.",

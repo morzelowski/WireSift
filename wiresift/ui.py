@@ -191,8 +191,8 @@ class WireSiftApp:
         footer.columnconfigure(0, weight=1)
         self._capture_state = ttk.Label(footer, style="Section.TLabel")
         self._capture_state.grid(row=0, column=0, sticky="w")
-        self._capture_counts = ttk.Label(footer, style="Muted.TLabel")
-        self._capture_counts.grid(row=0, column=1, sticky="e")
+        self._capture_counts = ttk.Label(footer, style="Muted.TLabel", wraplength=650)
+        self._capture_counts.grid(row=1, column=0, sticky="w")
         self._new_button.focus_set()
 
     def _listener_controls(
@@ -430,7 +430,9 @@ class WireSiftApp:
             state = self.tr("stopped")
         self._capture_state.configure(text=state)
         self._capture_counts.configure(text=self.tr(
-            "counts", saved=number(self.language, self._status.saved), skipped=number(self.language, self._status.skipped),
+            "counts", saved=number(self.language, self._status.saved),
+            admission=number(self.language, self._status.listener_drops),
+            queued=number(self.language, self._status.queue_drops),
             failed=number(self.language, self._status.failed),
         ))
 

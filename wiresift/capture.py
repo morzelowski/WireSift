@@ -13,6 +13,8 @@ from .project import Project
 from .proxy import Proxy
 from .relay import Relay
 
+HTTP_BATCH_LIMIT = 32
+
 
 @dataclass(frozen=True)
 class CaptureStatus:
@@ -20,6 +22,8 @@ class CaptureStatus:
     skipped: int = 0
     failed: int = 0
     writer_failed: bool = False
+    listener_drops: int = 0
+    queue_drops: int = 0
 
 
 class CaptureSession:
@@ -31,14 +35,18 @@ class CaptureSession:
         self._drained = threading.Event()
         self._lock = threading.Lock()
         self._saved = 0
-        self._skipped = 0
+        self._queue_drops = 0
         self._failed = 0
         self._writer_failed = False
         self._stopping = False
 
     def start(self) -> int:
         port = self._listener.start()
-        threading.Thread(target=self._write, name="project-writer").start()
+        try:
+            threading.Thread(target=self._write, name="project-writer").start()
+        except RuntimeError as error:
+            self._listener.stop()
+            raise OSError("Unable to start the project writer.") from error
         return port
 
     def stop(self) -> None:
@@ -54,11 +62,14 @@ class CaptureSession:
     @property
     def status(self) -> CaptureStatus:
         with self._lock:
+            listener_drops = self._listener.dropped_connections
             return CaptureStatus(
                 saved=self._saved,
-                skipped=self._skipped + self._listener.dropped_connections,
+                skipped=self._queue_drops + listener_drops,
                 failed=self._failed + self._listener.failed_connections,
                 writer_failed=self._writer_failed,
+                listener_drops=listener_drops,
+                queue_drops=self._queue_drops,
             )
 
     def _record(self, exchange: Exchange | RelayConnection) -> None:
@@ -66,13 +77,24 @@ class CaptureSession:
             self._pending.put_nowait(exchange)
         except queue.Full:
             with self._lock:
-                self._skipped += 1
+                self._queue_drops += 1
 
     def _stop_proxy(self) -> None:
         try:
             self._listener.stop()
         finally:
             self._finished.set()
+
+    def _http_batch(self, first: Exchange) -> list[Exchange]:
+        batch = [first]
+        for _ in range(HTTP_BATCH_LIMIT - 1):
+            try:
+                exchange = self._pending.get_nowait()
+            except queue.Empty:
+                break
+            assert isinstance(exchange, Exchange)
+            batch.append(exchange)
+        return batch
 
     def _write(self) -> None:
         project = None
@@ -87,22 +109,25 @@ class CaptureSession:
                     exchange = self._pending.get(timeout=0.1)
                 except queue.Empty:
                     continue
+                batch = self._http_batch(exchange) if isinstance(exchange, Exchange) else None
+                count = len(batch) if batch is not None else 1
+                if project is None:
+                    with self._lock:
+                        self._failed += count
+                    continue
                 try:
-                    if project is None:
-                        with self._lock:
-                            self._failed += 1
-                        continue
                     if isinstance(exchange, RelayConnection):
                         project.append_relay(exchange)
                     else:
-                        project.append(exchange)
+                        assert batch is not None
+                        project.append_http_batch(batch)
                 except (OSError, sqlite3.Error, ValueError):
                     with self._lock:
-                        self._failed += 1
+                        self._failed += count
                         self._writer_failed = True
                 else:
                     with self._lock:
-                        self._saved += 1
+                        self._saved += count
         finally:
             try:
                 if project is not None:

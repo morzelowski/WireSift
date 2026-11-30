@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+from collections.abc import Sequence
 from pathlib import Path
 
 from .model import Annotation, Exchange, HistoryRow, RelayConnection, RelayRow
@@ -14,6 +15,7 @@ _EXCHANGE_COLUMNS = """
     started_ns, duration_ns, method, url, status, request_headers, response_headers,
     request_preview, response_preview, request_bytes, response_bytes
 """
+_INSERT_EXCHANGE = f"INSERT INTO exchanges ({_EXCHANGE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 
 _RELAY_METADATA_COLUMNS = """
     started_ns, duration_ns, client_endpoint, upstream_endpoint,
@@ -144,25 +146,15 @@ class Project:
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def append(self, exchange: Exchange) -> int:
-        values = (
-            exchange.started_ns,
-            exchange.duration_ns,
-            exchange.method,
-            exchange.url,
-            exchange.status,
-            json.dumps(exchange.request_headers, ensure_ascii=False),
-            json.dumps(exchange.response_headers, ensure_ascii=False),
-            exchange.request_preview,
-            exchange.response_preview,
-            exchange.request_bytes,
-            exchange.response_bytes,
-        )
         with self._db:
-            cursor = self._db.execute(
-                f"INSERT INTO exchanges ({_EXCHANGE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                values,
-            )
+            cursor = self._db.execute(_INSERT_EXCHANGE, _exchange_values(exchange))
             return cursor.lastrowid
+
+    def append_http_batch(self, exchanges: Sequence[Exchange]) -> None:
+        """Append a sequence of HTTP exchanges as one transaction."""
+        if exchanges:
+            with self._db:
+                self._db.executemany(_INSERT_EXCHANGE, map(_exchange_values, exchanges))
 
     def history(
         self,
@@ -294,6 +286,22 @@ class Project:
 
     def close(self) -> None:
         self._db.close()
+
+
+def _exchange_values(exchange: Exchange) -> tuple[int | str | bytes, ...]:
+    return (
+        exchange.started_ns,
+        exchange.duration_ns,
+        exchange.method,
+        exchange.url,
+        exchange.status,
+        json.dumps(exchange.request_headers, ensure_ascii=False),
+        json.dumps(exchange.response_headers, ensure_ascii=False),
+        exchange.request_preview,
+        exchange.response_preview,
+        exchange.request_bytes,
+        exchange.response_bytes,
+    )
 
 
 def _relay_fields(row: sqlite3.Row) -> dict:

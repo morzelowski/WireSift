@@ -53,7 +53,7 @@ MESSAGES = {
     "stopped": "Aufzeichnung gestoppt",
     "stopping": "Aufzeichnung wird beendet, Einträge werden gespeichert…",
     "running": "Lauscht auf {address}",
-    "counts": "Gespeichert {saved}   ·   Ausgelassen {skipped}   ·   Fehlgeschlagen {failed}",
+    "counts": "Gespeichert {saved}   ·   Abgewiesene Verbindungen {admission}   ·   Übersprungene Einträge {queued}   ·   Fehler {failed}",
     "inspect_size": "Vorschau mit {shown} von {total} Byte",
     "inspect_empty": "Kein Nachrichteninhalt",
     "project_exists": "Diese Datei existiert bereits. Wählen Sie einen neuen Dateinamen.",

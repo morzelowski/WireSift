@@ -53,7 +53,7 @@ MESSAGES = {
     "stopped": "Capture arrêtée",
     "stopping": "Arrêt de la capture et enregistrement des échanges…",
     "running": "À l’écoute sur {address}",
-    "counts": "Enregistrés {saved}   ·   Ignorés {skipped}   ·   Échecs {failed}",
+    "counts": "Enregistrés {saved}   ·   Connexions refusées {admission}   ·   Enregistrements ignorés {queued}   ·   Erreurs {failed}",
     "inspect_size": "Aperçu de {shown} sur {total} o",
     "inspect_empty": "Corps vide",
     "project_exists": "Ce fichier existe déjà. Choisissez un autre nom de fichier.",

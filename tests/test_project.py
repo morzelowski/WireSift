@@ -99,6 +99,27 @@ class ProjectTest(unittest.TestCase):
             self.assertEqual(project.history(), [])
             self.assertEqual(project.get(project.append(EXCHANGE)), EXCHANGE)
 
+    def test_batch_rollback_preserves_existing_exchanges(self) -> None:
+        with closing(Project(self.path)) as project:
+            saved = project.append(EXCHANGE)
+            invalid = replace(EXCHANGE, response_bytes=0)
+            with self.assertRaises(sqlite3.IntegrityError):
+                project.append_http_batch([EXCHANGE, invalid])
+            self.assertEqual([row.id for row in project.history()], [saved])
+            self.assertEqual(project.get(saved), EXCHANGE)
+
+    def test_batch_preserves_order_and_binary_data_after_reopen(self) -> None:
+        second = replace(EXCHANGE, url="http://127.0.0.1:8000/second", request_preview=b"\x00\x80")
+        with closing(Project(self.path)) as project:
+            project.append_http_batch(())
+            project.append_http_batch((EXCHANGE, second))
+
+        with closing(Project(self.path, create=False)) as reopened:
+            newest, oldest = reopened.history()
+            self.assertGreater(newest.id, oldest.id)
+            self.assertEqual(reopened.get(newest.id), second)
+            self.assertEqual(reopened.get(oldest.id), EXCHANGE)
+
     def test_write_commits_while_another_connection_reads(self) -> None:
         with closing(Project(self.path)) as writer, closing(sqlite3.connect(self.path)) as reader:
             writer.append(EXCHANGE)
