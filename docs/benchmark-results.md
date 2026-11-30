@@ -91,3 +91,17 @@ Server counters include warm-up. The client failure and missing-ID counts cover 
 The batched engine completed 2,000/2,000 at 100 requests/s and persisted 2,000 measured rows. Across 20 samples in 20 seconds, engine RSS p95 was 22.75 MiB, compared with 22.56 MiB in the original short run. Peak batched engine RSS was 22.75 MiB.
 
 The runs compare two WireSift commits on a shared executor. Host scheduling, short windows and the schema change limit attribution to batching alone. The registered latency scenario requires connection reuse and longer timing. Eight-hour soak, full-app RSS, TCP throughput, macOS and Windows measurements, and a matched Burp Suite Professional comparison remain pending.
+
+## Bounded listener worker pool
+
+The third run uses `9d0d1009a3c3e3d69d81df0d2f80c41909f654cc` in a clean checkout, with the same baseline profile, fixture and harness hash. The listener reuses 16 workers and admits up to 16 waiting sockets. The production writer still commits up to 32 immediately available records per transaction. See the [fixed-pool JSON](../benchmarks/linux-x86_64-workers-v1.json).
+
+| Pair | Direct MiB/s | Fixed pool MiB/s | Fixed pool / direct | Completed / offered | Successful but missing | Client errors | Listener drops | Save queue drops |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 101.07 | 81.57 | 80.7% | 6,552 / 6,848 | 2,700 | 296 | 323 | 2,974 |
+| 2 | 98.08 | 82.53 | 84.2% | 6,627 / 6,909 | 2,836 | 282 | 328 | 3,335 |
+| 3 | 102.13 | 76.30 | 74.7% | 6,128 / 6,387 | 2,694 | 259 | 305 | 3,040 |
+
+Compared with the batched-writer run, proxy throughput increased from 27.88–56.28 MiB/s to 76.30–82.53 MiB/s. Measured client errors fell from 22,420 to 837. All 11,988 successful responses in the previous run persisted. In the fixed-pool run, 8,230 of 19,307 successful measured responses missed persistence, with zero duplicates. Listener and queue counters include warm-up.
+
+At 250 requests/s all 6,000 exchanges persisted with zero errors and drops. Added median latency ranged from 0.288 to 0.427 ms, added p95 from 0.126 to 1.195 ms, and paired p99 differences from −11.912 to +2.197 ms. The short 20-second engine RSS p95 and peak were both 23.73 MiB. The comparison uses a shared executor and short windows. The recurring-load target, persistence under saturation, long-running memory and Burp comparison remain open.
