@@ -14,7 +14,7 @@ from textwrap import dedent
 from threading import Barrier
 from unittest.mock import patch
 
-from wiresift.model import Annotation, Exchange, RelayConnection
+from wiresift.model import Annotation, Exchange, RelayConnection, TlsMetadata
 from wiresift.project import APPLICATION_ID, NOTE_LIMIT, SCHEMA_VERSION, Project, ProjectFormatError
 
 
@@ -44,6 +44,13 @@ RELAY = RelayConnection(
     client_eof=True,
     upstream_eof=False,
     outcome="timeout",
+)
+
+TLS = TlsMetadata(
+    protocol="TLSv1.3",
+    cipher="TLS_AES_256_GCM_SHA384",
+    peer_sha256="0123456789abcdef" * 4,
+    not_after_ns=1_900_000_000_000_000_000,
 )
 
 
@@ -109,16 +116,23 @@ class ProjectTest(unittest.TestCase):
             self.assertEqual(project.get(saved), EXCHANGE)
 
     def test_batch_preserves_order_and_binary_data_after_reopen(self) -> None:
-        second = replace(EXCHANGE, url="http://127.0.0.1:8000/second", request_preview=b"\x00\x80")
+        second = replace(EXCHANGE, url="https://127.0.0.1:8000/second", request_preview=b"\x00\x80", tls=TLS)
+        unknown_expiry = replace(second, tls=replace(TLS, not_after_ns=None))
         with closing(Project(self.path)) as project:
             project.append_http_batch(())
-            project.append_http_batch((EXCHANGE, second))
+            project.append_http_batch([EXCHANGE] * 31 + [second, EXCHANGE, second])
+            newest_id = project.append(unknown_expiry)
 
         with closing(Project(self.path, create=False)) as reopened:
-            newest, oldest = reopened.history()
-            self.assertGreater(newest.id, oldest.id)
-            self.assertEqual(reopened.get(newest.id), second)
-            self.assertEqual(reopened.get(oldest.id), EXCHANGE)
+            newest, last_group_tls, last_group_plain, first_group_tls, *older = reopened.history()
+            self.assertEqual(newest.id, newest_id)
+            self.assertEqual(len(older), 31)
+            self.assertGreater(last_group_tls.id, first_group_tls.id)
+            self.assertEqual(reopened.get(newest.id), unknown_expiry)
+            self.assertEqual(reopened.get(last_group_tls.id), second)
+            self.assertEqual(reopened.get(last_group_plain.id), EXCHANGE)
+            self.assertEqual(reopened.get(first_group_tls.id), second)
+            self.assertEqual(reopened.get(older[-1].id), EXCHANGE)
 
     def test_write_commits_while_another_connection_reads(self) -> None:
         with closing(Project(self.path)) as writer, closing(sqlite3.connect(self.path)) as reader:
@@ -206,6 +220,21 @@ class ProjectTest(unittest.TestCase):
             self.assertEqual(reopened.annotation(42), annotation)
             self.assertIs(reopened.history()[0].bookmarked, True)
             self.assertEqual(reopened.get_relay(12), RELAY)
+
+    def test_v3_migration_preserves_existing_data_and_adds_nullable_tls_fields(self) -> None:
+        self._write_v3_project()
+        with closing(Project(self.path, create=False)) as project:
+            self.assertEqual(project.get(42), EXCHANGE)
+            self.assertIsNone(project.get(42).tls)
+            self.assertEqual(project.get_relay(12), RELAY)
+            self.assertEqual(project.annotation(42), Annotation("Synthetic QA note 🐞", True))
+            captured = replace(EXCHANGE, url="https://127.0.0.1:8000/synthetic", tls=TLS)
+            row_id = project.append(captured)
+
+        with closing(Project(self.path, create=False)) as reopened:
+            self.assertEqual(reopened.get(row_id), captured)
+            self.assertEqual(reopened.history(bookmarked_only=True)[0].id, 42)
+            self.assertEqual(reopened._db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
 
     def test_bookmark_filter_combines_with_search_and_paginates_matching_rows(self) -> None:
         with closing(Project(self.path)) as project:
@@ -361,6 +390,20 @@ class ProjectTest(unittest.TestCase):
                     RELAY.outcome,
                 ),
             )
+
+    def _write_v3_project(self) -> None:
+        self._write_v2_project()
+        with closing(sqlite3.connect(self.path)) as previous, previous:
+            previous.executescript("""
+                CREATE TABLE exchange_annotations (
+                    exchange_id INTEGER PRIMARY KEY REFERENCES exchanges(id) ON DELETE CASCADE,
+                    note TEXT NOT NULL,
+                    bookmarked INTEGER NOT NULL CHECK(bookmarked IN (0, 1))
+                );
+                CREATE INDEX bookmarked_exchanges ON exchange_annotations(exchange_id) WHERE bookmarked = 1;
+                PRAGMA user_version = 3;
+            """)
+            previous.execute("INSERT INTO exchange_annotations VALUES (?, ?, ?)", (42, "Synthetic QA note 🐞", 1))
 
     @unittest.skipUnless(os.name == "posix", "requires POSIX project file permissions")
     def test_new_project_and_journal_are_private(self) -> None:

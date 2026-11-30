@@ -5,20 +5,28 @@ from collections.abc import Sequence
 from itertools import chain
 from pathlib import Path
 
-from .model import Annotation, Exchange, HistoryRow, RelayConnection, RelayRow
+from .model import Annotation, Exchange, HistoryRow, RelayConnection, RelayRow, TlsMetadata
 
 APPLICATION_ID = 0x57534946  # WSIF
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 HISTORY_PAGE_SIZE = 500
 NOTE_LIMIT = 4096
 _SQL_BATCH_LIMIT = 32
 
-_EXCHANGE_COLUMNS = """
-    started_ns, duration_ns, method, url, status, request_headers, response_headers,
-    request_preview, response_preview, request_bytes, response_bytes
-"""
+_BASE_EXCHANGE_COLUMNS = (
+    "started_ns", "duration_ns", "method", "url", "status", "request_headers", "response_headers",
+    "request_preview", "response_preview", "request_bytes", "response_bytes",
+)
+_TLS_EXCHANGE_COLUMNS = {
+    "tls_protocol": "TEXT",
+    "tls_cipher": "TEXT",
+    "tls_peer_sha256": "TEXT",
+    "tls_not_after_ns": "INTEGER",
+}
+_EXCHANGE_COLUMN_NAMES = (*_BASE_EXCHANGE_COLUMNS, *_TLS_EXCHANGE_COLUMNS)
+_EXCHANGE_COLUMNS = ", ".join(_EXCHANGE_COLUMN_NAMES)
 _INSERT_EXCHANGE_PREFIX = f"INSERT INTO exchanges ({_EXCHANGE_COLUMNS}) VALUES "
-_EXCHANGE_PLACEHOLDERS = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+_EXCHANGE_PLACEHOLDERS = f"({', '.join('?' for _ in _EXCHANGE_COLUMN_NAMES)})"
 _INSERT_EXCHANGE = _INSERT_EXCHANGE_PREFIX + _EXCHANGE_PLACEHOLDERS
 _INSERT_EXCHANGE_GROUPS = tuple(
     _INSERT_EXCHANGE_PREFIX + ", ".join([_EXCHANGE_PLACEHOLDERS] * size)
@@ -90,6 +98,7 @@ class Project:
             """)
             self._create_relay_table()
             self._create_annotation_table()
+            self._add_tls_columns()
             self._db.execute(f"PRAGMA application_id = {APPLICATION_ID}")
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -123,6 +132,10 @@ class Project:
             CREATE INDEX bookmarked_exchanges ON exchange_annotations(exchange_id) WHERE bookmarked = 1
         """)
 
+    def _add_tls_columns(self) -> None:
+        for column, declared_type in _TLS_EXCHANGE_COLUMNS.items():
+            self._db.execute(f"ALTER TABLE exchanges ADD COLUMN {column} {declared_type}")
+
     def _project_version(self) -> int:
         application_id = self._db.execute("PRAGMA application_id").fetchone()[0]
         if application_id != APPLICATION_ID:
@@ -145,12 +158,17 @@ class Project:
             version = self._project_version()
             if version == SCHEMA_VERSION:
                 return
-            self._db.execute(f"SELECT id, {_EXCHANGE_COLUMNS} FROM exchanges LIMIT 0")
-            if version == 1:
+            base_columns = ", ".join(_BASE_EXCHANGE_COLUMNS)
+            self._db.execute(f"SELECT id, {base_columns} FROM exchanges LIMIT 0")
+            if version < 2:
                 self._create_relay_table()
             else:
                 self._db.execute(f"SELECT id, {_RELAY_COLUMNS} FROM relay_connections LIMIT 0")
-            self._create_annotation_table()
+            if version < 3:
+                self._create_annotation_table()
+            else:
+                self._db.execute("SELECT exchange_id, note, bookmarked FROM exchange_annotations LIMIT 0")
+            self._add_tls_columns()
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def append(self, exchange: Exchange) -> int:
@@ -211,6 +229,14 @@ class Project:
         ).fetchone()
         if row is None:
             return None
+        tls = None
+        if row["tls_protocol"] and row["tls_cipher"] and row["tls_peer_sha256"]:
+            tls = TlsMetadata(
+                protocol=row["tls_protocol"],
+                cipher=row["tls_cipher"],
+                peer_sha256=row["tls_peer_sha256"],
+                not_after_ns=row["tls_not_after_ns"],
+            )
         return Exchange(
             started_ns=row["started_ns"],
             duration_ns=row["duration_ns"],
@@ -223,6 +249,7 @@ class Project:
             response_preview=row["response_preview"],
             request_bytes=row["request_bytes"],
             response_bytes=row["response_bytes"],
+            tls=tls,
         )
 
     def annotation(self, exchange_id: int) -> Annotation:
@@ -300,7 +327,13 @@ class Project:
         self._db.close()
 
 
-def _exchange_values(exchange: Exchange) -> tuple[int | str | bytes, ...]:
+def _exchange_values(exchange: Exchange) -> tuple[int | str | bytes | None, ...]:
+    tls = exchange.tls
+    tls_values = (
+        (None, None, None, None)
+        if tls is None
+        else (tls.protocol, tls.cipher, tls.peer_sha256, tls.not_after_ns)
+    )
     return (
         exchange.started_ns,
         exchange.duration_ns,
@@ -313,6 +346,7 @@ def _exchange_values(exchange: Exchange) -> tuple[int | str | bytes, ...]:
         exchange.response_preview,
         exchange.request_bytes,
         exchange.response_bytes,
+        *tls_values,
     )
 
 

@@ -6,7 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import tkinter as tk
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tkinter import filedialog, font, ttk
 from uuid import uuid4
@@ -213,15 +213,17 @@ class WireSiftApp:
         self._empty_label = ttk.Label(paging, style="Muted.TLabel")
         self._empty_label.grid(row=0, column=0, sticky="w")
         self.annotation_button = ttk.Button(paging, command=self._edit_annotation, state="disabled")
-        self.annotation_button.grid(row=0, column=1, padx=(0, 7))
+        self.annotation_button.grid(row=0, column=2, padx=(0, 7))
+        self.tls_details_button = ttk.Button(paging, command=self._show_tls_details, state="disabled")
+        self.tls_details_button.grid(row=0, column=1, padx=(0, 7))
         self._bookmark_filter = ttk.Checkbutton(
             paging, variable=self.bookmarked_only, command=self._apply_search
         )
-        self._bookmark_filter.grid(row=0, column=2, padx=(0, 9))
+        self._bookmark_filter.grid(row=0, column=3, padx=(0, 9))
         self._newer_button = ttk.Button(paging, command=self._newer)
-        self._newer_button.grid(row=0, column=3, padx=(0, 7))
+        self._newer_button.grid(row=0, column=4, padx=(0, 7))
         self._older_button = ttk.Button(paging, command=self._older)
-        self._older_button.grid(row=0, column=4)
+        self._older_button.grid(row=0, column=5)
 
         footer = ttk.Frame(shell)
         footer.grid(row=6, column=0, sticky="ew", pady=(5, 0))
@@ -311,6 +313,7 @@ class WireSiftApp:
             (self._relay_client_label, "relay_client"), (self._relay_upstream_label, "relay_upstream"),
             (self.annotation_button, "annotation"), (self._bookmark_filter, "bookmark_filter"),
             (self._tls_ca_button, "tls_choose_ca"), (self._tls_reset_button, "tls_reset_ca"),
+            (self.tls_details_button, "tls_details"),
             (self._client_button, "client_launch"),
             (self._newer_button, "newer"), (self._older_button, "older"),
         ):
@@ -509,7 +512,7 @@ class WireSiftApp:
             entry.configure(state="normal" if self._session is None else "disabled")
         self._history_title.configure(text=self.tr("relay_history" if self._relay_active else "history"))
         self._search_label.configure(text=self.tr("relay_search" if self._relay_active else "search"))
-        for widget in (self.annotation_button, self._bookmark_filter):
+        for widget in (self.annotation_button, self._bookmark_filter, self.tls_details_button):
             if self._relay_active:
                 widget.grid_remove()
             else:
@@ -765,6 +768,8 @@ class WireSiftApp:
             self._show_notice("history_error")
         if not relay:
             self.annotation_button.configure(state="normal" if isinstance(record, Exchange) else "disabled")
+            has_tls = isinstance(record, Exchange) and record.tls is not None
+            self.tls_details_button.configure(state="normal" if has_tls else "disabled")
         if isinstance(record, Exchange):
             self._render_exchange(record)
             return
@@ -785,6 +790,43 @@ class WireSiftApp:
         for body, label in panels:
             self._set_text(body, self.tr("relay_inspector_empty" if relay else "inspector_empty"))
             label.configure(text="")
+
+    def _show_tls_details(self) -> None:
+        selected = self.history.selection()
+        if self._project is None or not selected:
+            return
+        existing = self.root.children.get("tls_details")
+        if existing is not None:
+            existing.destroy()
+        try:
+            exchange = self._project.get(int(selected[0]))
+        except (OSError, sqlite3.Error):
+            self._show_notice("history_error")
+            return
+        if exchange is None or exchange.tls is None:
+            return
+        tls = exchange.tls
+        window = tk.Toplevel(self.root, name="tls_details")
+        window.title(self.tr("tls_verified_origin"))
+        window.transient(self.root)
+        window.minsize(630, 195)
+        panel = ttk.Frame(window, name="certificate", padding=13)
+        panel.pack(fill="both", expand=True)
+        panel.columnconfigure(1, weight=1)
+        expiry = self.tr("tls_unknown")
+        if tls.not_after_ns is not None:
+            time_utc = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=tls.not_after_ns // 1_000_000_000)
+            expiry = time_utc.strftime(DATE_FORMATS[self.language])
+        for row, (key, value) in enumerate((
+            ("tls_protocol", tls.protocol), ("tls_cipher", tls.cipher),
+            ("tls_fingerprint", tls.peer_sha256), ("tls_expiry", expiry),
+        )):
+            ttk.Label(panel, text=self.tr(key)).grid(row=row, column=0, sticky="w", padx=(0, 7), pady=4)
+            entry = ttk.Entry(panel, name=key, width=69)
+            entry.insert(0, value)
+            entry.configure(state="readonly")
+            entry.grid(row=row, column=1, sticky="ew", pady=4)
+        window.bind("<Escape>", lambda _event: window.destroy())
 
     def _edit_annotation(self) -> None:
         selection = self.history.selection()

@@ -5,7 +5,7 @@
 Branch [work/http-capture](https://github.com/morzelowski/WireSift/tree/work/http-capture) contains the verified HTTP and TCP relay capture-to-reopen slices. The prototype uses Python 3.12 or newer, Tk and SQLite. Rust and Qt remain release candidates pending comparative evidence.
 
 - Create or open a project, start capture for a configured loopback origin, and send an HTTP request with a local client. Inspect the request and response, then close, reopen and search.
-- Enter an HTTPS URL for a loopback origin to authenticate it from the HTTP workspace. Select an optional public CA PEM for a private origin. The client talks HTTP to the listener. The origin leg uses TLS, and the UI counts TLS failures.
+- Enter an HTTPS URL for a loopback origin to authenticate it from the HTTP workspace. Select an optional public CA PEM for a private origin. The client talks HTTP to the listener. The origin leg uses TLS, and the UI counts TLS failures. A verified exchange stores negotiated protocol and cipher, leaf fingerprint and expiry when available. Open TLS details from the chosen exchange after capture or reopen.
 - Select **TCP Relay**, configure a loopback endpoint, start the relay and connect a TCP client. Inspect the outcome, forwarded bytes, bounded previews and FIN observations in both directions. Search connections after reopening the same project.
 - HTTP and relay history share a versioned SQLite project. A bounded background queue commits transactions and the UI surfaces skips and failures. Each history has paged reads. Select an HTTP exchange to save a note and bookmark. The bookmark filter lets a second user find the same exchange after reopening. The interface offers English, Polish, German, French, and Brazilian Portuguese and remembers the selection.
 
@@ -24,7 +24,7 @@ Branch [work/http-capture](https://github.com/morzelowski/WireSift/tree/work/htt
 
 ## Limits and next task
 
-One capture mode can run at a time. Both listeners bind to IPv4 loopback in the desktop app. Local origins or relay destinations may also use IPv6. HTTP stores forwarded headers and bounded body previews with Content-Length request framing. Relay records byte stream observations, so retransmissions and packet gaps require passive capture or import. Passive capture, WebSocket, HTTP/2, CONNECT, HTTPS protocol provenance and project sharing remain open. Verified origin TLS and encrypted project storage are separate features. Projects currently store data in ordinary SQLite.
+One capture mode can run at a time. Both listeners bind to IPv4 loopback in the desktop app. Local origins or relay destinations may also use IPv6. HTTP stores forwarded headers and bounded body previews with Content-Length request framing. Relay records byte stream observations, so retransmissions and packet gaps require passive capture or import. Passive capture, WebSocket, HTTP/2, CONNECT and project sharing remain open. Verified origin TLS and encrypted project storage are separate features. Projects currently store data in ordinary SQLite.
 
 The authorized bootstrap commit was placed on the previously empty `main`. Work increments are fast-forwarded on the working branch via GitHub. Start the next increment from the verified branch head.
 

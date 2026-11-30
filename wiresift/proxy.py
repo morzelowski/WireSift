@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import os
 import re
@@ -18,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import TCPServer
 from urllib.parse import urlsplit
 
-from .model import Exchange
+from .model import Exchange, TlsMetadata
 
 
 PREVIEW_LIMIT = 16 * 1024
@@ -109,6 +110,32 @@ def _client_context(ca_file: str | os.PathLike[str] | None) -> ssl.SSLContext:
     return context
 
 
+def _certificate_expiry_ns(not_after: object) -> int | None:
+    if not isinstance(not_after, str):
+        return None
+    try:
+        epoch_ns = ssl.cert_time_to_seconds(not_after) * 1_000_000_000
+    except (ValueError, OverflowError):
+        return None
+    # SQLite INTEGER stores signed 64-bit values.
+    return epoch_ns if -(1 << 63) <= epoch_ns < (1 << 63) else None
+
+
+def _verified_tls_metadata(connection: ssl.SSLSocket) -> TlsMetadata:
+    protocol = connection.version()
+    cipher = connection.cipher()
+    peer = connection.getpeercert(binary_form=True)
+    details = connection.getpeercert()
+    if not (protocol and cipher and peer and details):
+        raise ssl.SSLError("Verified origin TLS metadata is unavailable.")
+    return TlsMetadata(
+        protocol=protocol,
+        cipher=cipher[0],
+        peer_sha256=hashlib.sha256(peer).hexdigest(),
+        not_after_ns=_certificate_expiry_ns(details.get("notAfter")),
+    )
+
+
 def _header_values(headers: Headers, name: str) -> list[str]:
     return [value for key, value in headers if key.lower() == name]
 
@@ -191,17 +218,20 @@ class _Upstream(HTTPConnection):
         self._origin = origin
         self._context = context
         self._track = track
+        self.tls: TlsMetadata | None = None
 
     def connect(self) -> None:
         super().connect()
         assert self.sock is not None
         self._track(self.sock)
         if self._context is not None:
-            self.sock = self._context.wrap_socket(
+            secure = self._context.wrap_socket(
                 self.sock, server_hostname=self._origin.host, do_handshake_on_connect=False,
             )
-            self._track(self.sock)
-            self.sock.do_handshake()
+            self.sock = secure
+            self._track(secure)
+            secure.do_handshake()
+            self.tls = _verified_tls_metadata(secure)
 
 
 @dataclass
@@ -488,6 +518,7 @@ class _Handler(BaseHTTPRequestHandler):
                     response_preview=response_preview,
                     request_bytes=length or 0,
                     response_bytes=response_size,
+                    tls=upstream.tls,
                 ))
         except _Problem as error:
             self._report_problem(error.status, response_started)

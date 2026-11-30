@@ -1,17 +1,22 @@
 """Exercise the local HTTP proxy's verified HTTPS origin with synthetic traffic."""
 
+import hashlib
 import os
 import queue
 import socket
+import ssl
+import subprocess
 import tempfile
 import unittest
 from contextlib import contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from threading import Thread
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+from tests.http_fixture import NumericHTTPServer
 from tests.tls_fixture import local_tls_material, openssl_path, serve_tls_origin
 from wiresift.proxy import Proxy, TrustAnchorError
 
@@ -33,6 +38,9 @@ class _OriginHandler(BaseHTTPRequestHandler):
         self.send_response_only(201)
         self.send_header("Content-Length", str(len(_RESPONSE)))
         self.send_header("X-Synthetic-Host", self.headers["Host"])
+        if isinstance(self.connection, ssl.SSLSocket):
+            self.send_header("X-Synthetic-TLS-Protocol", self.connection.version())
+            self.send_header("X-Synthetic-TLS-Cipher", self.connection.cipher()[0])
         self.end_headers()
         self.wfile.write(_RESPONSE)
 
@@ -69,6 +77,13 @@ class TlsProxyTests(unittest.TestCase):
 
     def test_trusts_explicit_ca_and_keeps_https_url_in_history(self):
         requested_names = queue.Queue()
+        peer_der = ssl.PEM_cert_to_DER_cert(self.dns_identity.cert_pem.read_text(encoding="ascii"))
+        expected_digest = hashlib.sha256(peer_der).hexdigest()
+        end_date = subprocess.check_output(
+            [openssl_path(), "x509", "-in", str(self.dns_identity.cert_pem), "-noout", "-enddate"],
+            encoding="ascii", timeout=10,
+        ).strip().removeprefix("notAfter=")
+        expected_expiry = ssl.cert_time_to_seconds(end_date) * 1_000_000_000
 
         def remember_name(_connection, name, _context):
             requested_names.put_nowait(name)
@@ -84,9 +99,38 @@ class TlsProxyTests(unittest.TestCase):
                         self.assertEqual(exchange.url, f"{origin}/sample?q=%C5%BC")
                         self.assertEqual(exchange.request_preview, _REQUEST)
                         self.assertEqual(exchange.response_preview, _RESPONSE)
+                        self.assertIsNotNone(exchange.tls)
+                        metadata = exchange.tls
+                        self.assertEqual(metadata.protocol, dict(headers)["X-Synthetic-TLS-Protocol"])
+                        self.assertEqual(metadata.cipher, dict(headers)["X-Synthetic-TLS-Cipher"])
+                        self.assertEqual(metadata.peer_sha256, expected_digest)
+                        self.assertEqual(metadata.not_after_ns, expected_expiry)
                         self.assertEqual(requested_names.get(timeout=5), "localhost")
                 self.assertEqual(proxy.failed_connections, 0)
                 self.assertEqual(proxy.tls_failed_connections, 0)
+
+    def test_bad_expiry_conversion_keeps_verified_transport_metadata(self):
+        with serve_tls_origin(self.dns_identity, _OriginHandler) as origin:
+            with self.proxy(origin, self.dns_identity.ca_pem) as (_, port, records):
+                for conversion in ({"side_effect": ValueError}, {"return_value": 1 << 63}):
+                    with self.subTest(conversion=conversion), patch.object(ssl, "cert_time_to_seconds", **conversion):
+                        self.assertEqual(self.request(port, origin)[0], 201)
+                        exchange = records.get(timeout=5)
+                        self.assertIsNotNone(exchange.tls)
+                        self.assertIsNone(exchange.tls.not_after_ns)
+
+    def test_plain_http_has_no_verified_transport_metadata(self):
+        with NumericHTTPServer(("127.0.0.1", 0), _OriginHandler) as server:
+            worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+            worker.start()
+            try:
+                origin = f"http://127.0.0.1:{server.server_port}"
+                with self.proxy(origin) as (_, port, records):
+                    self.assertEqual(self.request(port, origin)[0], 201)
+                    self.assertIsNone(records.get(timeout=5).tls)
+            finally:
+                server.shutdown()
+                worker.join()
 
     def test_verifies_ip_subject_alternative_name(self):
         requested_names = queue.Queue()

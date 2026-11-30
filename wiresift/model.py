@@ -2,6 +2,14 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True, slots=True)
+class TlsMetadata:
+    protocol: str
+    cipher: str
+    peer_sha256: str
+    not_after_ns: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class Exchange:
     started_ns: int
     duration_ns: int
@@ -14,6 +22,7 @@ class Exchange:
     response_preview: bytes
     request_bytes: int
     response_bytes: int
+    tls: TlsMetadata | None = None
 
 
 @dataclass(frozen=True, slots=True)

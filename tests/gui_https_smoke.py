@@ -51,6 +51,18 @@ def verify_https_history(desktop: Desktop):
     history = desktop.app.history
     (selected,) = history.selection()
     assert history.set(selected, "url").startswith("https://localhost:")
+    desktop.until(
+        lambda: desktop.app.tls_details_button.instate(("!disabled",)), "enabled verified TLS details"
+    )
+    desktop.app.tls_details_button.invoke()
+    details = desktop.root.nametowidget(".tls_details")
+    desktop.until(details.winfo_viewable, "visible TLS certificate details")
+    certificate = details.nametowidget("certificate")
+    assert certificate.nametowidget("tls_protocol").get() in ("TLSv1.2", "TLSv1.3")
+    assert certificate.nametowidget("tls_cipher").get()
+    assert len(certificate.nametowidget("tls_fingerprint").get()) == 64
+    assert certificate.nametowidget("tls_expiry").get() != desktop.app.tr("tls_unknown")
+    details.destroy()
 
 
 def record_project(path: Path):

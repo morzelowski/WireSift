@@ -45,7 +45,7 @@ The WireSift listener still accepts HTTP/1.1 on loopback. Configure your test cl
 curl -H 'Host: localhost:8443' http://127.0.0.1:PORT/health
 ```
 
-TLS protects the WireSift-to-origin leg. The local client leg uses plaintext and the project stores the captured message previews. Certificate verification failures appear in the capture status and do not create an exchange. The client should use a URL host matching the certificate's subject alternative name. Present a DNS SAN for `localhost` or the matching IP SAN for a numeric address.
+TLS protects the WireSift-to-origin leg. The local client leg uses plaintext and the project stores the captured message previews. Certificate verification failures appear in the capture status and do not create an exchange. Select a saved HTTPS row and open **TLS details** to inspect the negotiated version and cipher, certificate SHA-256 fingerprint, and expiry (UTC). The certificate or key file is never stored in the project. The client should use a URL host matching the certificate's subject alternative name. Present a DNS SAN for `localhost` or the matching IP SAN for a numeric address.
 
 Browser HTTPS forward-proxy CONNECT and HTTP/2 are separate workflows. Run `python3 -m tests.gui_https_smoke` with a graphical session and an OpenSSL executable to verify wrong CA, hostname mismatch and reopen. The tests generate and delete ephemeral service keys.
 
