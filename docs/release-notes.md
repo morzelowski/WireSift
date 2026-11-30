@@ -1,0 +1,9 @@
+# WireSift 0.1.0 prototype
+
+This checkpoint implements a native desktop workflow for a configured loopback HTTP/1.1 origin and a separate bidirectional TCP relay. Exchanges and completed connections can be inspected, stored in a project and found after restarting. HTTP annotation and bookmark lookup allow a QA handoff within the saved project. The app offers English, Polish, German, French, and Brazilian Portuguese.
+
+The project format is SQLite schema 3. Opening projects from the HTTP-only and earlier relay prototypes runs a transaction that preserves their existing history. Changes are saved automatically. Keep project files private and close the app before copying them.
+
+HTTP capture and the relay each display bounded body or stream previews. The relay records application-facing socket byte observations, endpoints and EOF by direction. This checkpoint has one active capture mode per workspace. See the [feature matrix](feature-matrix.md) for protocol, passive capture, redaction and analysis scope.
+
+The [verification report](verification.md) links the app and packaging checks. The [distribution guide](distribution.md) explains the unsigned prototype build. The [benchmark report](benchmark-results.md) tracks normal-load latency, short memory sampling and the sustained throughput targets.

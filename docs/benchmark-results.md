@@ -55,3 +55,39 @@ The separate 100 requests/s run used 2 seconds of warm-up and 20 measured second
 | Zero missing exchanges in the normal soak and accounted loss under overload | Pending. The baseline uses matched fixture IDs for loss measurement, with combined skip counters. |
 | Million-row search and timed UI workflows | Pending. |
 | Burp comparison, TCP throughput, macOS and Windows | Pending matched comparative and platform runs. |
+
+## Recheck with batched HTTP persistence
+
+Product commit `8219ff33c2d9ca85adad4a987ec1f31e7bad373f` commits available HTTP records in transactions of up to 32. It also exposes listener and capture-queue drops separately. The initial benchmark used project schema v2. This recheck used schema v3, which also includes intervening project changes. The HTTP proxy implementation and the benchmark harness are byte-for-byte unchanged. The two runs used the same shared Linux executor, Python and SQLite versions, and ext4 workspace filesystem. The same baseline profile and alternating run order were applied without tuning. The [batched JSON](../benchmarks/linux-x86_64-batched-v1.json) records aggregate measurements, histograms, errors and environment details.
+
+### Latency and retention at 250 requests/s
+
+| Pair | Direct completed / offered | Proxy completed / offered | Direct p50 / p95 / p99, ms | Proxy p50 / p95 / p99, ms | Added p50 / p95 / p99, ms | Proxy persisted / missing |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2,000/2,000 | 2,000/2,000 | 0.769 / 1.158 / 3.737 | 1.233 / 2.466 / 5.002 | +0.464 / +1.308 / +1.265 | 2,000 / 0 |
+| 2 | 2,000/2,000 | 2,000/2,000 | 0.738 / 1.516 / 24.598 | 1.244 / 2.537 / 10.843 | +0.507 / +1.021 / -13.755 | 2,000 / 0 |
+| 3 | 2,000/2,000 | 2,000/2,000 | 0.737 / 1.111 / 4.773 | 1.242 / 1.847 / 4.156 | +0.505 / +0.736 / -0.617 | 2,000 / 0 |
+
+### Throughput and retention at 32 clients
+
+| Pair | Original direct / proxy MiB/s | Batched direct / proxy MiB/s | Original proxy / direct | Batched proxy / direct | Original missing | Batched missing | Batched proxy completed / offered |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 92.88 / 50.51 | 99.26 / 27.88 | 54.4% | 28.1% | 2,776 (58.0%) | 0 (0.0%) | 2,236/18,563 |
+| 2 | 94.87 / 40.61 | 104.24 / 56.28 | 42.8% | 54.0% | 1,572 (43.2%) | 0 (0.0%) | 5,349/5,352 |
+| 3 | 98.95 / 51.64 | 105.80 / 46.24 | 52.2% | 43.7% | 2,811 (56.6%) | 0 (0.0%) | 4,403/10,493 |
+
+The original run missed 7,159 of 13,390 successful responses (53.5%). The batched run missed 0 of 11,988 (0.0%). Each table cell for missing responses divides by successful responses within its own measured period. Batched throughput ranged from 27.88 to 56.28 MiB/s (28.1–54.0% of direct), below the 80% candidate target in all three pairs.
+
+| Pair | Batched listener drops | Batched queue drops | Batched combined failed | Batched client failures in measurement |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 16,327 | 0 | 0 | 16,327 |
+| 2 | 8 | 0 | 0 | 3 |
+| 3 | 6,090 | 0 | 0 | 6,090 |
+
+Server counters include warm-up. The client failure and missing-ID counts cover the measured interval. The queue drops occur after the proxy accepts a connection. Listener drops occur at admission. The combined failed metric includes connection and writer failures. The batched trials recorded 22,420 client failures in the measured throughput windows, with no queue drops. Listener admission and throughput remain the main limits under this load.
+
+### Short memory sample and release impact
+
+The batched engine completed 2,000/2,000 at 100 requests/s and persisted 2,000 measured rows. Across 20 samples in 20 seconds, engine RSS p95 was 22.75 MiB, compared with 22.56 MiB in the original short run. Peak batched engine RSS was 22.75 MiB.
+
+The runs compare two WireSift commits on a shared executor. Host scheduling, short windows and the schema change limit attribution to batching alone. The registered latency scenario requires connection reuse and longer timing. Eight-hour soak, full-app RSS, TCP throughput, macOS and Windows measurements, and a matched Burp Suite Professional comparison remain pending.
