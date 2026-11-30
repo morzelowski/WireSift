@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=WireSift
+Comment=Inspect authorized local network traffic
+Comment[pl]=Analizuj autoryzowany lokalny ruch sieciowy
+Exec=wiresift %f
+Terminal=false
+Categories=Network;
+StartupWMClass=Wiresift

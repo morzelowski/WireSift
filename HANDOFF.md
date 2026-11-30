@@ -18,7 +18,7 @@ Branch [work/http-capture](https://github.com/morzelowski/WireSift/tree/work/htt
 
 - Debian 13 x86-64, Python 3.12.14 and 3.13.5, SQLite 3.53.1 and 3.46.1. The HTTP desktop smoke verified a synthetic POST 201, both bodies, close, reopen and search in independent Tk processes. The relay smoke verified a response after client FIN, both directions and FINs, and searching in a new process. Native file chooser selections are scripted. The distro Tk 8.6.16 displayed Polish labels in a mapped window. The available Tk 9.0.4 X11 runtime showed incorrect glyphs in some Polish labels.
 - Stored engine fixtures cover HTTP bounded streaming, IPv4 and IPv6 local relay, half-close, overload, migration, transaction rollback, process exit during an uncommitted write and a simulated SQLITE_FULL. A real project from the preceding HTTP desktop build was reopened and migrated in the new GUI.
-- The [first CI run](https://github.com/morzelowski/WireSift/actions/runs/46532437828) passed Linux unit, Linux Tk and macOS unit jobs. Windows compilation succeeded and one test failed because it required elapsed time to be positive even when clock resolution yielded zero. The timing fix was pushed in `28b0dab`. See the current branch run for the native macOS and Windows smoke jobs.
+- The [first CI run](https://github.com/morzelowski/WireSift/actions/runs/46532437828) passed Linux unit, Linux Tk and macOS unit jobs. Windows compilation succeeded and one test failed because it required elapsed time to be positive even when clock resolution yielded zero. The timing fix was pushed in `28b0dab`. The [relay CI run](https://github.com/morzelowski/WireSift/actions/runs/46533502797) passed both Windows desktop flows. The macOS desktop run timed out during the HTTP phase. Cross-platform refusal fixture changes and new GUI diagnostics are in `2f1fddc`. Review the latest jobs before changing verification claims.
 
 ## Limits and next task
 
@@ -26,4 +26,6 @@ One capture mode can run at a time. Both listeners bind to IPv4 loopback in the 
 
 The authorized bootstrap commit was placed on the previously empty `main`. Work increments are fast-forwarded on the working branch via GitHub. Start the next increment from the verified branch head.
 
-Next, build and verify the prototype Debian package and run the first fixed synthetic benchmark. The next protocol task is a local HTTP/1.1 WebSocket Upgrade fixture with a durable bidirectional message timeline.
+The Debian prototype build and extracted launcher were verified locally on Debian 13. The package CI runs install, launch, removal, and uploads the unsigned prototype with its checksum. See [distribution.md](docs/distribution.md).
+
+Next, finish the native macOS smoke investigation and establish the first measured baseline before choosing the next capture change.

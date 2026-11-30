@@ -1,0 +1,10 @@
+WireSift is a development prototype. The repository has no declared
+WireSift source license. Distribution terms require the project owner's
+approval.
+
+This package contains WireSift source and launch metadata. It depends on
+separately installed distribution packages for Python and Tcl/Tk, and on
+the distribution's SQLite library through Python's sqlite3 module. These
+components are covered by their respective distribution copyright notices.
+See /usr/share/doc/python3/copyright, /usr/share/doc/python3-tk/copyright,
+and /usr/share/doc/libsqlite3-0/copyright where installed.
