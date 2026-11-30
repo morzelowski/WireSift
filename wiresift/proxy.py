@@ -322,7 +322,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _relay(self) -> None:
         self.close_connection = True
         response_started = False
-        started_ns, start = time.time_ns(), time.monotonic_ns()
+        started_ns, start = time.time_ns(), time.perf_counter_ns()
         upstream = _Upstream(self.server.origin.dial_host, self.server.origin.port, timeout=IDLE_TIMEOUT)
         try:
             if self.request_version != "HTTP/1.1":
@@ -363,7 +363,7 @@ class _Handler(BaseHTTPRequestHandler):
                 response_preview, response_size = self._send_response_body(response, use_chunked) if has_body else (b"", 0)
                 self.server.on_exchange(Exchange(
                     started_ns=started_ns,
-                    duration_ns=time.monotonic_ns() - start,
+                    duration_ns=time.perf_counter_ns() - start,
                     method=self.command,
                     url=f"http://{self.server.origin.authority}{target}",
                     status=response.status,

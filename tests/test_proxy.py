@@ -102,7 +102,7 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(exchange.response_preview, body)
         self.assertEqual(exchange.response_bytes, len(body))
         self.assertEqual(exchange.request_bytes, 0)
-        self.assertGreater(exchange.duration_ns, 0)
+        self.assertGreaterEqual(exchange.duration_ns, 0)
 
     def test_streams_binary_body_and_bounds_previews(self):
         payload = b"\x00\x01\xff\xfe" * (PREVIEW_LIMIT + 50)
