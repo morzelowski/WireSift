@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest, windows-latest]
+        os: [ubuntu-24.04, macos-15, windows-2025]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -29,9 +29,23 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - run: sudo apt-get update
+      - run: sudo apt-get install -y python3-tk xvfb xauth xfonts-base
+      - run: xvfb-run -a /usr/bin/python3 -m tests.gui_smoke
+      - run: xvfb-run -a /usr/bin/python3 -m tests.gui_relay_smoke
+
+  native-desktop:
+    name: Native Tk capture and reopen (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: sudo apt-get update
-      - run: sudo apt-get install -y xvfb xauth xfonts-base
-      - run: xvfb-run -a python -m tests.gui_smoke
+      - run: python -m tests.gui_smoke
+      - run: python -m tests.gui_relay_smoke

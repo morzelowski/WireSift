@@ -39,3 +39,12 @@ python3 -m tests.gui_smoke
 The desktop smoke needs a graphical display. On headless Linux with Xvfb installed, run `xvfb-run -a python3 -m tests.gui_smoke`.
 
 The current verification and the next task are in [HANDOFF.md](HANDOFF.md).
+
+## Inspect a TCP relay connection
+
+1. Start a TCP service on loopback. Use a disposable service with synthetic traffic during verification.
+2. Select **TCP Relay** and enter its endpoint, for example `127.0.0.1:8001` or `[::1]:8001`.
+3. Select **Start Capture** and connect the client to the displayed WireSift address.
+4. After the connection ends, select it to inspect each direction, the transferred byte count and whether EOF was observed. Search by endpoint or outcome after reopening the project.
+
+The relay forwards byte streams from one configured loopback destination. It retains up to 16 KiB per direction and needs no packet capture privileges. Run `python3 -m tests.gui_relay_smoke` for the synthetic half-close and reopen exercise.

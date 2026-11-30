@@ -11,12 +11,14 @@ from tkinter import filedialog, font, ttk
 
 from .capture import CaptureSession, CaptureStatus
 from .l10n import LANGUAGES, MESSAGES, load_language, number, save_language
-from .model import Exchange, HistoryRow
+from .model import Exchange, HistoryRow, RelayRow
 from .project import Project, ProjectFormatError
 
 PAGE_SIZE = 200
 PROJECT_SUFFIX = ".wiresift"
 COLUMNS = ("time", "method", "url", "status", "duration")
+RELAY_COLUMNS = ("time", "relay_client_address", "relay_destination_address", "relay_outcome", "duration")
+RELAY_OUTCOMES = ("complete", "cancelled", "timeout", "connect_error", "io_error")
 SURFACE = "#ffffff"
 CANVAS = "#f4f6fb"
 INK = "#17233b"
@@ -28,11 +30,15 @@ class WireSiftApp:
     def __init__(self, root: tk.Tk, project_path: Path | None = None):
         self.root = root
         self.origin = tk.StringVar(root, "http://127.0.0.1:8000")
+        self.relay_destination = tk.StringVar(root, "127.0.0.1:8001")
         self.search = tk.StringVar(root)
         self._language = tk.StringVar(root, load_language())
         self._project: Project | None = None
         self._path: Path | None = None
         self._session: CaptureSession | None = None
+        self._session_is_relay = False
+        self._relay_active = False
+        self._queries = {False: "", True: ""}
         self._status = CaptureStatus()
         self._after_stop = None
         self._stopping = False
@@ -40,9 +46,10 @@ class WireSiftApp:
         self._search_job: str | None = None
         self._pages: list[int | None] = [None]
         self._next_page: int | None = None
-        self._visible_rows: list[HistoryRow] = []
-        self._rendered_language: str | None = None
+        self._visible_rows: dict[bool, list[HistoryRow] | list[RelayRow]] = {}
+        self._rendered_language: dict[bool, str] = {}
         self.bound_port: int | None = None
+        self.relay_bound_port: int | None = None
 
         root.title("WireSift")
         root.geometry("1140x760")
@@ -126,12 +133,10 @@ class WireSiftApp:
         controls = ttk.Frame(shell)
         controls.grid(row=1, column=0, sticky="ew")
         controls.columnconfigure(1, weight=1)
-        self._origin_label = ttk.Label(controls)
-        self._origin_label.grid(row=0, column=0, sticky="w", padx=(0, 9))
-        self._origin_entry = ttk.Entry(controls, textvariable=self.origin, width=28)
-        self._origin_entry.grid(row=0, column=1, sticky="ew", padx=(0, 10), ipady=3)
-        self.start_button = ttk.Button(controls, command=self._toggle_capture, style="Accent.TButton")
-        self.start_button.grid(row=0, column=2, sticky="ew")
+        self._origin_label, self._origin_entry, self.start_button = self._listener_controls(controls, self.origin)
+        self._relay_target_label, self._relay_destination_entry, self.relay_start_button = self._listener_controls(
+            controls, self.relay_destination, relay=True
+        )
         self._notice_label = ttk.Label(shell, style="Notice.TLabel", wraplength=670)
         self._notice_label.grid(row=2, column=0, sticky="w", pady=(6, 8))
         self._notice_label.grid_remove()
@@ -148,23 +153,24 @@ class WireSiftApp:
         self._search_entry.grid(row=1, column=2, sticky="ew", ipady=3)
         self._search_entry.bind("<Escape>", lambda _event: self.search.set(""))
 
-        panes = ttk.Panedwindow(shell, orient="vertical")
-        panes.grid(row=4, column=0, sticky="nsew")
-        history_panel = ttk.Frame(panes)
-        history_panel.columnconfigure(0, weight=1)
-        history_panel.rowconfigure(0, weight=1)
-        panes.add(history_panel, weight=3)
-        self.history = ttk.Treeview(history_panel, columns=COLUMNS, show="headings", selectmode="browse", height=12)
-        self.history.grid(row=0, column=0, sticky="nsew")
-        for column, width in zip(COLUMNS, (153, 85, 440, 60, 110)):
-            self.history.column(column, width=width, minwidth=46, stretch=column == "url")
-        scrollbar = ttk.Scrollbar(history_panel, orient="vertical", command=self.history.yview)
-        scrollbar.grid(row=0, column=1, sticky="ns")
-        self.history.configure(yscrollcommand=scrollbar.set)
-        self.history.bind("<<TreeviewSelect>>", lambda _event: self._inspect())
+        self._capture_tabs = ttk.Notebook(shell)
+        self._capture_tabs.grid(row=4, column=0, sticky="nsew")
+        self._capture_tabs.enable_traversal()
+        http_panes, self.history = self._history_surface(COLUMNS, (153, 85, 430, 74, 110))
+        tcp_panes, self.relay_history = self._history_surface(RELAY_COLUMNS, (153, 170, 170, 157, 110), relay=True)
+        self._capture_tabs.bind("<<NotebookTabChanged>>", self._change_tab)
 
-        paging = ttk.Frame(history_panel, padding=(0, 4))
-        paging.grid(row=1, column=0, columnspan=2, sticky="ew")
+        http_detail = ttk.Panedwindow(http_panes, orient="horizontal")
+        http_panes.add(http_detail, weight=2)
+        self._request_label, self._request_size, self.request_text = self._message_panel(http_detail)
+        self._response_label, self._response_size, self.response_text = self._message_panel(http_detail)
+        tcp_detail = ttk.Panedwindow(tcp_panes, orient="horizontal")
+        tcp_panes.add(tcp_detail, weight=2)
+        self._relay_client_label, self._relay_client_size, self.relay_client_text = self._message_panel(tcp_detail)
+        self._relay_upstream_label, self._relay_upstream_size, self.relay_upstream_text = self._message_panel(tcp_detail)
+
+        paging = ttk.Frame(shell, padding=(0, 4))
+        paging.grid(row=5, column=0, sticky="ew")
         paging.columnconfigure(0, weight=1)
         self._empty_label = ttk.Label(paging, style="Muted.TLabel")
         self._empty_label.grid(row=0, column=0, sticky="w")
@@ -173,19 +179,51 @@ class WireSiftApp:
         self._older_button = ttk.Button(paging, command=self._older)
         self._older_button.grid(row=0, column=2)
 
-        detail = ttk.Panedwindow(panes, orient="horizontal")
-        panes.add(detail, weight=2)
-        self._request_label, self._request_size, self.request_text = self._message_panel(detail)
-        self._response_label, self._response_size, self.response_text = self._message_panel(detail)
-
         footer = ttk.Frame(shell)
-        footer.grid(row=5, column=0, sticky="ew", pady=(11, 0))
+        footer.grid(row=6, column=0, sticky="ew", pady=(5, 0))
         footer.columnconfigure(0, weight=1)
         self._capture_state = ttk.Label(footer, style="Section.TLabel")
         self._capture_state.grid(row=0, column=0, sticky="w")
         self._capture_counts = ttk.Label(footer, style="Muted.TLabel")
         self._capture_counts.grid(row=0, column=1, sticky="e")
         self._new_button.focus_set()
+
+    def _listener_controls(
+        self, parent: ttk.Frame, target: tk.StringVar, *, relay: bool = False
+    ) -> tuple[ttk.Label, ttk.Entry, ttk.Button]:
+        label = ttk.Label(parent)
+        label.grid(row=0, column=0, sticky="w", padx=(0, 9))
+        entry = ttk.Entry(parent, textvariable=target, width=28)
+        entry.grid(row=0, column=1, sticky="ew", padx=(0, 10), ipady=3)
+        button = ttk.Button(parent, command=lambda: self._toggle_capture(relay=relay), style="Accent.TButton")
+        button.grid(row=0, column=2, sticky="ew")
+        return label, entry, button
+
+    def _history_surface(
+        self, columns: tuple[str, ...], widths: tuple[int, ...], *, relay: bool = False
+    ) -> tuple[ttk.Panedwindow, ttk.Treeview]:
+        panes = ttk.Panedwindow(self._capture_tabs, orient="vertical")
+        self._capture_tabs.add(panes)
+        panes.bind("<Map>", lambda _event: panes.after_idle(self._initial_sash, panes))
+        panel = ttk.Frame(panes)
+        panel.columnconfigure(0, weight=1)
+        panel.rowconfigure(0, weight=1)
+        panes.add(panel, weight=3)
+        history = ttk.Treeview(panel, columns=columns, show="headings", selectmode="browse", height=12)
+        history.grid(row=0, column=0, sticky="nsew")
+        for column, width in zip(columns, widths):
+            history.column(column, width=width, minwidth=46, stretch=column in ("url", "relay_destination_address"))
+        scrollbar = ttk.Scrollbar(panel, orient="vertical", command=history.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        history.configure(yscrollcommand=scrollbar.set)
+        history.bind("<<TreeviewSelect>>", lambda _event: self._inspect(relay=relay))
+        return panes, history
+
+    @staticmethod
+    def _initial_sash(panes: ttk.Panedwindow) -> None:
+        if panes.winfo_height() > 2 and not hasattr(panes, "_initial_sash_set"):
+            panes.sashpos(0, panes.winfo_height() * 45 // 100)
+            panes._initial_sash_set = True
 
     def _message_panel(self, parent: ttk.Panedwindow) -> tuple[ttk.Label, ttk.Label, tk.Text]:
         panel = ttk.Frame(parent, padding=(0, 6, 0, 0))
@@ -215,20 +253,26 @@ class WireSiftApp:
             ("new", "N", self.new_project), ("open", "O", self.open_project), ("close", "W", self.close)
         ):
             self._project_menu.add_command(label=self.tr(key), accelerator=self._shortcut + suffix, command=action)
+        self._capture_tabs.tab(0, text=self.tr("http_tab"), underline=0)
+        self._capture_tabs.tab(1, text=self.tr("relay_tab"), underline=0)
         for widget, key in (
             (self._new_button, "new"), (self._open_button, "open"), (self._origin_label, "origin"),
-            (self._history_title, "history"), (self._search_label, "search"),
+            (self._relay_target_label, "relay_target"),
             (self._request_label, "request"), (self._response_label, "response"),
+            (self._relay_client_label, "relay_client"), (self._relay_upstream_label, "relay_upstream"),
             (self._newer_button, "newer"), (self._older_button, "older"),
         ):
             widget.configure(text=self.tr(key))
         for column in COLUMNS:
             self.history.heading(column, text=self.tr(column))
+        for column in RELAY_COLUMNS:
+            self.relay_history.heading(column, text=self.tr(column))
         self._project_label.configure(text=self._path.name if self._path else self.tr("project_none"))
         self._sync_capture_controls()
         self._render_status()
         self._refresh_history()
         self._inspect()
+        self._inspect(relay=True)
         self._show_notice(self._notice)
 
     def _change_language(self) -> None:
@@ -288,30 +332,39 @@ class WireSiftApp:
             self._project_label.configure(text=path.name)
             self._show_notice(None)
             self._pages = [None]
-            self.history.selection_remove(*self.history.selection())
+            self._queries = {False: "", True: ""}
+            self._visible_rows.clear()
+            for tree in (self.history, self.relay_history):
+                tree.delete(*tree.get_children())
             self.search.set("")
             self._refresh_history()
             self._inspect()
+            self._inspect(relay=True)
             self._render_status()
             self._sync_capture_controls()
-            self._origin_entry.focus_set()
+            entry = self._relay_destination_entry if self._relay_active else self._origin_entry
+            entry.focus_set()
 
         self._stop_capture(open_when_ready)
 
-    def _toggle_capture(self) -> None:
+    def _toggle_capture(self, *, relay: bool = False) -> None:
         if self._session is not None:
             self._stop_capture()
         elif self._path is not None:
             try:
-                session = CaptureSession(self._path, self.origin.get().strip())
-                self.bound_port = session.start()
+                target = self.relay_destination.get() if relay else self.origin.get()
+                session = CaptureSession(self._path, target.strip(), relay=relay)
+                port = session.start()
             except ValueError:
-                self._show_notice("origin_error")
+                self._show_notice("relay_port_error" if relay else "origin_error")
                 return
             except OSError:
                 self._show_notice("proxy_error")
                 return
             self._session = session
+            self._session_is_relay = relay
+            self.relay_bound_port = port if relay else None
+            self.bound_port = None if relay else port
             self._status = CaptureStatus()
             self._show_notice(None)
             self._sync_capture_controls()
@@ -331,11 +384,22 @@ class WireSiftApp:
             self._render_status()
 
     def _sync_capture_controls(self) -> None:
-        enabled = self._project is not None and not self._stopping
-        self.start_button.configure(
-            text=self.tr("stop" if self._session else "start"), state="normal" if enabled else "disabled"
+        controls = (
+            (False, self._origin_label, self._origin_entry, self.start_button),
+            (True, self._relay_target_label, self._relay_destination_entry, self.relay_start_button),
         )
-        self._origin_entry.configure(state="normal" if self._session is None else "disabled")
+        for relay, label, entry, button in controls:
+            for widget in (label, entry, button):
+                if relay == self._relay_active:
+                    widget.grid()
+                else:
+                    widget.grid_remove()
+            running = self._session is not None and self._session_is_relay == relay
+            enabled = self._project is not None and not self._stopping and (running or self._session is None)
+            button.configure(text=self.tr("stop" if running else "start"), state="normal" if enabled else "disabled")
+            entry.configure(state="normal" if self._session is None else "disabled")
+        self._history_title.configure(text=self.tr("relay_history" if self._relay_active else "history"))
+        self._search_label.configure(text=self.tr("relay_search" if self._relay_active else "search"))
         for index, button in enumerate((self._new_button, self._open_button)):
             state = "disabled" if self._stopping else "normal"
             button.configure(state=state)
@@ -346,6 +410,8 @@ class WireSiftApp:
             state = self.tr("stopping")
         elif self.bound_port is not None:
             state = self.tr("running", address=f"127.0.0.1:{self.bound_port}")
+        elif self.relay_bound_port is not None:
+            state = self.tr("relay_running", address=f"127.0.0.1:{self.relay_bound_port}")
         else:
             state = self.tr("stopped")
         self._capture_state.configure(text=state)
@@ -358,18 +424,19 @@ class WireSiftApp:
         if self._session is not None:
             stopped = self._session.stopped
             status = self._session.status
-            if status.saved != self._status.saved and len(self._pages) == 1:
+            if status.saved != self._status.saved and len(self._pages) == 1 and self._session_is_relay == self._relay_active:
                 self._refresh_history()
             if status != self._status:
                 if status.writer_failed:
                     self._show_notice("writer_error")
                 elif status.failed != self._status.failed:
-                    self._show_notice("capture_error")
+                    self._show_notice("relay_capture_error" if self._session_is_relay else "capture_error")
                 self._status = status
                 self._render_status()
             if stopped:
                 self._session = None
                 self.bound_port = None
+                self.relay_bound_port = None
                 self._stopping = False
                 self._sync_capture_controls()
                 self._render_status()
@@ -377,6 +444,17 @@ class WireSiftApp:
                 if on_done is not None:
                     self.root.after(0, on_done)
         self.root.after(120, self._poll)
+
+    def _change_tab(self, _event: tk.Event) -> None:
+        relay = self._capture_tabs.index("current") == 1
+        if relay == self._relay_active:
+            return
+        self._queries[self._relay_active] = self.search.get()
+        self._relay_active = relay
+        self.search.set(self._queries[relay])
+        self._pages = [None]
+        self._sync_capture_controls()
+        self._refresh_history()
 
     def _focus_search(self, _event: tk.Event) -> str:
         self._search_entry.focus_set()
@@ -404,52 +482,82 @@ class WireSiftApp:
             self._refresh_history()
 
     def _refresh_history(self) -> None:
-        try:
-            rows = (
-                self._project.history(self.search.get().strip(), limit=PAGE_SIZE + 1, before_id=self._pages[-1])
-                if self._project is not None else []
+        relay = self._relay_active
+        tree = self.relay_history if relay else self.history
+        query = self.search.get().strip()
+        if relay:
+            query = next(
+                (outcome for outcome in RELAY_OUTCOMES if self.tr(f"relay_{outcome}").casefold() == query.casefold()),
+                query,
             )
+        try:
+            rows = []
+            if self._project is not None:
+                history = self._project.relay_history if relay else self._project.history
+                rows = history(query, limit=PAGE_SIZE + 1, before_id=self._pages[-1])
         except (OSError, sqlite3.Error):
             self._show_notice("history_error")
             return
         self._next_page = rows[PAGE_SIZE - 1].id if len(rows) > PAGE_SIZE else None
         self._older_button.configure(state="normal" if self._next_page else "disabled")
         self._newer_button.configure(state="normal" if len(self._pages) > 1 else "disabled")
-        empty_key = "history_no_match" if self.search.get().strip() else "history_empty"
+        empty_key = "history_no_match" if query else ("relay_empty" if relay else "history_empty")
         self._empty_label.configure(text="" if rows else self.tr(empty_key))
         rows = rows[:PAGE_SIZE]
-        if rows == self._visible_rows and self.language == self._rendered_language:
+        if rows == self._visible_rows.get(relay) and self.language == self._rendered_language.get(relay):
             return
-        self._visible_rows = rows
-        self._rendered_language = self.language
-        previous = self.history.selection()
-        viewport = self.history.yview()[0]
-        self.history.delete(*self.history.get_children())
+        self._visible_rows[relay] = rows
+        self._rendered_language[relay] = self.language
+        previous = tree.selection()
+        viewport = tree.yview()[0]
+        tree.delete(*tree.get_children())
         time_format = "%d.%m.%Y %H:%M:%S" if self.language == "pl" else "%Y-%m-%d %H:%M:%S"
         for row in rows:
             timestamp = datetime.fromtimestamp(row.started_ns / 1e9).strftime(time_format)
             duration = self.tr("duration_value", value=number(self.language, row.duration_ns / 1e6, 1))
-            self.history.insert("", "end", iid=str(row.id), values=(timestamp, row.method, row.url, row.status, duration))
-        if previous and self.history.exists(previous[0]):
-            self.history.selection_set(previous[0])
-            self.history.focus(previous[0])
-            self.history.yview_moveto(viewport)
+            if isinstance(row, RelayRow):
+                outcome = self.tr(f"relay_{row.outcome}") if row.outcome in RELAY_OUTCOMES else row.outcome
+                fields = (row.client_endpoint, row.upstream_endpoint, outcome)
+            else:
+                fields = (row.method, row.url, row.status)
+            tree.insert("", "end", iid=str(row.id), values=(timestamp, *fields, duration))
+        if previous and tree.exists(previous[0]):
+            tree.selection_set(previous[0])
+            tree.focus(previous[0])
+            tree.yview_moveto(viewport)
         else:
-            self._inspect()
+            self._inspect(relay=relay)
 
-    def _inspect(self) -> None:
-        selected = self.history.selection()
+    def _inspect(self, *, relay: bool = False) -> None:
+        tree = self.relay_history if relay else self.history
+        selected = tree.selection()
+        record = None
         try:
-            exchange = self._project.get(int(selected[0])) if self._project is not None and selected else None
+            if self._project is not None and selected:
+                load = self._project.get_relay if relay else self._project.get
+                record = load(int(selected[0]))
         except (OSError, sqlite3.Error):
             self._show_notice("history_error")
-            exchange = None
-        if exchange is None:
-            for body, label in ((self.request_text, self._request_size), (self.response_text, self._response_size)):
-                self._set_text(body, self.tr("inspector_empty"))
-                label.configure(text="")
+        if isinstance(record, Exchange):
+            self._render_exchange(record)
             return
-        self._render_exchange(exchange)
+        if record is not None:
+            self._relay_message(
+                self.relay_client_text, self._relay_client_size,
+                record.client_preview, record.client_bytes, record.client_eof,
+            )
+            self._relay_message(
+                self.relay_upstream_text, self._relay_upstream_size,
+                record.upstream_preview, record.upstream_bytes, record.upstream_eof,
+            )
+            return
+        panels = (
+            ((self.relay_client_text, self._relay_client_size), (self.relay_upstream_text, self._relay_upstream_size))
+            if relay else ((self.request_text, self._request_size), (self.response_text, self._response_size))
+        )
+        for body, label in panels:
+            self._set_text(body, self.tr("relay_inspector_empty" if relay else "inspector_empty"))
+            label.configure(text="")
 
     def _render_exchange(self, exchange: Exchange) -> None:
         self._message(
@@ -469,19 +577,26 @@ class WireSiftApp:
         text = "\n".join(lines)
         if preview:
             text += "\n\n" + preview.decode("utf-8", errors="backslashreplace")
-        safe_text = "".join(
-            char if char.isprintable() or char in "\n\t" else f"\\u{ord(char):04x}" for char in text
-        )
-        self._set_text(widget, safe_text)
+        self._set_text(widget, text)
         label.configure(text=self.tr(
             "inspect_size", shown=number(self.language, len(preview)), total=number(self.language, total)
         ) if total else self.tr("inspect_empty"))
 
+    def _relay_message(self, widget: tk.Text, label: ttk.Label, preview: bytes, total: int, eof: bool) -> None:
+        self._set_text(widget, preview.decode("utf-8", errors="backslashreplace"))
+        label.configure(text=self.tr(
+            "relay_body", shown=number(self.language, len(preview)), total=number(self.language, total),
+            fin=self.tr("relay_fin" if eof else "relay_no_fin"),
+        ))
+
     @staticmethod
     def _set_text(widget: tk.Text, text: str) -> None:
+        safe_text = "".join(
+            char if char.isprintable() or char in "\n\t" else f"\\u{ord(char):04x}" for char in text
+        )
         widget.configure(state="normal")
         widget.delete("1.0", "end")
-        widget.insert("1.0", text)
+        widget.insert("1.0", safe_text)
         widget.configure(state="disabled")
 
     def close(self) -> None:

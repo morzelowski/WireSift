@@ -24,3 +24,32 @@ class HistoryRow:
     url: str
     status: int
     duration_ns: int
+
+
+@dataclass(frozen=True, slots=True)
+class RelayConnection:
+    started_ns: int
+    duration_ns: int
+    client_endpoint: str
+    upstream_endpoint: str
+    client_preview: bytes
+    upstream_preview: bytes
+    client_bytes: int
+    upstream_bytes: int
+    client_eof: bool
+    upstream_eof: bool
+    outcome: str
+
+
+@dataclass(frozen=True, slots=True)
+class RelayRow:
+    id: int
+    started_ns: int
+    duration_ns: int
+    client_endpoint: str
+    upstream_endpoint: str
+    client_bytes: int
+    upstream_bytes: int
+    client_eof: bool
+    upstream_eof: bool
+    outcome: str

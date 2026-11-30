@@ -2,25 +2,28 @@
 
 ## Current checkpoint
 
-Branch `work/http-capture` begins with the HTTP capture-to-reopen slice. WireSift runs in Tk with Python 3.12 and SQLite, using only the standard library. The prototype is a basis for measuring the workflows and runtime, with the release stack still open.
+Branch [work/http-capture](https://github.com/morzelowski/WireSift/tree/work/http-capture) contains the verified HTTP and TCP relay capture-to-reopen slices. The prototype uses Python 3.12 or newer, Tk and SQLite. Rust and Qt remain release candidates pending comparative evidence.
 
-Create a project, start the proxy for a configured loopback HTTP origin, send a request from a configured client, inspect the request and response in history, then close, reopen and search. Successful exchanges are saved automatically. History pages contain at most 200 rows. A bounded background queue commits SQLite rows and reports skips and failures. The English and Polish interface follows the system language on first launch and stores manual changes.
+- Create or open a project, start capture for a configured loopback origin, and send an HTTP request with a local client. Inspect the request and response, then close, reopen and search.
+- Select **TCP Relay**, configure a loopback endpoint, start the relay and connect a TCP client. Inspect the outcome, forwarded bytes, bounded previews and FIN observations in both directions. Search connections after reopening the same project.
+- HTTP and relay history share a versioned SQLite project. A bounded background queue commits transactions and the UI surfaces skips and failures. Each history has paged reads. The English and Polish interface follows the system language and remembers changes.
 
-## Reproduce the checkpoint
+## Reproduce
 
 - Run `python3 -m wiresift` from the repository root. See [README.md](README.md) for a manual synthetic exchange.
-- Run `python3 -m unittest discover -s tests -v` for storage, proxy, and localization checks.
-- Run `python3 -m tests.gui_smoke` with a graphical display or `xvfb-run -a python3 -m tests.gui_smoke` on headless Linux.
+- Run `python3 -m unittest discover -s tests -v`.
+- On a graphical desktop run `python3 -m tests.gui_smoke` and `python3 -m tests.gui_relay_smoke`. On headless Linux prefix the commands with `xvfb-run -a`. Prefer the distribution's Tk 8.6 for the tested Linux rendering.
 
 ## Verification
 
-- Linux Debian 13 x86-64, Python 3.12.14, Tcl/Tk 9.0.4 with Xvfb, SQLite 3.53.1. The desktop smoke uses two independent processes, a real localhost client and origin, and native Tk widgets. It observed a synthetic POST with a 201 response, matched both bodies in the inspector, closed through the window callback, reopened through the app, and verified a negative and a matching query. File chooser selections are scripted. SQLite checks cover rollback and concurrent connections. Proxy checks cover streaming and bounded binary previews.
-- macOS and Windows have planned unit-test jobs. Runtime, installation, and accessibility verification are pending.
+- Debian 13 x86-64, Python 3.12.14 and 3.13.5, SQLite 3.53.1 and 3.46.1. The HTTP desktop smoke verified a synthetic POST 201, both bodies, close, reopen and search in independent Tk processes. The relay smoke verified a response after client FIN, both directions and FINs, and searching in a new process. Native file chooser selections are scripted. The distro Tk 8.6.16 displayed Polish labels in a mapped window. The available Tk 9.0.4 X11 runtime showed incorrect glyphs in some Polish labels.
+- Stored engine fixtures cover HTTP bounded streaming, IPv4 and IPv6 local relay, half-close, overload, migration, transaction rollback, process exit during an uncommitted write and a simulated SQLITE_FULL. A real project from the preceding HTTP desktop build was reopened and migrated in the new GUI.
+- The [first CI run](https://github.com/morzelowski/WireSift/actions/runs/46532437828) passed Linux unit, Linux Tk and macOS unit jobs. Windows compilation succeeded and one test failed because it required elapsed time to be positive even when clock resolution yielded zero. The timing fix was pushed in `28b0dab`. See the current branch run for the native macOS and Windows smoke jobs.
 
 ## Limits and next task
 
-The HTTP slice supports one configured IPv4 or IPv6 loopback origin through an IPv4 listener. Request bodies use Content-Length. Stored previews retain at most 16 KiB per body. CONNECT, WebSocket Upgrade, TLS decoding, and HTTP/2 are pending. Keep runtime platform and installation claims separate.
+One capture mode can run at a time. Both listeners bind to IPv4 loopback in the desktop app. Local origins or relay destinations may also use IPv6. HTTP stores forwarded headers and bounded body previews with Content-Length request framing. Relay records byte stream observations, so retransmissions and packet gaps require passive capture or import. Passive capture, HTTP and WebSocket to TCP correlation, TLS and project sharing remain open.
 
-The GitHub repository was empty with `main` configured on initial inspection. The work branch is local at this checkpoint. Unix transport authentication was unavailable during the initial read attempt.
+The authorized bootstrap commit was placed on the previously empty `main`. Work increments are fast-forwarded on the working branch via GitHub. Start the next increment from the verified branch head.
 
-Next, add a separate TCP relay view and persist directional traffic into the existing project. Verify both directions, TCP half-close, and reopen in a fresh desktop process before starting passive capture.
+Next, build and verify the prototype Debian package and run the first fixed synthetic benchmark. The next protocol task is a local HTTP/1.1 WebSocket Upgrade fixture with a durable bidirectional message timeline.

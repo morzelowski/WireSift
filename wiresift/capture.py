@@ -8,9 +8,10 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from .model import Exchange
+from .model import Exchange, RelayConnection
 from .project import Project
 from .proxy import Proxy
+from .relay import Relay
 
 
 @dataclass(frozen=True)
@@ -22,10 +23,10 @@ class CaptureStatus:
 
 
 class CaptureSession:
-    def __init__(self, path: Path, origin: str):
+    def __init__(self, path: Path, target: str, *, relay: bool = False):
         self._path = path
-        self._pending: queue.Queue[Exchange] = queue.Queue(maxsize=128)
-        self._proxy = Proxy(origin, self._record)
+        self._pending: queue.Queue[Exchange | RelayConnection] = queue.Queue(maxsize=128)
+        self._listener = Relay(target, self._record) if relay else Proxy(target, self._record)
         self._finished = threading.Event()
         self._drained = threading.Event()
         self._lock = threading.Lock()
@@ -36,7 +37,7 @@ class CaptureSession:
         self._stopping = False
 
     def start(self) -> int:
-        port = self._proxy.start()
+        port = self._listener.start()
         threading.Thread(target=self._write, name="project-writer").start()
         return port
 
@@ -55,12 +56,12 @@ class CaptureSession:
         with self._lock:
             return CaptureStatus(
                 saved=self._saved,
-                skipped=self._skipped + self._proxy.dropped_connections,
-                failed=self._failed + self._proxy.failed_connections,
+                skipped=self._skipped + self._listener.dropped_connections,
+                failed=self._failed + self._listener.failed_connections,
                 writer_failed=self._writer_failed,
             )
 
-    def _record(self, exchange: Exchange) -> None:
+    def _record(self, exchange: Exchange | RelayConnection) -> None:
         try:
             self._pending.put_nowait(exchange)
         except queue.Full:
@@ -69,7 +70,7 @@ class CaptureSession:
 
     def _stop_proxy(self) -> None:
         try:
-            self._proxy.stop()
+            self._listener.stop()
         finally:
             self._finished.set()
 
@@ -91,7 +92,10 @@ class CaptureSession:
                         with self._lock:
                             self._failed += 1
                         continue
-                    project.append(exchange)
+                    if isinstance(exchange, RelayConnection):
+                        project.append_relay(exchange)
+                    else:
+                        project.append(exchange)
                 except (OSError, sqlite3.Error, ValueError):
                     with self._lock:
                         self._failed += 1
