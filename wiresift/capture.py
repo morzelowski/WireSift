@@ -24,13 +24,14 @@ class CaptureStatus:
     writer_failed: bool = False
     listener_drops: int = 0
     queue_drops: int = 0
+    tls_failed: int = 0
 
 
 class CaptureSession:
-    def __init__(self, path: Path, target: str, *, relay: bool = False):
+    def __init__(self, path: Path, target: str, *, relay: bool = False, ca_file: Path | None = None):
         self._path = path
         self._pending: queue.Queue[Exchange | RelayConnection] = queue.Queue(maxsize=128)
-        self._listener = Relay(target, self._record) if relay else Proxy(target, self._record)
+        self._listener = Relay(target, self._record) if relay else Proxy(target, self._record, ca_file=ca_file)
         self._finished = threading.Event()
         self._drained = threading.Event()
         self._lock = threading.Lock()
@@ -70,6 +71,7 @@ class CaptureSession:
                 writer_failed=self._writer_failed,
                 listener_drops=listener_drops,
                 queue_drops=self._queue_drops,
+                tls_failed=self._listener.tls_failed_connections if isinstance(self._listener, Proxy) else 0,
             )
 
     def _record(self, exchange: Exchange | RelayConnection) -> None:

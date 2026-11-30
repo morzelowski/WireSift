@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 import socket
+import ssl
 import threading
 import time
 from collections.abc import Callable
@@ -31,19 +33,21 @@ _HOP_HEADERS = {
     "proxy-authenticate", "te", "trailer", "transfer-encoding", "upgrade",
 }
 _BODYLESS_STATUS = {204, 205, 304}
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 
 Headers = tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True)
 class _Origin:
+    scheme: str
     host: str
     port: int
 
     @property
     def authority(self) -> str:
         host = f"[{self.host}]" if ":" in self.host else self.host
-        return host if self.port == 80 else f"{host}:{self.port}"
+        return host if self.port == _DEFAULT_PORTS[self.scheme] else f"{host}:{self.port}"
 
     @property
     def dial_host(self) -> str:
@@ -56,17 +60,22 @@ class _Problem(Exception):
         self.status = status
 
 
+class TrustAnchorError(ValueError):
+    """The selected PEM trust anchor could not be configured."""
+
+
 def _origin_from_url(url: str) -> _Origin:
     parts = urlsplit(url)
-    if (parts.scheme != "http" or not parts.hostname or parts.username is not None
+    if (parts.scheme not in _DEFAULT_PORTS or not parts.hostname or parts.username is not None
             or parts.netloc.endswith(":") or "%" in parts.hostname or parts.port == 0):
-        raise ValueError("Enter an HTTP URL for a loopback origin.")
-    if parts.hostname == "localhost":
-        return _Origin("localhost", parts.port or 80)
-    address = ipaddress.ip_address(parts.hostname)
-    if not address.is_loopback:
-        raise ValueError("Enter an HTTP URL for a loopback origin.")
-    return _Origin(address.compressed, parts.port or 80)
+        raise ValueError
+    host = parts.hostname
+    if host != "localhost":
+        address = ipaddress.ip_address(host)
+        if not address.is_loopback:
+            raise ValueError
+        host = address.compressed
+    return _Origin(parts.scheme, host, parts.port or _DEFAULT_PORTS[parts.scheme])
 
 
 def _parse_origin(url: str) -> _Origin:
@@ -77,7 +86,24 @@ def _parse_origin(url: str) -> _Origin:
             raise ValueError
         return _origin_from_url(url)
     except ValueError:
-        raise ValueError("Enter an HTTP URL for a loopback origin.") from None
+        raise ValueError("Enter an HTTP or HTTPS URL for a loopback origin.") from None
+
+
+def _client_context(ca_file: str | os.PathLike[str] | None) -> ssl.SSLContext:
+    # PROTOCOL_TLS_CLIENT enables certificate and hostname verification by default.
+    # Build directly so SSLKEYLOGFILE cannot enable logging of TLS session keys.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.hostname_checks_common_name = False
+    context.verify_flags |= ssl.VERIFY_X509_STRICT
+    context.load_default_certs(ssl.Purpose.SERVER_AUTH)
+    context.set_alpn_protocols(["http/1.1"])
+    if ca_file is not None:
+        try:
+            context.load_verify_locations(cafile=ca_file)
+        except (OSError, ValueError):
+            raise TrustAnchorError("Unable to load the PEM trust anchor.") from None
+    return context
 
 
 def _header_values(headers: Headers, name: str) -> list[str]:
@@ -118,7 +144,7 @@ def _end_to_end(headers: Headers) -> Headers:
 
 def _abort_socket(connection: socket.socket) -> None:
     try:
-        connection.shutdown(socket.SHUT_RDWR)
+        socket.socket.shutdown(connection, socket.SHUT_RDWR)
     except OSError:
         pass
 
@@ -157,12 +183,30 @@ class _Response(HTTPResponse):
 class _Upstream(HTTPConnection):
     response_class = _Response
 
+    def __init__(self, origin: _Origin, context: ssl.SSLContext | None, track: Callable[[socket.socket], None]):
+        super().__init__(origin.dial_host, origin.port, timeout=IDLE_TIMEOUT)
+        self._origin = origin
+        self._context = context
+        self._track = track
+
+    def connect(self) -> None:
+        super().connect()
+        assert self.sock is not None
+        self._track(self.sock)
+        if self._context is not None:
+            self.sock = self._context.wrap_socket(
+                self.sock, server_hostname=self._origin.host, do_handshake_on_connect=False,
+            )
+            self._track(self.sock)
+            self.sock.do_handshake()
+
 
 @dataclass
 class _ActiveConnection:
     deadline: float
     upstream: socket.socket | None = None
     failed: bool = False
+    tls_failed: bool = False
 
 
 class _Server(ThreadingMixIn, HTTPServer):
@@ -172,14 +216,19 @@ class _Server(ThreadingMixIn, HTTPServer):
     # http.server otherwise resolves the listening address for a display name.
     server_name = "localhost"
 
-    def __init__(self, port: int, origin: _Origin, on_exchange: Callable[[Exchange], None]):
+    def __init__(
+        self, port: int, origin: _Origin, tls_context: ssl.SSLContext | None,
+        on_exchange: Callable[[Exchange], None],
+    ):
         self.origin = origin
+        self.tls_context = tls_context
         self.on_exchange = on_exchange
         self._slots = threading.BoundedSemaphore(WORKER_LIMIT)
         self._lock = threading.Lock()
         self._active: dict[socket.socket, _ActiveConnection] = {}
         self._dropped = 0
         self._failed = 0
+        self._tls_failed = 0
         super().__init__(("127.0.0.1", port), _Handler)
 
     def server_bind(self) -> None:
@@ -197,12 +246,22 @@ class _Server(ThreadingMixIn, HTTPServer):
         with self._lock:
             return self._failed
 
-    def report_failure(self, request: socket.socket) -> None:
+    @property
+    def tls_failed_connections(self) -> int:
+        with self._lock:
+            return self._tls_failed
+
+    def report_failure(self, request: socket.socket, *, tls: bool = False) -> None:
         with self._lock:
             active = self._active.get(request)
-            if active is not None and not active.failed:
+            if active is None:
+                return
+            if not active.failed:
                 active.failed = True
                 self._failed += 1
+            if tls and not active.tls_failed:
+                active.tls_failed = True
+                self._tls_failed += 1
 
     def process_request(self, request: socket.socket, client_address: tuple[str, int]) -> None:
         if not self._slots.acquire(blocking=False):
@@ -304,15 +363,17 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Problem(HTTPStatus.BAD_REQUEST)
         try:
             host_header = hosts[0].strip(" \t")
-            host = _parse_origin(f"http://{host_header}")
+            if any(delimiter in host_header for delimiter in "/?#"):
+                raise ValueError
             if target.startswith("/"):
-                origin = host
+                origin = self.server.origin
             else:
                 origin = _origin_from_url(target)
                 parts = urlsplit(target)
                 target = parts.path or "/"
                 if "?" in self.path:
                     target += f"?{parts.query}"
+            host = _parse_origin(f"{origin.scheme}://{host_header}")
         except ValueError:
             raise _Problem(HTTPStatus.BAD_REQUEST) from None
         if origin != self.server.origin or host != origin:
@@ -323,7 +384,10 @@ class _Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         response_started = False
         started_ns, start = time.time_ns(), time.perf_counter_ns()
-        upstream = _Upstream(self.server.origin.dial_host, self.server.origin.port, timeout=IDLE_TIMEOUT)
+        origin = self.server.origin
+        upstream = _Upstream(
+            origin, self.server.tls_context, lambda sock: self.server.track_upstream(self.connection, sock),
+        )
         try:
             if self.request_version != "HTTP/1.1":
                 raise _Problem(HTTPStatus.HTTP_VERSION_NOT_SUPPORTED)
@@ -335,12 +399,11 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _Problem(HTTPStatus.EXPECTATION_FAILED)
             length = _content_length(request_headers, HTTPStatus.BAD_REQUEST)
             request_headers = tuple((key, value) for key, value in _end_to_end(request_headers) if key.lower() != "host")
-            request_headers += (("Host", self.server.origin.authority),)
+            request_headers += (("Host", origin.authority),)
             if length is not None:
                 request_headers += (("Content-Length", str(length)),)
 
             upstream.connect()
-            self.server.track_upstream(self.connection, upstream.sock)
             upstream.putrequest(self.command, target, skip_host=True, skip_accept_encoding=True)
             for name, value in request_headers:
                 upstream.putheader(name, value)
@@ -365,7 +428,7 @@ class _Handler(BaseHTTPRequestHandler):
                     started_ns=started_ns,
                     duration_ns=time.perf_counter_ns() - start,
                     method=self.command,
-                    url=f"http://{self.server.origin.authority}{target}",
+                    url=f"{origin.scheme}://{origin.authority}{target}",
                     status=response.status,
                     request_headers=request_headers,
                     response_headers=response_headers,
@@ -376,6 +439,9 @@ class _Handler(BaseHTTPRequestHandler):
                 ))
         except _Problem as error:
             self._report_problem(error.status, response_started)
+        except ssl.SSLError:
+            self.server.report_failure(self.connection, tls=True)
+            self._report_problem(HTTPStatus.BAD_GATEWAY, response_started)
         except TimeoutError:
             self._report_problem(HTTPStatus.GATEWAY_TIMEOUT, response_started)
         except (OSError, HTTPException):
@@ -455,17 +521,25 @@ class Proxy:
     """Record completed HTTP exchanges from clients on IPv4 loopback.
 
     The callback runs on a proxy worker and should return promptly. The listener
-    handles one exchange per connection and never follows upstream redirects.
+    handles one exchange per plaintext connection and never follows upstream
+    redirects. HTTPS origins are authenticated using default roots and the optional
+    additional PEM file.
     """
 
-    def __init__(self, origin: str, on_exchange: Callable[[Exchange], None], *, port: int = 0):
+    def __init__(
+        self, origin: str, on_exchange: Callable[[Exchange], None], *, port: int = 0,
+        ca_file: str | os.PathLike[str] | None = None,
+    ):
         self._origin = _parse_origin(origin)
         if not isinstance(port, int) or not 0 <= port <= 65535:
             raise ValueError("Enter a port between 0 and 65535.")
+        if ca_file is not None and self._origin.scheme != "https":
+            raise TrustAnchorError("A PEM trust anchor requires an HTTPS origin.")
+        self._tls_context = _client_context(ca_file) if self._origin.scheme == "https" else None
         self._port = port
         self._record = on_exchange
         self._lifecycle = threading.Lock()
-        self._final_counts = (0, 0)
+        self._final_counts = (0, 0, 0)
         self._server: _Server | None = None
         self._thread: threading.Thread | None = None
 
@@ -479,10 +553,15 @@ class Proxy:
         server = self._server
         return server.failed_connections if server else self._final_counts[1]
 
+    @property
+    def tls_failed_connections(self) -> int:
+        server = self._server
+        return server.tls_failed_connections if server else self._final_counts[2]
+
     def start(self) -> int:
         with self._lifecycle:
             if self._server is None:
-                server = _Server(self._port, self._origin, self._record)
+                server = _Server(self._port, self._origin, self._tls_context, self._record)
                 thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, name="WireSift HTTP listener")
                 try:
                     thread.start()
@@ -500,5 +579,7 @@ class Proxy:
                 self._server.server_close()
                 assert self._thread is not None
                 self._thread.join()
-                self._final_counts = self._server.dropped_connections, self._server.failed_connections
+                self._final_counts = (
+                    self._server.dropped_connections, self._server.failed_connections, self._server.tls_failed_connections,
+                )
                 self._server, self._thread = None, None

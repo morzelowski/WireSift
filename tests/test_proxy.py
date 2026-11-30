@@ -148,7 +148,7 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(self.proxy.failed_connections, 1)
 
     def test_origin_requires_loopback_http_and_origin_form(self):
-        for value in ("http://192.0.2.1:8080", "https://127.0.0.1", "http://127.0.0.1/path",
+        for value in ("http://192.0.2.1:8080", "ftp://127.0.0.1", "http://127.0.0.1/path",
                       "http://user@127.0.0.1", "http://127.0.0.1:0", "http://localhost?", "http://[::1]:"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 Proxy(value, self.records.put_nowait)

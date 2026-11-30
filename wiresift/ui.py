@@ -13,6 +13,7 @@ from .capture import CaptureSession, CaptureStatus
 from .l10n import DATE_FORMATS, LANGUAGES, MESSAGES, load_language, number, save_language
 from .model import Annotation, Exchange, HistoryRow, RelayRow
 from .project import NOTE_LIMIT, Project, ProjectFormatError
+from .proxy import TrustAnchorError
 
 PAGE_SIZE = 200
 PROJECT_SUFFIX = ".wiresift"
@@ -41,6 +42,7 @@ class WireSiftApp:
         self._relay_active = False
         self._queries = {False: "", True: ""}
         self._status = CaptureStatus()
+        self._ca_file: Path | None = None
         self._after_stop = None
         self._stopping = False
         self._notice: str | None = None
@@ -60,6 +62,7 @@ class WireSiftApp:
         self._build()
         self._translate()
         self.search.trace_add("write", self._schedule_search)
+        self.origin.trace_add("write", self._origin_changed)
         if project_path is not None:
             self._open_path(project_path)
         self.root.after(120, self._poll)
@@ -138,6 +141,15 @@ class WireSiftApp:
         self._relay_target_label, self._relay_destination_entry, self.relay_start_button = self._listener_controls(
             controls, self.relay_destination, relay=True
         )
+        self._tls_options = ttk.Frame(controls)
+        self._tls_options.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        self._tls_options.columnconfigure(0, weight=1)
+        self._tls_trust_label = ttk.Label(self._tls_options, style="Muted.TLabel")
+        self._tls_trust_label.grid(row=0, column=0, sticky="w")
+        self._tls_ca_button = ttk.Button(self._tls_options, command=self._choose_ca)
+        self._tls_ca_button.grid(row=0, column=1, padx=(5, 0))
+        self._tls_reset_button = ttk.Button(self._tls_options, command=self._reset_ca)
+        self._tls_reset_button.grid(row=0, column=2, padx=(5, 0))
         self._notice_label = ttk.Label(shell, style="Notice.TLabel", wraplength=670)
         self._notice_label.grid(row=2, column=0, sticky="w", pady=(6, 8))
         self._notice_label.grid_remove()
@@ -193,6 +205,9 @@ class WireSiftApp:
         self._capture_state.grid(row=0, column=0, sticky="w")
         self._capture_counts = ttk.Label(footer, style="Muted.TLabel", wraplength=650)
         self._capture_counts.grid(row=1, column=0, sticky="w")
+        self._tls_counts = ttk.Label(footer, style="Muted.TLabel")
+        self._tls_counts.grid(row=0, column=1, sticky="e")
+        self._tls_counts.grid_remove()
         self._new_button.focus_set()
 
     def _listener_controls(
@@ -268,6 +283,7 @@ class WireSiftApp:
             (self._request_label, "request"), (self._response_label, "response"),
             (self._relay_client_label, "relay_client"), (self._relay_upstream_label, "relay_upstream"),
             (self.annotation_button, "annotation"), (self._bookmark_filter, "bookmark_filter"),
+            (self._tls_ca_button, "tls_choose_ca"), (self._tls_reset_button, "tls_reset_ca"),
             (self._newer_button, "newer"), (self._older_button, "older"),
         ):
             widget.configure(text=self.tr(key))
@@ -336,6 +352,7 @@ class WireSiftApp:
                 self._project.close()
             self._project = new_project
             self._path = path
+            self._ca_file = None
             self._status = CaptureStatus()
             self._project_label.configure(text=path.name)
             self._show_notice(None)
@@ -362,8 +379,12 @@ class WireSiftApp:
         elif self._path is not None:
             try:
                 target = self.relay_destination.get() if relay else self.origin.get()
-                session = CaptureSession(self._path, target.strip(), relay=relay)
+                ca_file = self._ca_file if not relay and self._https_origin else None
+                session = CaptureSession(self._path, target.strip(), relay=relay, ca_file=ca_file)
                 port = session.start()
+            except TrustAnchorError:
+                self._show_notice("tls_ca_error")
+                return
             except ValueError:
                 self._show_notice("relay_port_error" if relay else "origin_error")
                 return
@@ -418,12 +439,56 @@ class WireSiftApp:
             state = "disabled" if self._stopping else "normal"
             button.configure(state=state)
             self._project_menu.entryconfigure(index, state=state)
+        self._refresh_tls_controls()
+
+    @property
+    def _https_origin(self) -> bool:
+        return self.origin.get().strip().lower().startswith("https://")
+
+    def _origin_changed(self, *_args: str) -> None:
+        self._refresh_tls_controls()
+
+    def _refresh_tls_controls(self) -> None:
+        if self._relay_active or not self._https_origin:
+            self._tls_options.grid_remove()
+            return
+        self._tls_options.grid()
+        caption = self.tr("tls_default_trust")
+        if self._ca_file is not None:
+            filename = self._ca_file.name
+            if len(filename) > 48:
+                filename = filename[:30] + "…" + filename[-15:]
+            caption = self.tr("tls_custom_trust", name=filename)
+        self._tls_trust_label.configure(text=caption)
+        inactive = self._session is None and not self._stopping
+        self._tls_ca_button.configure(state="normal" if inactive else "disabled")
+        self._tls_reset_button.configure(state="normal" if inactive and self._ca_file else "disabled")
+
+    def _choose_ca(self) -> None:
+        if self._session is not None or not self._https_origin:
+            return
+        path = filedialog.askopenfilename(
+            parent=self.root, title=self.tr("tls_choose_ca"), filetypes=self._file_types_ca()
+        )
+        if path:
+            self._ca_file = Path(path)
+            self._show_notice(None)
+            self._refresh_tls_controls()
+
+    def _file_types_ca(self) -> list[tuple[str, str]]:
+        return [(self.tr("tls_ca_files"), "*.pem *.crt *.cer"), (self.tr("all_files"), "*")]
+
+    def _reset_ca(self) -> None:
+        if self._session is None:
+            self._ca_file = None
+            self._show_notice(None)
+            self._refresh_tls_controls()
 
     def _render_status(self) -> None:
         if self._stopping:
             state = self.tr("stopping")
         elif self.bound_port is not None:
-            state = self.tr("running", address=f"127.0.0.1:{self.bound_port}")
+            state = self.tr("tls_running" if self._https_origin else "running", address=f"127.0.0.1:{self.bound_port}")
         elif self.relay_bound_port is not None:
             state = self.tr("relay_running", address=f"127.0.0.1:{self.relay_bound_port}")
         else:
@@ -435,6 +500,11 @@ class WireSiftApp:
             queued=number(self.language, self._status.queue_drops),
             failed=number(self.language, self._status.failed),
         ))
+        if self._status.tls_failed or (self.bound_port is not None and self._https_origin):
+            self._tls_counts.configure(text=self.tr("tls_count", count=number(self.language, self._status.tls_failed)))
+            self._tls_counts.grid()
+        else:
+            self._tls_counts.grid_remove()
 
     def _poll(self) -> None:
         if self._session is not None:
@@ -445,6 +515,8 @@ class WireSiftApp:
             if status != self._status:
                 if status.writer_failed:
                     self._show_notice("writer_error")
+                elif status.tls_failed != self._status.tls_failed:
+                    self._show_notice("tls_verify_error")
                 elif status.failed != self._status.failed:
                     self._show_notice("relay_capture_error" if self._session_is_relay else "capture_error")
                 self._status = status
