@@ -33,6 +33,7 @@ jobs:
       - run: sudo apt-get install -y python3-tk xvfb xauth xfonts-base
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_smoke
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_relay_smoke
+      - run: xvfb-run -a /usr/bin/python3 -m tests.gui_annotation_smoke
 
   native-desktop:
     name: Native Tk capture and reopen (${{ matrix.os }})
@@ -49,6 +50,7 @@ jobs:
           python-version: '3.12'
       - run: python -m tests.gui_smoke
       - run: python -m tests.gui_relay_smoke
+      - run: python -m tests.gui_annotation_smoke
 
   debian-package:
     name: Linux prototype package

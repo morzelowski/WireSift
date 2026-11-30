@@ -3,11 +3,12 @@ import os
 import sqlite3
 from pathlib import Path
 
-from .model import Exchange, HistoryRow, RelayConnection, RelayRow
+from .model import Annotation, Exchange, HistoryRow, RelayConnection, RelayRow
 
 APPLICATION_ID = 0x57534946  # WSIF
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 HISTORY_PAGE_SIZE = 500
+NOTE_LIMIT = 4096
 
 _EXCHANGE_COLUMNS = """
     started_ns, duration_ns, method, url, status, request_headers, response_headers,
@@ -44,6 +45,7 @@ class Project:
         try:
             self._db.row_factory = sqlite3.Row
             self._db.execute("PRAGMA trusted_schema = OFF")
+            self._db.execute("PRAGMA foreign_keys = ON")
             self._db.execute("PRAGMA synchronous = FULL")
             if created:
                 self._initialize()
@@ -77,6 +79,7 @@ class Project:
                 )
             """)
             self._create_relay_table()
+            self._create_annotation_table()
             self._db.execute(f"PRAGMA application_id = {APPLICATION_ID}")
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -98,28 +101,46 @@ class Project:
             )
         """)
 
+    def _create_annotation_table(self) -> None:
+        self._db.execute("""
+            CREATE TABLE exchange_annotations (
+                exchange_id INTEGER PRIMARY KEY REFERENCES exchanges(id) ON DELETE CASCADE,
+                note TEXT NOT NULL,
+                bookmarked INTEGER NOT NULL CHECK(bookmarked IN (0, 1))
+            )
+        """)
+        self._db.execute("""
+            CREATE INDEX bookmarked_exchanges ON exchange_annotations(exchange_id) WHERE bookmarked = 1
+        """)
+
     def _project_version(self) -> int:
         application_id = self._db.execute("PRAGMA application_id").fetchone()[0]
         if application_id != APPLICATION_ID:
             raise ProjectFormatError("The selected file is not a WireSift project")
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
-        if version not in (1, SCHEMA_VERSION):
+        if not 1 <= version <= SCHEMA_VERSION:
             raise ProjectFormatError(f"Unsupported WireSift project version {version}")
         return version
 
     def _open_existing(self) -> None:
-        if self._project_version() == 1:
-            self._migrate_from_v1()
+        if self._project_version() < SCHEMA_VERSION:
+            self._migrate()
         self._db.execute(f"SELECT id, {_EXCHANGE_COLUMNS} FROM exchanges LIMIT 0")
         self._db.execute(f"SELECT id, {_RELAY_COLUMNS} FROM relay_connections LIMIT 0")
+        self._db.execute("SELECT exchange_id, note, bookmarked FROM exchange_annotations LIMIT 0")
 
-    def _migrate_from_v1(self) -> None:
+    def _migrate(self) -> None:
         with self._db:
             self._db.execute("BEGIN IMMEDIATE")
-            if self._project_version() == SCHEMA_VERSION:
+            version = self._project_version()
+            if version == SCHEMA_VERSION:
                 return
             self._db.execute(f"SELECT id, {_EXCHANGE_COLUMNS} FROM exchanges LIMIT 0")
-            self._create_relay_table()
+            if version == 1:
+                self._create_relay_table()
+            else:
+                self._db.execute(f"SELECT id, {_RELAY_COLUMNS} FROM relay_connections LIMIT 0")
+            self._create_annotation_table()
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def append(self, exchange: Exchange) -> int:
@@ -144,19 +165,41 @@ class Project:
             return cursor.lastrowid
 
     def history(
-        self, query: str = "", *, limit: int = HISTORY_PAGE_SIZE, before_id: int | None = None
+        self,
+        query: str = "",
+        *,
+        limit: int = HISTORY_PAGE_SIZE,
+        before_id: int | None = None,
+        bookmarked_only: bool = False,
     ) -> list[HistoryRow]:
         where, parameters = _history_filter(
-            query, ("casefold(method)", "casefold(url)", "CAST(status AS TEXT)"), limit, before_id
+            query,
+            ("casefold(method)", "casefold(url)", "CAST(status AS TEXT)"),
+            limit,
+            before_id,
+            required="a.bookmarked = 1" if bookmarked_only else "",
         )
         rows = self._db.execute(
             f"""
-            SELECT id, started_ns, method, url, status, duration_ns
-            FROM exchanges {where} ORDER BY id DESC LIMIT ?
+            SELECT e.id, e.started_ns, e.method, e.url, e.status, e.duration_ns,
+                   COALESCE(a.bookmarked, 0) AS bookmarked
+            FROM exchanges e LEFT JOIN exchange_annotations a ON a.exchange_id = e.id
+            {where} ORDER BY e.id DESC LIMIT ?
             """,
             parameters,
         )
-        return [HistoryRow(*row) for row in rows]
+        return [
+            HistoryRow(
+                id=row["id"],
+                started_ns=row["started_ns"],
+                method=row["method"],
+                url=row["url"],
+                status=row["status"],
+                duration_ns=row["duration_ns"],
+                bookmarked=bool(row["bookmarked"]),
+            )
+            for row in rows
+        ]
 
     def get(self, exchange_id: int) -> Exchange | None:
         row = self._db.execute(
@@ -177,6 +220,32 @@ class Project:
             request_bytes=row["request_bytes"],
             response_bytes=row["response_bytes"],
         )
+
+    def annotation(self, exchange_id: int) -> Annotation:
+        row = self._db.execute(
+            "SELECT note, bookmarked FROM exchange_annotations WHERE exchange_id = ?", (exchange_id,)
+        ).fetchone()
+        if row is None:
+            return Annotation()
+        return Annotation(note=row["note"], bookmarked=bool(row["bookmarked"]))
+
+    def save_annotation(self, exchange_id: int, annotation: Annotation) -> None:
+        if len(annotation.note) > NOTE_LIMIT:
+            raise ValueError(f"Notes can contain up to {NOTE_LIMIT} characters")
+        with self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            if self._db.execute("SELECT 1 FROM exchanges WHERE id = ?", (exchange_id,)).fetchone() is None:
+                raise LookupError(f"HTTP exchange {exchange_id} does not exist")
+            if annotation.note or annotation.bookmarked:
+                self._db.execute(
+                    """
+                    INSERT INTO exchange_annotations (exchange_id, note, bookmarked) VALUES (?, ?, ?)
+                    ON CONFLICT(exchange_id) DO UPDATE SET note = excluded.note, bookmarked = excluded.bookmarked
+                    """,
+                    (exchange_id, annotation.note, annotation.bookmarked),
+                )
+            else:
+                self._db.execute("DELETE FROM exchange_annotations WHERE exchange_id = ?", (exchange_id,))
 
     def append_relay(self, connection: RelayConnection) -> int:
         values = (
@@ -235,11 +304,11 @@ def _relay_fields(row: sqlite3.Row) -> dict:
 
 
 def _history_filter(
-    query: str, searchable: tuple[str, ...], limit: int, before_id: int | None
+    query: str, searchable: tuple[str, ...], limit: int, before_id: int | None, *, required: str = ""
 ) -> tuple[str, list[int | str]]:
     if not 1 <= limit <= HISTORY_PAGE_SIZE:
         raise ValueError(f"History limit must be between 1 and {HISTORY_PAGE_SIZE}")
-    conditions = []
+    conditions = [required] if required else []
     parameters: list[int | str] = []
     if before_id is not None:
         conditions.append("id < ?")

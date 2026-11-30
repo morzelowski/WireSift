@@ -14,8 +14,8 @@ from textwrap import dedent
 from threading import Barrier
 from unittest.mock import patch
 
-from wiresift.model import Exchange, RelayConnection
-from wiresift.project import APPLICATION_ID, SCHEMA_VERSION, Project, ProjectFormatError
+from wiresift.model import Annotation, Exchange, RelayConnection
+from wiresift.project import APPLICATION_ID, NOTE_LIMIT, SCHEMA_VERSION, Project, ProjectFormatError
 
 
 EXCHANGE = Exchange(
@@ -128,7 +128,7 @@ class ProjectTest(unittest.TestCase):
     def test_parallel_open_migrates_v1_and_preserves_http_data(self) -> None:
         self._write_v1_project()
         both_saw_v1 = Barrier(2)
-        migrate = Project._migrate_from_v1
+        migrate = Project._migrate
 
         def wait_before_migrating(project: Project) -> None:
             both_saw_v1.wait(timeout=5)
@@ -138,8 +138,9 @@ class ProjectTest(unittest.TestCase):
             with closing(Project(self.path, create=False)) as project:
                 self.assertEqual(project.get(42), EXCHANGE)
                 self.assertEqual(project.relay_history(), [])
+                self.assertEqual(project.annotation(42), Annotation())
 
-        with patch.object(Project, "_migrate_from_v1", wait_before_migrating):
+        with patch.object(Project, "_migrate", wait_before_migrating):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 readers = [pool.submit(open_project) for _ in range(2)]
                 for reader in readers:
@@ -153,25 +154,77 @@ class ProjectTest(unittest.TestCase):
 
     def test_failed_migration_rolls_back_schema_change(self) -> None:
         self._write_v1_project()
-        create_relay_table = Project._create_relay_table
+        create_annotation_table = Project._create_annotation_table
 
         def fail_after_schema_change(project: Project) -> None:
-            create_relay_table(project)
+            create_annotation_table(project)
             raise sqlite3.OperationalError("synthetic migration failure")
 
-        with patch.object(Project, "_create_relay_table", fail_after_schema_change):
+        with patch.object(Project, "_create_annotation_table", fail_after_schema_change):
             with self.assertRaisesRegex(sqlite3.OperationalError, "synthetic migration failure"):
                 Project(self.path, create=False)
 
         with closing(sqlite3.connect(self.path)) as previous:
             self.assertEqual(previous.execute("PRAGMA user_version").fetchone()[0], 1)
-            relay_table = previous.execute(
-                "SELECT name FROM sqlite_master WHERE name = 'relay_connections'"
-            ).fetchone()
-            self.assertIsNone(relay_table)
+            tables = previous.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+            self.assertEqual(tables, [("exchanges",)])
 
         with closing(Project(self.path, create=False)) as project:
             self.assertEqual(project.get(42), EXCHANGE)
+
+    def test_v2_migration_preserves_http_and_relay_data_and_can_store_annotations(self) -> None:
+        self._write_v2_project()
+        annotation = Annotation(note="QA — błąd po otwarciu 🐞\n再現済み", bookmarked=True)
+        with closing(Project(self.path, create=False)) as project:
+            self.assertEqual(project.get(42), EXCHANGE)
+            self.assertEqual(project.get_relay(12), RELAY)
+            self.assertEqual(project.annotation(42), Annotation())
+            project.save_annotation(42, annotation)
+
+        with closing(Project(self.path, create=False)) as reopened:
+            self.assertEqual(reopened.annotation(42), annotation)
+            self.assertIs(reopened.history()[0].bookmarked, True)
+            self.assertEqual(reopened.get_relay(12), RELAY)
+
+    def test_bookmark_filter_combines_with_search_and_paginates_matching_rows(self) -> None:
+        with closing(Project(self.path)) as project:
+            first = project.append(EXCHANGE)
+            second = project.append(replace(EXCHANGE, url="http://127.0.0.1:8000/other"))
+            newest_bookmark = project.append(EXCHANGE)
+            newest_unbookmarked = project.append(EXCHANGE)
+            for record_id in (first, second, newest_bookmark):
+                project.save_annotation(record_id, Annotation(bookmarked=True))
+
+            general = project.history(limit=1)[0]
+            self.assertEqual(general.id, newest_unbookmarked)
+            self.assertIs(general.bookmarked, False)
+            page = project.history("ZAŻÓŁĆ", bookmarked_only=True, limit=1)
+            self.assertEqual([row.id for row in page], [newest_bookmark])
+            self.assertEqual(
+                [row.id for row in project.history("ZAŻÓŁĆ", bookmarked_only=True, before_id=page[0].id)],
+                [first],
+            )
+
+    def test_annotation_update_limits_and_clear(self) -> None:
+        with closing(Project(self.path)) as project:
+            record_id = project.append(EXCHANGE)
+            note = Annotation(note="🐞" * NOTE_LIMIT)
+            project.save_annotation(record_id, note)
+            self.assertEqual(project.annotation(record_id), note)
+
+            with self.assertRaises(ValueError):
+                project.save_annotation(record_id, Annotation(note=note.note + "!"))
+            self.assertEqual(project.annotation(record_id), note)
+            with self.assertRaises(LookupError):
+                project.save_annotation(record_id + 1, Annotation(bookmarked=True))
+            with self.assertRaises(LookupError):
+                project.save_annotation(record_id + 1, Annotation())
+
+            project.save_annotation(record_id, Annotation(note=note.note, bookmarked=True))
+            self.assertIs(project.history()[0].bookmarked, True)
+            project.save_annotation(record_id, Annotation())
+            self.assertEqual(project.annotation(record_id), Annotation())
+            self.assertEqual(project.history(bookmarked_only=True), [])
 
     def test_sqlite_full_leaves_existing_records_intact(self) -> None:
         with closing(Project(self.path)) as project:
@@ -248,6 +301,43 @@ class ProjectTest(unittest.TestCase):
                     EXCHANGE.response_preview,
                     EXCHANGE.request_bytes,
                     EXCHANGE.response_bytes,
+                ),
+            )
+
+    def _write_v2_project(self) -> None:
+        self._write_v1_project()
+        with closing(sqlite3.connect(self.path)) as previous, previous:
+            previous.executescript("""
+                CREATE TABLE relay_connections (
+                    id INTEGER PRIMARY KEY,
+                    started_ns INTEGER NOT NULL,
+                    duration_ns INTEGER NOT NULL CHECK(duration_ns >= 0),
+                    client_endpoint TEXT NOT NULL,
+                    upstream_endpoint TEXT NOT NULL,
+                    client_preview BLOB NOT NULL,
+                    upstream_preview BLOB NOT NULL,
+                    client_bytes INTEGER NOT NULL CHECK(client_bytes >= length(client_preview)),
+                    upstream_bytes INTEGER NOT NULL CHECK(upstream_bytes >= length(upstream_preview)),
+                    client_eof INTEGER NOT NULL CHECK(client_eof IN (0, 1)),
+                    upstream_eof INTEGER NOT NULL CHECK(upstream_eof IN (0, 1)),
+                    outcome TEXT NOT NULL
+                );
+                PRAGMA user_version = 2;
+            """)
+            previous.execute(
+                "INSERT INTO relay_connections VALUES (12, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    RELAY.started_ns,
+                    RELAY.duration_ns,
+                    RELAY.client_endpoint,
+                    RELAY.upstream_endpoint,
+                    RELAY.client_preview,
+                    RELAY.upstream_preview,
+                    RELAY.client_bytes,
+                    RELAY.upstream_bytes,
+                    RELAY.client_eof,
+                    RELAY.upstream_eof,
+                    RELAY.outcome,
                 ),
             )
 

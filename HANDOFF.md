@@ -6,7 +6,7 @@ Branch [work/http-capture](https://github.com/morzelowski/WireSift/tree/work/htt
 
 - Create or open a project, start capture for a configured loopback origin, and send an HTTP request with a local client. Inspect the request and response, then close, reopen and search.
 - Select **TCP Relay**, configure a loopback endpoint, start the relay and connect a TCP client. Inspect the outcome, forwarded bytes, bounded previews and FIN observations in both directions. Search connections after reopening the same project.
-- HTTP and relay history share a versioned SQLite project. A bounded background queue commits transactions and the UI surfaces skips and failures. Each history has paged reads. The English and Polish interface follows the system language and remembers changes.
+- HTTP and relay history share a versioned SQLite project. A bounded background queue commits transactions and the UI surfaces skips and failures. Each history has paged reads. Select an HTTP exchange to save a note and bookmark. The bookmark filter lets a second user find the same exchange after reopening. The interface offers English, Polish, German, French, and Brazilian Portuguese and remembers the selection.
 
 ## Reproduce
 
@@ -18,7 +18,7 @@ Branch [work/http-capture](https://github.com/morzelowski/WireSift/tree/work/htt
 
 - Debian 13 x86-64, Python 3.12.14 and 3.13.5, SQLite 3.53.1 and 3.46.1. The HTTP desktop smoke verified a synthetic POST 201, both bodies, close, reopen and search in independent Tk processes. The relay smoke verified a response after client FIN, both directions and FINs, and searching in a new process. Native file chooser selections are scripted. The distro Tk 8.6.16 displayed Polish labels in a mapped window. The available Tk 9.0.4 X11 runtime showed incorrect glyphs in some Polish labels.
 - Stored engine fixtures cover HTTP bounded streaming, IPv4 and IPv6 local relay, half-close, overload, migration, transaction rollback, process exit during an uncommitted write and a simulated SQLITE_FULL. A real project from the preceding HTTP desktop build was reopened and migrated in the new GUI.
-- The [first CI run](https://github.com/morzelowski/WireSift/actions/runs/46532437828) passed Linux unit, Linux Tk and macOS unit jobs. Windows compilation succeeded and one test failed because it required elapsed time to be positive even when clock resolution yielded zero. The timing fix was pushed in `28b0dab`. The [relay CI run](https://github.com/morzelowski/WireSift/actions/runs/46533502797) passed both Windows desktop flows. The macOS desktop run timed out during the HTTP phase. Cross-platform refusal fixture changes and new GUI diagnostics are in `2f1fddc`. Review the latest jobs before changing verification claims.
+- The [first CI run](https://github.com/morzelowski/WireSift/actions/runs/46532437828) passed Linux unit, Linux Tk and macOS unit jobs. Windows compilation succeeded and one test failed because it required elapsed time to be positive even when clock resolution yielded zero. The timing fix was pushed in `28b0dab`. After fixing two test fixture portability issues, the [native/virtual desktop CI](https://github.com/morzelowski/WireSift/actions/runs/46534359614) passed the HTTP and TCP relay flows on Ubuntu 24.04, macOS 15 Aqua and Windows Server 2025, and component checks across all three. The QA smoke passed locally on Linux with two captured exchanges, a Unicode note, persisted language and bookmark-only navigation after restart.
 
 ## Limits and next task
 
@@ -26,8 +26,8 @@ One capture mode can run at a time. Both listeners bind to IPv4 loopback in the 
 
 The authorized bootstrap commit was placed on the previously empty `main`. Work increments are fast-forwarded on the working branch via GitHub. Start the next increment from the verified branch head.
 
-The Debian prototype build and extracted launcher were verified locally on Debian 13. The package CI runs install, launch, removal, and uploads the unsigned prototype with its checksum. See [distribution.md](docs/distribution.md).
+The Debian prototype build and extracted launcher were verified locally on Debian 13. The package CI runs install, launch, removal, and uploads the unsigned prototype with its checksum. [A verified package artifact](https://github.com/morzelowski/WireSift/actions/runs/46534359614/artifacts/15431319286) is available from the earlier relay checkpoint. See [distribution.md](docs/distribution.md).
 
 The [first benchmark](docs/benchmark-results.md) persisted every measured response at 250 requests/s in three short trials. Under the 32-client workload, the proxy delivered 42.8–54.4% of direct response throughput and the project missed 7,159 of 13,390 successful responses. The harness separates client errors from missing successful responses. Burp performance, long-run memory, and release thresholds remain open.
 
-Next, reproduce and isolate queue saturation and worker admission drops. Record them separately, batch transactional writes under load, and rerun the same harness. Continue the macOS smoke investigation in parallel.
+Next, reproduce and isolate queue saturation and worker admission drops. Record them separately, batch transactional writes under load, and rerun the same harness. Keep the five-language and QA smoke jobs in the verification matrix.

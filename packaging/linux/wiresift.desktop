@@ -2,7 +2,10 @@
 Type=Application
 Name=WireSift
 Comment=Inspect authorized local network traffic
+Comment[de]=Autorisierten lokalen Netzwerkverkehr untersuchen
+Comment[fr]=Inspecter le trafic réseau local autorisé
 Comment[pl]=Analizuj autoryzowany lokalny ruch sieciowy
+Comment[pt_BR]=Inspecione o tráfego de rede local autorizado
 Exec=wiresift %f
 Terminal=false
 Categories=Network;

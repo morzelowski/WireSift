@@ -52,3 +52,9 @@ The relay forwards byte streams from one configured loopback destination. It ret
 ## Linux prototype package
 
 The branch CI publishes a versioned Debian-format prototype. See the [package build and install guide](docs/distribution.md) for commands, runtime dependencies, and verification.
+
+## Mark an exchange for follow-up
+
+Select an HTTP exchange, open **Note and Bookmark**, enter context, check **Bookmark**, and save. Use **Bookmarks only** after reopening the project to go directly to bookmarked exchanges. The file contains captured message previews and notes. Inspect what is in the project before sharing it under your organization's data handling rules.
+
+The **Language** menu offers English, Polish, German, French, and Brazilian Portuguese. The interface remembers the selected locale across projects and launches.

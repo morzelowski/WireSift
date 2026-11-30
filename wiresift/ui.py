@@ -10,13 +10,13 @@ from pathlib import Path
 from tkinter import filedialog, font, ttk
 
 from .capture import CaptureSession, CaptureStatus
-from .l10n import LANGUAGES, MESSAGES, load_language, number, save_language
-from .model import Exchange, HistoryRow, RelayRow
-from .project import Project, ProjectFormatError
+from .l10n import DATE_FORMATS, LANGUAGES, MESSAGES, load_language, number, save_language
+from .model import Annotation, Exchange, HistoryRow, RelayRow
+from .project import NOTE_LIMIT, Project, ProjectFormatError
 
 PAGE_SIZE = 200
 PROJECT_SUFFIX = ".wiresift"
-COLUMNS = ("time", "method", "url", "status", "duration")
+COLUMNS = ("time", "method", "url", "status", "duration", "bookmark")
 RELAY_COLUMNS = ("time", "relay_client_address", "relay_destination_address", "relay_outcome", "duration")
 RELAY_OUTCOMES = ("complete", "cancelled", "timeout", "connect_error", "io_error")
 SURFACE = "#ffffff"
@@ -32,6 +32,7 @@ class WireSiftApp:
         self.origin = tk.StringVar(root, "http://127.0.0.1:8000")
         self.relay_destination = tk.StringVar(root, "127.0.0.1:8001")
         self.search = tk.StringVar(root)
+        self.bookmarked_only = tk.BooleanVar(root)
         self._language = tk.StringVar(root, load_language())
         self._project: Project | None = None
         self._path: Path | None = None
@@ -156,7 +157,7 @@ class WireSiftApp:
         self._capture_tabs = ttk.Notebook(shell)
         self._capture_tabs.grid(row=4, column=0, sticky="nsew")
         self._capture_tabs.enable_traversal()
-        http_panes, self.history = self._history_surface(COLUMNS, (153, 85, 430, 74, 110))
+        http_panes, self.history = self._history_surface(COLUMNS, (153, 76, 350, 74, 106, 105))
         tcp_panes, self.relay_history = self._history_surface(RELAY_COLUMNS, (153, 170, 170, 157, 110), relay=True)
         self._capture_tabs.bind("<<NotebookTabChanged>>", self._change_tab)
 
@@ -174,10 +175,16 @@ class WireSiftApp:
         paging.columnconfigure(0, weight=1)
         self._empty_label = ttk.Label(paging, style="Muted.TLabel")
         self._empty_label.grid(row=0, column=0, sticky="w")
+        self.annotation_button = ttk.Button(paging, command=self._edit_annotation, state="disabled")
+        self.annotation_button.grid(row=0, column=1, padx=(0, 7))
+        self._bookmark_filter = ttk.Checkbutton(
+            paging, variable=self.bookmarked_only, command=self._apply_search
+        )
+        self._bookmark_filter.grid(row=0, column=2, padx=(0, 9))
         self._newer_button = ttk.Button(paging, command=self._newer)
-        self._newer_button.grid(row=0, column=1, padx=(0, 7))
+        self._newer_button.grid(row=0, column=3, padx=(0, 7))
         self._older_button = ttk.Button(paging, command=self._older)
-        self._older_button.grid(row=0, column=2)
+        self._older_button.grid(row=0, column=4)
 
         footer = ttk.Frame(shell)
         footer.grid(row=6, column=0, sticky="ew", pady=(5, 0))
@@ -260,6 +267,7 @@ class WireSiftApp:
             (self._relay_target_label, "relay_target"),
             (self._request_label, "request"), (self._response_label, "response"),
             (self._relay_client_label, "relay_client"), (self._relay_upstream_label, "relay_upstream"),
+            (self.annotation_button, "annotation"), (self._bookmark_filter, "bookmark_filter"),
             (self._newer_button, "newer"), (self._older_button, "older"),
         ):
             widget.configure(text=self.tr(key))
@@ -333,6 +341,7 @@ class WireSiftApp:
             self._show_notice(None)
             self._pages = [None]
             self._queries = {False: "", True: ""}
+            self.bookmarked_only.set(False)
             self._visible_rows.clear()
             for tree in (self.history, self.relay_history):
                 tree.delete(*tree.get_children())
@@ -400,6 +409,11 @@ class WireSiftApp:
             entry.configure(state="normal" if self._session is None else "disabled")
         self._history_title.configure(text=self.tr("relay_history" if self._relay_active else "history"))
         self._search_label.configure(text=self.tr("relay_search" if self._relay_active else "search"))
+        for widget in (self.annotation_button, self._bookmark_filter):
+            if self._relay_active:
+                widget.grid_remove()
+            else:
+                widget.grid()
         for index, button in enumerate((self._new_button, self._open_button)):
             state = "disabled" if self._stopping else "normal"
             button.configure(state=state)
@@ -467,6 +481,8 @@ class WireSiftApp:
         self._search_job = self.root.after(120, self._apply_search)
 
     def _apply_search(self) -> None:
+        if self._search_job is not None:
+            self.root.after_cancel(self._search_job)
         self._search_job = None
         self._pages = [None]
         self._refresh_history()
@@ -493,8 +509,11 @@ class WireSiftApp:
         try:
             rows = []
             if self._project is not None:
-                history = self._project.relay_history if relay else self._project.history
-                rows = history(query, limit=PAGE_SIZE + 1, before_id=self._pages[-1])
+                filters = {"limit": PAGE_SIZE + 1, "before_id": self._pages[-1]}
+                if relay:
+                    rows = self._project.relay_history(query, **filters)
+                else:
+                    rows = self._project.history(query, bookmarked_only=self.bookmarked_only.get(), **filters)
         except (OSError, sqlite3.Error):
             self._show_notice("history_error")
             return
@@ -502,6 +521,8 @@ class WireSiftApp:
         self._older_button.configure(state="normal" if self._next_page else "disabled")
         self._newer_button.configure(state="normal" if len(self._pages) > 1 else "disabled")
         empty_key = "history_no_match" if query else ("relay_empty" if relay else "history_empty")
+        if not query and not relay and self.bookmarked_only.get():
+            empty_key = "bookmarks_empty"
         self._empty_label.configure(text="" if rows else self.tr(empty_key))
         rows = rows[:PAGE_SIZE]
         if rows == self._visible_rows.get(relay) and self.language == self._rendered_language.get(relay):
@@ -511,16 +532,18 @@ class WireSiftApp:
         previous = tree.selection()
         viewport = tree.yview()[0]
         tree.delete(*tree.get_children())
-        time_format = "%d.%m.%Y %H:%M:%S" if self.language == "pl" else "%Y-%m-%d %H:%M:%S"
         for row in rows:
-            timestamp = datetime.fromtimestamp(row.started_ns / 1e9).strftime(time_format)
+            timestamp = datetime.fromtimestamp(row.started_ns / 1e9).strftime(DATE_FORMATS[self.language])
             duration = self.tr("duration_value", value=number(self.language, row.duration_ns / 1e6, 1))
             if isinstance(row, RelayRow):
                 outcome = self.tr(f"relay_{row.outcome}") if row.outcome in RELAY_OUTCOMES else row.outcome
                 fields = (row.client_endpoint, row.upstream_endpoint, outcome)
             else:
                 fields = (row.method, row.url, row.status)
-            tree.insert("", "end", iid=str(row.id), values=(timestamp, *fields, duration))
+            values = (timestamp, *fields, duration)
+            if isinstance(row, HistoryRow):
+                values += ("★" if row.bookmarked else "",)
+            tree.insert("", "end", iid=str(row.id), values=values)
         if previous and tree.exists(previous[0]):
             tree.selection_set(previous[0])
             tree.focus(previous[0])
@@ -538,6 +561,8 @@ class WireSiftApp:
                 record = load(int(selected[0]))
         except (OSError, sqlite3.Error):
             self._show_notice("history_error")
+        if not relay:
+            self.annotation_button.configure(state="normal" if isinstance(record, Exchange) else "disabled")
         if isinstance(record, Exchange):
             self._render_exchange(record)
             return
@@ -558,6 +583,58 @@ class WireSiftApp:
         for body, label in panels:
             self._set_text(body, self.tr("relay_inspector_empty" if relay else "inspector_empty"))
             label.configure(text="")
+
+    def _edit_annotation(self) -> None:
+        selection = self.history.selection()
+        if self._project is None or not selection:
+            return
+        project = self._project
+        exchange_id = int(selection[0])
+        try:
+            annotation = project.annotation(exchange_id)
+        except (OSError, sqlite3.Error):
+            self._show_notice("history_error")
+            return
+        window = tk.Toplevel(self.root, name="annotation")
+        window.title(self.tr("annotation"))
+        window.transient(self.root)
+        window.minsize(360, 280)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(1, weight=1)
+        ttk.Label(window, text=self.tr("note")).grid(row=0, column=0, sticky="w", padx=12, pady=(12, 4))
+        note = tk.Text(window, name="note_text", wrap="word", width=49, height=8)
+        note.grid(row=1, column=0, sticky="nsew", padx=(12, 0))
+        note.insert("1.0", annotation.note)
+        scrollbar = ttk.Scrollbar(window, orient="vertical", command=note.yview)
+        scrollbar.grid(row=1, column=1, sticky="ns", padx=(0, 12))
+        note.configure(yscrollcommand=scrollbar.set)
+        marked = tk.BooleanVar(window, annotation.bookmarked)
+        ttk.Checkbutton(window, name="bookmarked", text=self.tr("bookmark"), variable=marked).grid(
+            row=2, column=0, sticky="w", padx=12, pady=(6, 0)
+        )
+        error = ttk.Label(window, style="Notice.TLabel", wraplength=320)
+        error.grid(row=3, column=0, sticky="w", padx=12)
+
+        def save() -> None:
+            value = Annotation(note.get("1.0", "end-1c"), marked.get())
+            try:
+                project.save_annotation(exchange_id, value)
+            except ValueError:
+                error.configure(text=self.tr("note_limit", maximum=number(self.language, NOTE_LIMIT)))
+                return
+            except (OSError, sqlite3.Error, LookupError):
+                error.configure(text=self.tr("note_failed"))
+                return
+            window.destroy()
+            self._refresh_history()
+
+        actions = ttk.Frame(window, name="actions")
+        actions.grid(row=4, column=0, columnspan=2, sticky="e", padx=12, pady=(3, 12))
+        ttk.Button(actions, text=self.tr("cancel"), command=window.destroy).pack(side="left", padx=(0, 7))
+        ttk.Button(actions, name="save", text=self.tr("save"), command=save, style="Accent.TButton").pack(side="left")
+        window.bind("<Escape>", lambda _event: window.destroy())
+        window.grab_set()
+        note.focus_set()
 
     def _render_exchange(self, exchange: Exchange) -> None:
         self._message(

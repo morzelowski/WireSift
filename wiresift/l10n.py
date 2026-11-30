@@ -9,7 +9,16 @@ import sys
 import tempfile
 from pathlib import Path
 
-LANGUAGES = {"en": "English", "pl": "Polski"}
+from .catalogs import de, fr, pt_br
+
+LANGUAGES = {"en": "English", "pl": "Polski", "de": "Deutsch", "fr": "Français", "pt-BR": "Português (Brasil)"}
+DATE_FORMATS = {
+    "en": "%Y-%m-%d %H:%M:%S",
+    "pl": "%d.%m.%Y %H:%M:%S",
+    "de": "%d.%m.%Y %H:%M:%S",
+    "fr": "%d/%m/%Y %H:%M:%S",
+    "pt-BR": "%d/%m/%Y %H:%M:%S",
+}
 MESSAGES = {
     "en": {
         "project": "Project",
@@ -78,6 +87,15 @@ MESSAGES = {
         "writer_error": "Some exchanges could not be saved. Check project access and available disk space.",
         "capture_error": "Some connections failed. Check that the local HTTP origin is running.",
         "language_error": "The language changed for this session. The preference could not be saved.",
+        "annotation": "Note and Bookmark…",
+        "note": "Note",
+        "bookmark": "Bookmark",
+        "bookmark_filter": "Bookmarks only",
+        "bookmarks_empty": "There are no bookmarked exchanges.",
+        "save": "Save",
+        "cancel": "Cancel",
+        "note_limit": "Enter up to {maximum} characters.",
+        "note_failed": "The note could not be saved. Check project access and available disk space.",
     },
     "pl": {
         "project": "Projekt",
@@ -146,7 +164,19 @@ MESSAGES = {
         "writer_error": "Nie udało się zapisać części wpisów. Sprawdź dostęp do projektu i miejsce na dysku.",
         "capture_error": "Część połączeń się nie powiodła. Sprawdź, czy działa lokalny serwer HTTP.",
         "language_error": "Język zmieniono na czas tej sesji. Nie udało się zapisać preferencji.",
+        "annotation": "Notatka i zakładka…",
+        "note": "Notatka",
+        "bookmark": "Zakładka",
+        "bookmark_filter": "Tylko zakładki",
+        "bookmarks_empty": "Nie ma wpisów oznaczonych zakładką.",
+        "save": "Zapisz",
+        "cancel": "Anuluj",
+        "note_limit": "Wpisz maksymalnie {maximum} znaków.",
+        "note_failed": "Nie udało się zapisać notatki. Sprawdź dostęp do projektu i miejsce na dysku.",
     },
+    "de": de.MESSAGES,
+    "fr": fr.MESSAGES,
+    "pt-BR": pt_br.MESSAGES,
 }
 
 
@@ -174,7 +204,10 @@ def load_language() -> str:
         system_locale = (
             os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or system_locale
         )
-    language = system_locale.replace("-", "_").split("_", 1)[0].lower()
+    normalized = system_locale.split(".", 1)[0].split("@", 1)[0].replace("-", "_").lower()
+    if normalized == "pt_br":
+        return "pt-BR"
+    language = normalized.split("_", 1)[0]
     return language if language in LANGUAGES else "en"
 
 
@@ -193,6 +226,6 @@ def save_language(language: str) -> None:
 
 def number(language: str, value: int | float, decimals: int = 0) -> str:
     rendered = f"{value:,.{decimals}f}"
-    if language == "pl":
-        return rendered.translate(str.maketrans({",": "\u00a0", ".": ","}))
-    return rendered
+    grouping = {"en": ",", "pl": "\u00a0", "de": ".", "fr": "\u202f", "pt-BR": "."}
+    decimal = "." if language == "en" else ","
+    return rendered.translate(str.maketrans({",": grouping[language], ".": decimal}))

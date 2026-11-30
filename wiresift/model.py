@@ -24,6 +24,13 @@ class HistoryRow:
     url: str
     status: int
     duration_ns: int
+    bookmarked: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Annotation:
+    note: str = ""
+    bookmarked: bool = False
 
 
 @dataclass(frozen=True, slots=True)
