@@ -1,0 +1,6 @@
+*.terms -text
+*.txt -text
+
+# Preserve verified upstream notice bytes, including whitespace.
+*.txt -whitespace
+*.terms -whitespace

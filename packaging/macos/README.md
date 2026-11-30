@@ -1,0 +1,21 @@
+# macOS Apple Silicon prototype
+
+Build on `macos-15` with `actions/setup-python@v5` configured for CPython `3.13.17` and `architecture: arm64`. GitHub lists this runner as arm64 and publishes a matching Python runner build. The wheel lock pins PyInstaller and every build dependency on this platform. The script records the commit, OS, Python and wheel versions, and the bundled module and native library inventory. Build inputs can be repeated on the same runner image. DMG byte identity across builds remains unmeasured. [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) · [Python runner builds](https://github.com/actions/python-versions/blob/main/versions-manifest.json) · [PyInstaller 6.22.3](https://pypi.org/project/pyinstaller/6.22.3/)
+
+From the checkout root in a graphical macOS session, run the following commands.
+
+```bash
+notices=$(mktemp -d "${TMPDIR:-/tmp}/wiresift-notices.XXXXXXXX")
+python3 packaging/macos/prepare-notices.py "$notices"
+bash packaging/macos/build-dmg.sh . 0.1.0 dist "$notices"
+bash packaging/macos/smoke-dmg.sh dist/WireSift-0.1.0-prototype-macos-arm64.dmg
+```
+
+The build produces a read-only DMG with `WireSift.app` and a Finder shortcut to Applications. The app has an ad-hoc signature, a numeric bundle version and an arm64 executable. It uses the PyInstaller placeholder icon. The smoke checks the disk image, verifies the mounted app signature and finds a normal on-screen window owned by the launched bundle. It copies the app to a temporary user-writable `Applications` directory, detaches the disk image, and repeats signature and window verification on the installed copy. Launches have a 15-second deadline. Cleanup removes only the isolated test copy. [PyInstaller Mac app bundle guide](https://pyinstaller.org/en/stable/usage.html#building-macos-app-bundles) · [PyInstaller macOS signing notes](https://pyinstaller.org/en/stable/feature-notes.html#macos-binary-code-signing) · [Apple window metadata API](https://developer.apple.com/documentation/coregraphics/cgwindowlistcopywindowinfo(_:_:))
+
+## Notices and distribution
+
+- PyInstaller's GPL exception permits generated applications to use the source owner's chosen licensing terms. The dependency terms still apply. The project keeps PyInstaller and its build dependencies in a separate build environment. [PyInstaller license and exception](https://pyinstaller.org/en/stable/license.html)
+- The bundle contains the exact upstream CPython license and Tcl/Tk notices collected by `prepare-notices.py`. Tcl and Tk each publish `license.terms` for their tagged source release. The generator also records the SQLite dedication and includes the exact OpenSSL 3 license when the build runtime uses that library. The bundle preserves the copyright of WireSift's respective authors. [CPython license](https://docs.python.org/3.13/license.html) · [Tcl/Tk license](https://www.tcl-lang.org/software/tcltk/license.html) · [OpenSSL license](https://openssl-library.org/source/license/) · [SQLite public-domain dedication](https://sqlite.org/copyright.html)
+- Review `macos-library-links.txt`, `macos-bundle-contents.txt` and `macos-python-contents.txt` against the notices before commercial distribution. Review any redistributable libraries added by the runner's Python build and any packaged third-party Python modules. Capture the precise runner image and the digest from `macos-SHA256SUMS` with the test results.
+- Developer ID Application signing, hardened runtime, notarization and stapling require the owner's signing and Apple notary credentials. Exercise Gatekeeper on a separately downloaded artifact before a public release. The prototype smoke uses a locally built artifact and directly launches each bundle's executable. [Apple distribution packaging](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution) · [Apple notarization requirements](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)

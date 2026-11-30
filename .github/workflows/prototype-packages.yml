@@ -1,0 +1,61 @@
+name: Native prototype packages
+
+on:
+  push:
+    branches:
+      - work/http-capture
+    paths:
+      - '.github/workflows/prototype-packages.yml'
+      - 'packaging/**'
+      - 'wiresift/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-package:
+    name: macOS arm64 prototype disk image
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.17'
+          architecture: arm64
+      - name: Collect runtime notices
+        run: python3 packaging/macos/prepare-notices.py "$RUNNER_TEMP/wiresift-notices"
+      - name: Build ad-hoc signed Apple Silicon prototype
+        run: bash packaging/macos/build-dmg.sh . 0.1.0 "dist/macos" "$RUNNER_TEMP/wiresift-notices"
+      - name: Mount, open, copy, launch and remove the prototype
+        run: bash packaging/macos/smoke-dmg.sh dist/macos/WireSift-0.1.0-prototype-macos-arm64.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wiresift-macos-arm64-prototype
+          path: dist/macos/
+          if-no-files-found: error
+
+  windows-package:
+    name: Windows x64 prototype installer
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+      - name: Build unsigned Windows installer
+        shell: pwsh
+        run: ./packaging/windows/build.ps1
+      - name: Install, open and remove Windows prototype
+        shell: pwsh
+        run: ./packaging/windows/smoke.ps1 -Installer dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wiresift-windows-x64-prototype
+          path: |
+            dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
+            dist/windows/SHA256SUMS
+          if-no-files-found: error

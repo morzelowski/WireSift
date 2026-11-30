@@ -1,0 +1,34 @@
+WireSift Windows prototype
+
+The WireSift repository has no declared source license. Refer to the
+project owner for distribution terms.
+
+The runtime contains CPython and its bundled components. PYTHON-LICENSE.txt
+is copied from the build's official Windows Python installation.
+https://docs.python.org/3.13/license.html
+
+The official Python Windows binaries use Microsoft Distributable Code.
+Review the applicable redistribution requirements before release.
+https://github.com/python/cpython/blob/v3.13.17/PC/crtlicense.txt
+
+The licenses directory contains original notices and checksum values for
+Tcl 8.6.15, Tk 8.6.15, the CPython Windows runtime, and Inno Setup 6.7.1.
+https://github.com/python/cpython/blob/v3.13.17/PCbuild/get_externals.bat
+https://github.com/tcltk/tcl/blob/core-8-6-15/license.terms
+https://github.com/tcltk/tk/blob/core-8-6-15/license.terms
+https://github.com/jrsoftware/issrc/blob/is-6_7_1/license.txt
+
+The CPython runtime references OpenSSL 3.5.9, with its license in the
+licenses directory.
+https://github.com/openssl/openssl/blob/openssl-3.5.9/LICENSE.txt
+
+The SQLite core is dedicated to the public domain by its authors.
+https://www.sqlite.org/copyright.html
+
+PyInstaller 6.22.3 uses the GPL 2.0 with a bootloader exception for bundled
+applications, alongside Apache 2.0 for certain files.
+https://pyinstaller.org/en/stable/license.html
+
+Inno Setup builds the Windows installer. Its maintainers request that
+commercial users purchase a license, including automated CI use.
+https://jrsoftware.org/isorder.php
