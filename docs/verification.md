@@ -28,3 +28,10 @@ These runs are scripted observations. The [research](research.md) records public
 ## Friction observed and changes
 
 The initial history pane filled most of the window, placing the body of a small response below the fold. The app now starts with more vertical space for the request and response panes and keeps the sash adjustable. Polish text rendered correctly in the distro Tk 8.6 window. Some glyphs displayed incorrectly in the available Tk 9.0.4 X11 runtime, so the Debian package and Linux GUI CI use distro Tk. The bookmark scenario verifies selection through language switches and restart. Search and transport selection of an identical application message await explicit connection links.
+
+
+## HTTPS and opaque TLS
+
+The [HTTPS origin checkpoint](https://github.com/morzelowski/WireSift/actions/runs/46538715424) passed verified local HTTPS capture, certificate failure feedback and reopen on all three hosted systems. The unit fixtures also checked wrong CA, DNS and IP identity, and suppression of inherited TLS key logging.
+
+The separate [opaque relay smoke](../tests/gui_tls_relay_smoke.py) passed locally on Linux in three consecutive runs. The client verified the actual origin's certificate and rejected a different expected identity. The relay saved both ciphertext directions and observed TCP FINs after the endpoint TLS shutdown, and the reopened project had no HTTP rows for this traffic. The TCP relay observes socket EOF. The client and origin establish TLS closure.

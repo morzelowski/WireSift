@@ -61,7 +61,7 @@ The current verification and the next task are in [HANDOFF.md](HANDOFF.md).
 3. Select **Start Capture** and connect the client to the displayed WireSift address.
 4. After the connection ends, select it to inspect each direction, the transferred byte count and whether EOF was observed. Search by endpoint or outcome after reopening the project.
 
-The relay forwards byte streams from one configured loopback destination. It retains up to 16 KiB per direction and needs no packet capture privileges. Run `python3 -m tests.gui_relay_smoke` for the synthetic half-close and reopen exercise.
+The relay forwards byte streams from one configured loopback destination. It retains up to 16 KiB per direction and needs no packet capture privileges. An HTTPS client can connect to the TCP relay with its own configured certificate verification and the origin's expected identity. In that case the TCP view shows encrypted traffic bytes and TCP closure. The TLS verification and any HTTP response belong to the client and origin. Run `python3 -m tests.gui_tls_relay_smoke` for the opaque TLS fixture. Run `python3 -m tests.gui_relay_smoke` for the synthetic half-close and reopen exercise.
 
 ## Prototype installers
 
