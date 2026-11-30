@@ -5,9 +5,10 @@ import socket
 import threading
 import unittest
 from http.client import HTTPConnection, IncompleteRead
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from unittest.mock import patch
 
+from tests.http_fixture import NumericHTTPServer
 from wiresift.proxy import HEADER_LIMIT, PREVIEW_LIMIT, Proxy
 
 
@@ -66,7 +67,7 @@ class _OriginHandler(BaseHTTPRequestHandler):
 
 class ProxyTests(unittest.TestCase):
     def setUp(self):
-        self.origin = ThreadingHTTPServer(("127.0.0.1", 0), _OriginHandler)
+        self.origin = NumericHTTPServer(("127.0.0.1", 0), _OriginHandler)
         self.origin.arrivals = queue.Queue()
         self.origin_url = f"http://127.0.0.1:{self.origin.server_port}"
         self.records = queue.Queue()
@@ -135,7 +136,7 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(self.proxy.failed_connections, 2)
 
     def test_refuses_a_different_local_origin(self):
-        with ThreadingHTTPServer(("127.0.0.1", 0), _OriginHandler) as other:
+        with NumericHTTPServer(("127.0.0.1", 0), _OriginHandler) as other:
             client = HTTPConnection("127.0.0.1", self.port, timeout=2)
             try:
                 client.request("GET", f"http://127.0.0.1:{other.server_port}/")

@@ -3,9 +3,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from socketserver import TCPServer
 from threading import Thread
 from unittest.mock import patch
 import faulthandler
@@ -15,6 +14,7 @@ import tempfile
 import time
 import tkinter as tk
 
+from tests.http_fixture import NumericHTTPServer
 from wiresift.ui import WireSiftApp
 
 
@@ -41,16 +41,9 @@ class SyntheticOrigin(BaseHTTPRequestHandler):
         pass
 
 
-class LoopbackHTTPServer(ThreadingHTTPServer):
-    def server_bind(self) -> None:
-        # Avoid HTTPServer's reverse lookup for this numeric loopback fixture.
-        TCPServer.server_bind(self)
-        self.server_name, self.server_port = self.server_address
-
-
 @contextmanager
 def serve_origin():
-    with LoopbackHTTPServer(("127.0.0.1", 0), SyntheticOrigin) as origin:
+    with NumericHTTPServer(("127.0.0.1", 0), SyntheticOrigin) as origin:
         worker = Thread(target=origin.serve_forever, daemon=True)
         worker.start()
         try:
@@ -100,8 +93,11 @@ class Desktop:
 
     def inspect_exchange(self):
         def matching_row():
-            for row in self.app.history.get_children():
-                _, method, url, status, _ = self.app.history.item(row, "values")
+            history = self.app.history
+            for row in history.get_children():
+                method = history.set(row, "method")
+                url = history.set(row, "url")
+                status = history.set(row, "status")
                 if method == "POST" and url.endswith(REQUEST_PATH) and str(status) == "201":
                     return row
             return None

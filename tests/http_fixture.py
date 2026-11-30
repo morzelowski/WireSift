@@ -1,0 +1,10 @@
+"""HTTP fixtures that bind a numeric address without a reverse lookup."""
+
+from http.server import ThreadingHTTPServer
+from socketserver import TCPServer
+
+
+class NumericHTTPServer(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
