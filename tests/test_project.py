@@ -104,7 +104,7 @@ class ProjectTest(unittest.TestCase):
             saved = project.append(EXCHANGE)
             invalid = replace(EXCHANGE, response_bytes=0)
             with self.assertRaises(sqlite3.IntegrityError):
-                project.append_http_batch([EXCHANGE, invalid])
+                project.append_http_batch([EXCHANGE] * 40 + [invalid])
             self.assertEqual([row.id for row in project.history()], [saved])
             self.assertEqual(project.get(saved), EXCHANGE)
 

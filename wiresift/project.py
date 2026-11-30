@@ -2,6 +2,7 @@ import json
 import os
 import sqlite3
 from collections.abc import Sequence
+from itertools import chain
 from pathlib import Path
 
 from .model import Annotation, Exchange, HistoryRow, RelayConnection, RelayRow
@@ -10,12 +11,19 @@ APPLICATION_ID = 0x57534946  # WSIF
 SCHEMA_VERSION = 3
 HISTORY_PAGE_SIZE = 500
 NOTE_LIMIT = 4096
+_SQL_BATCH_LIMIT = 32
 
 _EXCHANGE_COLUMNS = """
     started_ns, duration_ns, method, url, status, request_headers, response_headers,
     request_preview, response_preview, request_bytes, response_bytes
 """
-_INSERT_EXCHANGE = f"INSERT INTO exchanges ({_EXCHANGE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+_INSERT_EXCHANGE_PREFIX = f"INSERT INTO exchanges ({_EXCHANGE_COLUMNS}) VALUES "
+_EXCHANGE_PLACEHOLDERS = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+_INSERT_EXCHANGE = _INSERT_EXCHANGE_PREFIX + _EXCHANGE_PLACEHOLDERS
+_INSERT_EXCHANGE_GROUPS = tuple(
+    _INSERT_EXCHANGE_PREFIX + ", ".join([_EXCHANGE_PLACEHOLDERS] * size)
+    for size in range(1, _SQL_BATCH_LIMIT + 1)
+)
 
 _RELAY_METADATA_COLUMNS = """
     started_ns, duration_ns, client_endpoint, upstream_endpoint,
@@ -154,7 +162,11 @@ class Project:
         """Append a sequence of HTTP exchanges as one transaction."""
         if exchanges:
             with self._db:
-                self._db.executemany(_INSERT_EXCHANGE, map(_exchange_values, exchanges))
+                # Bound SQLite's parameter count and step each group in one statement.
+                for start in range(0, len(exchanges), _SQL_BATCH_LIMIT):
+                    group = exchanges[start:start + _SQL_BATCH_LIMIT]
+                    bindings = tuple(chain.from_iterable(map(_exchange_values, group)))
+                    self._db.execute(_INSERT_EXCHANGE_GROUPS[len(group) - 1], bindings)
 
     def history(
         self,

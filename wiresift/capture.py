@@ -5,6 +5,7 @@ from __future__ import annotations
 import queue
 import sqlite3
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from .proxy import Proxy
 from .relay import Relay
 
 HTTP_BATCH_LIMIT = 32
+HTTP_BATCH_WAIT = 0.003
 
 
 @dataclass(frozen=True)
@@ -91,11 +93,18 @@ class CaptureSession:
 
     def _http_batch(self, first: Exchange) -> list[Exchange]:
         batch = [first]
+        deadline = time.monotonic() + HTTP_BATCH_WAIT
         for _ in range(HTTP_BATCH_LIMIT - 1):
             try:
                 exchange = self._pending.get_nowait()
             except queue.Empty:
-                break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or self._finished.is_set():
+                    break
+                try:
+                    exchange = self._pending.get(timeout=remaining)
+                except queue.Empty:
+                    break
             assert isinstance(exchange, Exchange)
             batch.append(exchange)
         return batch
