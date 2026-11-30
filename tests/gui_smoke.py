@@ -5,6 +5,7 @@ from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from threading import Thread
 from unittest.mock import patch
 import faulthandler
@@ -40,9 +41,16 @@ class SyntheticOrigin(BaseHTTPRequestHandler):
         pass
 
 
+class LoopbackHTTPServer(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        # Avoid HTTPServer's reverse lookup for this numeric loopback fixture.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
 @contextmanager
 def serve_origin():
-    with ThreadingHTTPServer(("127.0.0.1", 0), SyntheticOrigin) as origin:
+    with LoopbackHTTPServer(("127.0.0.1", 0), SyntheticOrigin) as origin:
         worker = Thread(target=origin.serve_forever, daemon=True)
         worker.start()
         try:
