@@ -4,6 +4,7 @@ import queue
 import socket
 import threading
 import unittest
+from contextlib import closing
 from http.client import HTTPConnection, IncompleteRead
 from http.server import BaseHTTPRequestHandler
 from unittest.mock import patch
@@ -160,21 +161,83 @@ class ProxyTests(unittest.TestCase):
         self.assertTrue(self.records.empty())
         self.assertEqual(self.proxy.failed_connections, 2)
 
-    def test_bound_worker_pool_and_stop_with_incomplete_request(self):
+    def restart_with_one_worker(self, queue_timeout=2):
         self.proxy.stop()
-        with patch("wiresift.proxy.WORKER_LIMIT", 1):
+        with patch.multiple("wiresift.proxy", WORKER_LIMIT=1, PENDING_LIMIT=1, QUEUE_TIMEOUT=queue_timeout):
             self.port = self.proxy.start()
-        with socket.create_connection(("127.0.0.1", self.port), timeout=2) as first:
-            first.sendall(f"POST {self.origin_url}/echo HTTP/1.1\r\nHost: {self.origin_url[7:]}\r\n"
-                          "Content-Length: 1\r\n\r\n".encode("ascii"))
-            self.origin.arrivals.get(timeout=2)
-            with socket.create_connection(("127.0.0.1", self.port), timeout=2) as second:
-                self.assertEqual(second.recv(1), b"")
-            self.assertEqual(self.proxy.dropped_connections, 1)
-            self.proxy.stop()
-            self.assertEqual(first.recv(1), b"")
+
+    def begin_partial_post(self):
+        client = HTTPConnection("127.0.0.1", self.port, timeout=2)
+        self.addCleanup(client.close)
+        client.putrequest("POST", f"{self.origin_url}/echo")
+        client.putheader("Content-Length", "1")
+        client.endheaders()
+        self.origin.arrivals.get(timeout=2)
+        return client
+
+    def assert_connection_closed(self, client):
+        try:
+            self.assertEqual(client.recv(1), b"")
+        except ConnectionResetError:
+            pass
+
+    def test_queued_connection_runs_when_worker_frees_and_next_connection_is_dropped(self):
+        self.restart_with_one_worker()
+        first = self.begin_partial_post()
+        with closing(HTTPConnection("127.0.0.1", self.port, timeout=2)) as queued:
+            queued.request("GET", f"{self.origin_url}/queued")
+            with socket.create_connection(("127.0.0.1", self.port), timeout=2) as overflow:
+                self.assert_connection_closed(overflow)
+            first.send(b"x")
+            with first.getresponse() as response:
+                self.assertEqual((response.status, response.read()), (200, b"x"))
+            with queued.getresponse() as response:
+                self.assertEqual((response.status, response.read()), (200, b"/queued"))
+        self.assertEqual(self.records.get(timeout=2).url, f"{self.origin_url}/echo")
+        self.assertEqual(self.records.get(timeout=2).url, f"{self.origin_url}/queued")
+        self.assertEqual(self.proxy.dropped_connections, 1)
+
+    def test_queue_timeout_drops_partial_queued_request(self):
+        self.restart_with_one_worker(queue_timeout=0.2)
+        first = self.begin_partial_post()
+        with socket.create_connection(("127.0.0.1", self.port), timeout=2) as queued:
+            queued.sendall(b"GET /partial")
+            self.assert_connection_closed(queued)
+        first.send(b"x")
+        with first.getresponse() as response:
+            self.assertEqual((response.status, response.read()), (200, b"x"))
+        self.assertEqual(self.records.get(timeout=2).url, f"{self.origin_url}/echo")
         self.assertTrue(self.records.empty())
         self.assertEqual(self.proxy.dropped_connections, 1)
+
+    def test_stop_disposes_queued_and_active_partial_requests(self):
+        self.restart_with_one_worker()
+        first = self.begin_partial_post()
+        with socket.create_connection(("127.0.0.1", self.port), timeout=2) as queued:
+            queued.sendall(b"GET /partial")
+            with socket.create_connection(("127.0.0.1", self.port), timeout=2) as overflow:
+                self.assert_connection_closed(overflow)
+            self.proxy.stop()
+            self.assert_connection_closed(first.sock)
+            self.assert_connection_closed(queued)
+        self.assertTrue(self.records.empty())
+        self.assertEqual(self.proxy.dropped_connections, 2)
+
+    def test_worker_startup_failure_allows_retry(self):
+        self.proxy.stop()
+        original_start = threading.Thread.start
+
+        def start_worker(thread):
+            if thread.name == "WireSift HTTP worker 2":
+                raise RuntimeError("Synthetic worker startup failure")
+            original_start(thread)
+
+        with patch.object(threading.Thread, "start", start_worker), self.assertRaises(OSError):
+            self.proxy.start()
+        self.assertFalse(any(thread.name == "WireSift HTTP worker 1" for thread in threading.enumerate()))
+        self.port = self.proxy.start()
+        self.assertEqual(self.request("GET", "/sample")[0], 200)
+        self.assertEqual(self.records.get(timeout=2).url, f"{self.origin_url}/sample")
 
     def test_absolute_lifetime_ends_partial_request(self):
         self.proxy.stop()

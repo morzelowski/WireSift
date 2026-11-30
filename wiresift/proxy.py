@@ -9,12 +9,13 @@ import socket
 import ssl
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.client import HTTPConnection, HTTPException, HTTPMessage, HTTPResponse
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from socketserver import ThreadingMixIn
+from socketserver import TCPServer
 from urllib.parse import urlsplit
 
 from .model import Exchange
@@ -24,6 +25,8 @@ PREVIEW_LIMIT = 16 * 1024
 HEADER_LIMIT = 64 * 1024
 CHUNK_SIZE = 64 * 1024
 WORKER_LIMIT = 16
+PENDING_LIMIT = 16
+QUEUE_TIMEOUT = 2.0
 IDLE_TIMEOUT = 5.0
 CONNECTION_LIFETIME = 30.0
 _TOKEN = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
@@ -209,8 +212,15 @@ class _ActiveConnection:
     tls_failed: bool = False
 
 
-class _Server(ThreadingMixIn, HTTPServer):
-    request_queue_size = WORKER_LIMIT
+@dataclass(frozen=True)
+class _QueuedConnection:
+    request: socket.socket
+    address: tuple[str, int]
+    deadline: float
+    queue_deadline: float
+
+
+class _Server(HTTPServer):
     allow_reuse_address = False
     allow_reuse_port = False
     # http.server otherwise resolves the listening address for a display name.
@@ -223,17 +233,31 @@ class _Server(ThreadingMixIn, HTTPServer):
         self.origin = origin
         self.tls_context = tls_context
         self.on_exchange = on_exchange
-        self._slots = threading.BoundedSemaphore(WORKER_LIMIT)
         self._lock = threading.Lock()
+        self._wake_workers = threading.Condition(self._lock)
+        self._workers: list[threading.Thread] = []
+        self._closing = False
+        self._pending: deque[_QueuedConnection] = deque()
         self._active: dict[socket.socket, _ActiveConnection] = {}
+        # A queued socket reserves an idle worker slot before using waiting capacity.
+        self._admission_limit = self.request_queue_size = WORKER_LIMIT + PENDING_LIMIT
+        self._queue_timeout = QUEUE_TIMEOUT
         self._dropped = 0
         self._failed = 0
         self._tls_failed = 0
         super().__init__(("127.0.0.1", port), _Handler)
+        try:
+            for index in range(WORKER_LIMIT):
+                worker = threading.Thread(target=self._work, name=f"WireSift HTTP worker {index + 1}")
+                worker.start()
+                self._workers.append(worker)
+        except RuntimeError as error:
+            self.server_close()
+            raise OSError("Unable to start HTTP capture workers.") from error
 
     def server_bind(self) -> None:
         # TCPServer binds the socket without the HTTPServer reverse lookup.
-        super(HTTPServer, self).server_bind()
+        TCPServer.server_bind(self)
         self.server_port = self.server_address[1]
 
     @property
@@ -264,30 +288,50 @@ class _Server(ThreadingMixIn, HTTPServer):
                 self._tls_failed += 1
 
     def process_request(self, request: socket.socket, client_address: tuple[str, int]) -> None:
-        if not self._slots.acquire(blocking=False):
-            with self._lock:
-                self._dropped += 1
-            self.shutdown_request(request)
-            return
-        try:
-            request.settimeout(IDLE_TIMEOUT)
-            with self._lock:
-                self._active[request] = _ActiveConnection(time.monotonic() + CONNECTION_LIFETIME)
-            super().process_request(request, client_address)
-        except Exception:
-            self._release(request)
-            raise
+        with self._wake_workers:
+            now = time.monotonic()
+            self._discard_pending_locked(now)
+            if len(self._active) + len(self._pending) < self._admission_limit:
+                deadline = now + CONNECTION_LIFETIME
+                self._pending.append(_QueuedConnection(
+                    request, client_address, deadline, min(deadline, now + self._queue_timeout),
+                ))
+                self._wake_workers.notify()
+                return
+            self._dropped += 1
+        self.shutdown_request(request)
 
-    def process_request_thread(self, request: socket.socket, client_address: tuple[str, int]) -> None:
-        try:
-            super().process_request_thread(request, client_address)
-        finally:
-            self._release(request)
+    def _work(self) -> None:
+        while True:
+            with self._wake_workers:
+                self._wake_workers.wait_for(lambda: self._pending or self._closing)
+                if self._closing:
+                    return
+                self._discard_pending_locked(time.monotonic())
+                if not self._pending:
+                    continue
+                job = self._pending.popleft()
+                request = job.request
+                self._active[request] = _ActiveConnection(job.deadline)
+            try:
+                request.settimeout(IDLE_TIMEOUT)
+                self.finish_request(request, job.address)
+            except Exception:
+                self.handle_error(request, job.address)
+            finally:
+                try:
+                    self.shutdown_request(request)
+                except OSError:
+                    self.handle_error(request, job.address)
+                finally:
+                    with self._lock:
+                        self._active.pop(request)
 
-    def _release(self, request: socket.socket) -> None:
-        with self._lock:
-            self._active.pop(request, None)
-        self._slots.release()
+    def _discard_pending_locked(self, now: float) -> None:
+        while self._pending and self._pending[0].queue_deadline <= now:
+            job = self._pending.popleft()
+            self._dropped += 1
+            self.shutdown_request(job.request)
 
     def handle_error(self, request: socket.socket, client_address: tuple[str, int]) -> None:
         self.report_failure(request)
@@ -301,20 +345,28 @@ class _Server(ThreadingMixIn, HTTPServer):
             _abort_socket(upstream)
 
     def service_actions(self) -> None:
-        self.abort_expired(time.monotonic())
-
-    def abort_expired(self, now: float) -> None:
         with self._lock:
-            expired = [
-                (request, active.upstream)
-                for request, active in self._active.items()
-                if active.deadline <= now
-            ]
-            for request, upstream in expired:
-                self._active[request].deadline = 0
+            now = time.monotonic()
+            self._discard_pending_locked(now)
+            self._abort_active_locked(now)
+
+    def _abort_active_locked(self, now: float) -> None:
+        for request, active in self._active.items():
+            if 0 < active.deadline <= now:
+                active.deadline = 0
                 _abort_socket(request)
-                if upstream is not None:
-                    _abort_socket(upstream)
+                if active.upstream is not None:
+                    _abort_socket(active.upstream)
+
+    def server_close(self) -> None:
+        super().server_close()
+        with self._wake_workers:
+            self._closing = True
+            self._discard_pending_locked(float("inf"))
+            self._abort_active_locked(float("inf"))
+            self._wake_workers.notify_all()
+        for worker in self._workers:
+            worker.join()
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -575,7 +627,6 @@ class Proxy:
         with self._lifecycle:
             if self._server is not None:
                 self._server.shutdown()
-                self._server.abort_expired(float("inf"))
                 self._server.server_close()
                 assert self._thread is not None
                 self._thread.join()
