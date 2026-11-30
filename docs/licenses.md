@@ -1,0 +1,14 @@
+# Runtime and build license inventory
+
+The project owner has yet to select WireSift's distribution terms. Preserve the source and dependency notices when preparing a release. The prototype jobs build development artifacts from the working branch.
+
+| Component | Where it is used | Terms and distribution evidence |
+| --- | --- | --- |
+| CPython | System dependency for Debian. Bundled by the macOS and Windows builders. | Python Software Foundation license and upstream notices. The macOS collector retrieves the notice for the selected runtime tag. The Windows builder copies the installed runtime license and the CPython notice for the Microsoft Windows CRT. [Python license](https://docs.python.org/3.13/license.html), [Windows CRT notice](../packaging/windows/licenses/CPython-Windows-CRT.txt) |
+| Tcl and Tk | Native desktop toolkit on all three platforms. | Upstream Tcl/Tk license terms. The Debian dependencies have distribution notices. The macOS collector uses the bundled runtime's tags. Windows includes the checked-in license terms for the pinned runtime. [Tcl/Tk license](https://www.tcl-lang.org/software/tcltk/license.html), [Windows copies](../packaging/windows/licenses/) |
+| SQLite | Project persistence through CPython's sqlite3 module. | The SQLite authors dedicate the core to the public domain. The distribution supplies SQLite for Debian. [SQLite copyright](https://sqlite.org/copyright.html) |
+| OpenSSL | May be collected from the platform's bundled Python standard library. | OpenSSL 3 uses Apache 2.0. The macOS builder checks the runtime version. The pinned Windows notice is verified by hash in the build. [OpenSSL license](https://openssl-library.org/source/license/), [Windows copy](../packaging/windows/licenses/OpenSSL-3.5.9.txt) |
+| PyInstaller | Build tool and bootloader for macOS and Windows prototypes. | GPL 2.0 with a bootloader exception for generated bundles and Apache 2.0 for certain files. Collected dependencies retain their own terms. [PyInstaller license](https://pyinstaller.org/en/stable/license.html), [macOS lock](../packaging/macos/build-requirements.txt), [Windows lock](../packaging/windows/requirements.txt) |
+| Inno Setup | Builds the per-user Windows prototype installer. | The vendor grants use under its license and asks commercial users to purchase a license, including for CI. [Compiler license](../packaging/windows/licenses/InnoSetup-6.7.1.txt), [Vendor purchase policy](https://jrsoftware.org/ishelp/topic_purchase.htm) |
+
+Review the final native library and package inventories before commercial distribution, including Microsoft redistributables and every library collected by the Python freezer. Capture driver selection and redistribution terms are separate release decisions. See [the capture research](research.md#tcp-capture-loopback-and-correlation).

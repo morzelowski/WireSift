@@ -1,4 +1,14 @@
-# Building the Linux prototype
+# Prototype packages and distribution
+
+The packages below were built from `26047d0`. Each artifact archive contains the installer or image and its SHA-256 checksum.
+
+| Platform | Prototype download | Hosted verification |
+| --- | --- | --- |
+| Debian-format Linux | [Versioned .deb](https://github.com/morzelowski/WireSift/actions/runs/46536623404/artifacts/15433513184) | [Install an older prototype, upgrade, launch under Xvfb, remove](https://github.com/morzelowski/WireSift/actions/runs/46536623404/job/142264136545) |
+| macOS 15 Apple Silicon | [Ad-hoc signed arm64 .dmg](https://github.com/morzelowski/WireSift/actions/runs/46536623136/artifacts/15434087546) | [Verify image and ad-hoc signature, mount, launch, copy, launch installed copy, remove](https://github.com/morzelowski/WireSift/actions/runs/46536623136/job/142264135125) |
+| Windows Server 2025 x64 | [Unsigned x64 Setup .exe](https://github.com/morzelowski/WireSift/actions/runs/46536623136/artifacts/15434062284) | [Silently install per user, open and close the installed window, uninstall, check registration](https://github.com/morzelowski/WireSift/actions/runs/46536623136/job/142264135484) |
+
+## Linux
 
 WireSift's Debian-format prototype uses the distribution's Python, Tcl/Tk, and SQLite. The package includes a desktop menu entry and a CLI launcher. The runtime dependencies are listed in the [package notices](../packaging/linux/copyright).
 
@@ -18,6 +28,21 @@ wiresift
 sudo apt remove wiresift
 ```
 
-CI builds twice and compares the output, tests package installation and launch under Xvfb, removes the package, and attaches the .deb and checksum. [Verified Debian prototype](https://github.com/morzelowski/WireSift/actions/runs/46535325049/artifacts/15434565451). The checksum lets the user compare downloaded bytes with the CI artifact. A release channel needs a trusted signing identity and signed repository metadata. Verify a real version upgrade, clean installation with the intended runtime, user permissions, and removal on each supported distribution.
+CI builds twice and compares the output. It tests a real package version upgrade from the earlier relay checkpoint, then launches and removes the updated package. A commercial channel needs signed repository metadata, clean distro installations with the intended runtimes and permission checks.
 
-macOS and Windows package builds, signing, notarization, installation, upgrades, and removal remain pending. See [the feature matrix](feature-matrix.md) for platform evidence.
+## macOS
+
+Follow the [Apple Silicon builder](../packaging/macos/README.md) with CPython 3.13.17 on a graphical macOS session. CI verified a mounted app and a temporary installed copy. Developer ID signing, notarization, Gatekeeper validation with a downloaded artifact, Intel macOS, and upgrades remain pending.
+
+## Windows
+
+Use x64 CPython 3.13.17 and Inno Setup 6.7.1. From the repository root in PowerShell, run the following.
+
+```powershell
+./packaging/windows/build.ps1
+./packaging/windows/smoke.ps1 -Installer dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
+```
+
+The prototype is a per-user installer with five language options. Verification used the default English installer in silent mode and a native Windows Server 2025 window. Authenticode signing, upgrades and clean consumer Windows desktop testing remain open.
+
+See the [license inventory](licenses.md), [platform verification report](verification.md) and [feature matrix](feature-matrix.md).

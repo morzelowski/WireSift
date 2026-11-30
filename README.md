@@ -49,9 +49,9 @@ The current verification and the next task are in [HANDOFF.md](HANDOFF.md).
 
 The relay forwards byte streams from one configured loopback destination. It retains up to 16 KiB per direction and needs no packet capture privileges. Run `python3 -m tests.gui_relay_smoke` for the synthetic half-close and reopen exercise.
 
-## Linux prototype package
+## Prototype installers
 
-The branch CI publishes a versioned Debian-format prototype. See the [package build and install guide](docs/distribution.md) for commands, runtime dependencies, and verification.
+The branch CI publishes Debian-format Linux, macOS Apple Silicon, and Windows x64 prototypes. See the [downloads and package guide](docs/distribution.md) for commands, dependencies, and verification.
 
 ## Mark an exchange for follow-up
 

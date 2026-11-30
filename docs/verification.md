@@ -4,13 +4,13 @@ The capture-to-reopen checks drive mapped Tk windows in two independent Python p
 
 ## Platform evidence
 
-The component suite and all three desktop flows ran against the [batched writer checkpoint](https://github.com/morzelowski/WireSift/actions/runs/46535325049).
+The component suite and all three desktop flows passed at the [installer checkpoint](https://github.com/morzelowski/WireSift/actions/runs/46536623404). Package verification opens the compiled or installed app window. The desktop exercises separately drive the functional capture flows from source on each host.
 
 | System | Component tests | Running desktop | Prototype installation |
 | --- | --- | --- | --- |
-| Linux | Ubuntu 24.04 CI and Debian 13 local tests | Tk under Xvfb verified HTTP, relay, and QA note and bookmark flows | Debian package installed, opened in a mapped window and removed in Ubuntu CI. [Package job](https://github.com/morzelowski/WireSift/actions/runs/46535325049/job/142259607068) |
-| macOS | macOS 15 arm64 CI | Aqua Tk verified all three flows | Pending |
-| Windows | Windows Server 2025 x64 CI. The POSIX permissions test was skipped | Native Windows Tk verified all three flows | Pending |
+| Linux | Ubuntu 24.04 CI and Debian 13 local tests | Tk under Xvfb verified HTTP, relay, and QA note and bookmark flows | Installed an earlier version, upgraded, opened the new version and removed it. [Package job](https://github.com/morzelowski/WireSift/actions/runs/46536623404/job/142264136545) |
+| macOS | macOS 15 arm64 CI | Aqua Tk verified all three flows | Mounted the signed-for-local-testing image, launched from it and from a temporary copied installation, then removed that copy. [Package job](https://github.com/morzelowski/WireSift/actions/runs/46536623136/job/142264135125) |
+| Windows | Windows Server 2025 x64 CI. The POSIX permissions test was skipped | Native Windows Tk verified all three flows | Installed per user, opened and closed the installed window, then uninstalled and checked removal. [Package job](https://github.com/morzelowski/WireSift/actions/runs/46536623136/job/142264135484) |
 
 The project component tests cover rollback, concurrent reads and writes, migrations from v1 and v2, process exit before commit, and a simulated SQLite full condition. A real filesystem exhaustion test and a crash from inside the GUI still need verification. See the [project tests](../tests/test_project.py).
 

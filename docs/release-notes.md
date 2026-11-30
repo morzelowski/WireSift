@@ -6,4 +6,4 @@ The project format is SQLite schema 3. Opening projects from the HTTP-only and e
 
 HTTP capture and the relay each display bounded body or stream previews. The relay records application-facing socket byte observations, endpoints and EOF by direction. This checkpoint has one active capture mode per workspace. See the [feature matrix](feature-matrix.md) for protocol, passive capture, redaction and analysis scope.
 
-The [verification report](verification.md) links the app and packaging checks. The [distribution guide](distribution.md) explains the unsigned prototype build. The [benchmark report](benchmark-results.md) tracks normal-load latency, short memory sampling and the sustained throughput targets.
+The [verification report](verification.md) links the app and packaging checks. The [distribution guide](distribution.md) links the Debian, macOS arm64 and Windows x64 prototype installers. Commercial signing and updates have separate acceptance criteria. The [license inventory](licenses.md) lists runtime and build dependencies. The [benchmark report](benchmark-results.md) tracks normal-load latency, short memory sampling and the sustained throughput targets.
