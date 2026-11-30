@@ -58,16 +58,28 @@ jobs:
     timeout-minutes: 10
     env:
       WIRESIFT_DEB_MAINTAINER: "WireSift prototype <maintainers@wiresift.invalid>"
+      WIRESIFT_DEB_VERSION: "0.1.0~prototype1+ci${{ github.run_number }}"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - run: sudo apt-get update
       - run: sudo apt-get install -y python3-tk xvfb xauth xfonts-base x11-utils desktop-file-utils
-      - run: packaging/linux/build-deb.sh '0.1.0~prototype1' dist
-      - run: packaging/linux/build-deb.sh '0.1.0~prototype1' build/repeat
+      - run: packaging/linux/build-deb.sh "$WIRESIFT_DEB_VERSION" dist
+      - run: packaging/linux/build-deb.sh "$WIRESIFT_DEB_VERSION" build/repeat
       - run: cmp dist/*.deb build/repeat/*.deb
-      - run: |
-          sudo apt-get install -y ./dist/wiresift_0.1.0~prototype1_all.deb
-          xvfb-run -a packaging/linux/smoke-deb.sh dist/wiresift_0.1.0~prototype1_all.deb --installed
+      - name: Install, upgrade, launch and uninstall
+        run: |
+          git worktree add --detach build/previous 83b23c4c7f5f98b2850ac234ec6e3827d5acf3e6
+          baseline="$RUNNER_TEMP/wiresift-baseline"
+          (cd build/previous && packaging/linux/build-deb.sh '0.1.0~prototype1' "$baseline")
+          previous="$baseline/wiresift_0.1.0~prototype1_all.deb"
+          next="./dist/wiresift_${WIRESIFT_DEB_VERSION}_all.deb"
+          sudo apt-get install -y "$previous"
+          xvfb-run -a packaging/linux/smoke-deb.sh "$previous" --installed
+          sudo apt-get install -y "$next"
+          test "$(dpkg-query --showformat='${Version}' --show wiresift)" = "$WIRESIFT_DEB_VERSION"
+          xvfb-run -a packaging/linux/smoke-deb.sh "$next" --installed
           sudo apt-get remove -y wiresift
           test ! -x /usr/bin/wiresift
       - working-directory: dist
