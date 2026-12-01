@@ -17,16 +17,30 @@ cleanup() {
 }
 trap cleanup EXIT
 
-check_encryption() {
+check_installed_runtimes() {
+    local launcher="$1/Contents/MacOS/WireSift"
+    shift
     if [[ ${WIRESIFT_VERIFY_SQLCIPHER:-0} == 1 ]]; then
-        python3 - "$1/Contents/MacOS/WireSift" <<'PY'
+        set -- "$@" --check-project-encryption
+    fi
+    if [[ ${WIRESIFT_VERIFY_NATIVE_CAPTURE:-0} == 1 ]]; then
+        set -- "$@" --check-native-capture
+    fi
+    if [[ $# == 0 ]]; then
+        return
+    fi
+    python3 - "$launcher" "$@" <<'PY'
+import os
 import subprocess
 import sys
+from pathlib import Path
 
-subprocess.run([sys.argv[1], "--check-project-encryption"], check=True, timeout=25)
-print("Bundled encryption runtime created, checked and reopened a disposable project.")
+launcher = Path(sys.argv[1])
+environment = {key: value for key, value in os.environ.items() if key not in {"PYTHONHOME", "PYTHONPATH"}}
+for option in sys.argv[2:]:
+    subprocess.run([launcher, option], cwd=launcher.parent, env=environment, check=True, timeout=25)
+    print(f"The bundled WireSift launcher completed {option}.")
 PY
-    fi
 }
 
 hdiutil verify -quiet "$1"
@@ -35,13 +49,13 @@ mounted=1
 mounted_app="$work/mounted/WireSift.app"
 installed_app="$work/install/Applications/WireSift.app"
 /usr/bin/codesign --verify --deep --strict "$mounted_app"
-check_encryption "$mounted_app"
+check_installed_runtimes "$mounted_app"
 python3 "$script_dir/smoke-app.py" "$mounted_app"
 ditto "$mounted_app" "$installed_app"
 hdiutil detach -quiet "$work/mounted"
 mounted=0
 /usr/bin/codesign --verify --deep --strict "$installed_app"
-check_encryption "$installed_app"
+check_installed_runtimes "$installed_app"
 python3 "$script_dir/smoke-app.py" "$installed_app"
 rm -rf -- "$installed_app"
 test ! -e "$installed_app"

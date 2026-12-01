@@ -7,6 +7,7 @@ on:
       - 'work/**'
     paths:
       - '.github/workflows/prototype-packages.yml'
+      - 'engine/**'
       - 'packaging/**'
       - 'wiresift/**'
       - 'tests/gui_encryption_smoke.py'
@@ -31,6 +32,11 @@ jobs:
           architecture: arm64
       - name: Collect runtime notices
         run: python3 packaging/macos/prepare-notices.py "$RUNNER_TEMP/wiresift-notices"
+      - name: Install the pinned Rust toolchain
+        working-directory: engine
+        run: rustup toolchain install --profile minimal --no-self-update --no-update
+      - name: Collect locked Rust dependency notices
+        run: python3 engine/collect_notices.py "$RUNNER_TEMP/wiresift-notices/RustCapture"
       - name: Build private SQLCipher runtime from pinned sources
         run: |
           wheel_dir="$RUNNER_TEMP/wiresift-sqlcipher"
@@ -54,12 +60,15 @@ jobs:
           if-no-files-found: error
           retention-days: 2
       - name: Build ad-hoc signed Apple Silicon prototype
+        env:
+          WIRESIFT_INCLUDE_NATIVE_CAPTURE: '1'
         run: |
           bash packaging/macos/build-dmg.sh . 0.1.0 "dist/macos" "$RUNNER_TEMP/wiresift-notices"
           cp "$RUNNER_TEMP/wiresift-sqlcipher/"{sqlcipher-wheel-SHA256SUMS,sqlcipher-library-links.txt} dist/macos/
       - name: Mount, open, copy, launch and remove the prototype
         env:
           WIRESIFT_VERIFY_SQLCIPHER: '1'
+          WIRESIFT_VERIFY_NATIVE_CAPTURE: '1'
         run: bash packaging/macos/smoke-dmg.sh dist/macos/WireSift-0.1.0-prototype-macos-arm64.dmg
       - uses: actions/upload-artifact@v4
         with:
@@ -77,6 +86,9 @@ jobs:
         with:
           python-version: '3.13.17'
           architecture: x64
+      - name: Install the pinned Rust toolchain
+        working-directory: engine
+        run: rustup toolchain install --profile minimal --no-self-update --no-update
       - name: Build and verify the native encrypted project runtime
         shell: pwsh
         run: |
@@ -101,13 +113,18 @@ jobs:
           path: dist/windows-sqlcipher/sqlcipher3-0.6.5-cp313-cp313-win_amd64.whl
           if-no-files-found: error
           retention-days: 2
-      - name: Build unsigned Windows installer with the verified SQLCipher wheel
-        shell: pwsh
-        run: ./packaging/windows/build.ps1 -SqlcipherWheel dist/windows-sqlcipher/sqlcipher3-0.6.5-cp313-cp313-win_amd64.whl
-      - name: Install, check encryption, open and remove Windows prototype
+      - name: Build unsigned Windows installer with SQLCipher and native capture
         shell: pwsh
         run: |
-          ./packaging/windows/smoke.ps1 -RequireEncryptedProjects `
+          $notices = Join-Path $env:RUNNER_TEMP 'wiresift-native-capture-notices'
+          python engine/collect_notices.py $notices
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./packaging/windows/build.ps1 -IncludeNativeCapture -NativeCaptureNotices $notices `
+            -SqlcipherWheel dist/windows-sqlcipher/sqlcipher3-0.6.5-cp313-cp313-win_amd64.whl
+      - name: Install, check encryption and capture, open and remove Windows prototype
+        shell: pwsh
+        run: |
+          ./packaging/windows/smoke.ps1 -RequireEncryptedProjects -RequireNativeCapture `
             -Installer dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
       - uses: actions/upload-artifact@v4
         with:

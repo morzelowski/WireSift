@@ -9,7 +9,7 @@ python3 engine/build_extension.py
 python3 -m wiresift --http-engine rust
 ```
 
-On Windows, run the same commands with `python` from a developer shell configured for the MSVC toolchain. The build uses the pinned toolchain and lockfile, then installs the extension into the source checkout for the selected interpreter architecture. The prototype installer workflows still ship the Python default.
+On Windows, run the same commands with `python` from a developer shell configured for the MSVC toolchain. The build uses the pinned toolchain and lockfile, then installs the extension into the source checkout for the selected interpreter architecture.
 
 In the desktop, open or create a project, choose an HTTP or HTTPS loopback origin, and start capture. The Rust listener authenticates HTTPS origins using system trust and any public CA PEM selected in the desktop. It sends HTTP/1.1 to the configured origin and records one bounded preview per direction. The project can be reopened and searched from either engine.
 
@@ -34,4 +34,10 @@ WIRESIFT_TEST_HTTP_ENGINE=rust python3 -m tests.gui_https_smoke
 
 The focused tests exercise the normal project writer and compare a Rust capture with a later Python capture in the same project. The desktop smokes exercise the app's capture and inspection controls and reopen the saved data in a new process. Native package and encrypted-project parity are release checks before changing the default engine.
 
-The lockfile is the dependency inventory for this increment. The direct runtime dependencies are Tokio (MIT), httparse and tokio-rustls (MIT or Apache-2.0), rustls-native-certs (Apache-2.0, ISC, or MIT), ring (Apache-2.0 and ISC), and x509-parser (MIT or Apache-2.0). The optional PyO3 adapter uses MIT or Apache-2.0. Collect the applicable notices from the full locked dependency graph before distributing the native extension.
+## Installed development builds
+
+The macOS DMG and Windows setup workflows opt into the packaged Rust extension. The Debian-format base package stays architecture independent. Install the matching `wiresift-native-capture` add-on from the Ubuntu 24.04 or Debian 13 build to make the Rust engine available there. Python remains the default launcher path. Supply `--http-engine rust` to select the native engine from an installed app.
+
+Use the installed executable with `--check-native-capture` to verify its Rust extension, HTTP forwarding on loopback, and project reopen. The check uses a temporary synthetic project and completes without starting the graphical interface. On macOS call `WireSift.app/Contents/MacOS/WireSift`, on Windows call `WireSift.exe`, and on Linux call `/usr/bin/wiresift`.
+
+The direct runtime dependencies include Tokio (MIT), httparse and tokio-rustls (MIT or Apache-2.0), rustls-native-certs (Apache-2.0, ISC, or MIT), ring (Apache-2.0 and ISC), and x509-parser (MIT or Apache-2.0). The optional PyO3 adapter uses MIT or Apache-2.0. `python3 engine/collect_notices.py OUTPUT_DIRECTORY` stages the resolved dependency inventory, crate notice hashes, and standard library notices for the host toolchain. The installed builds place these notices with the other dependency licenses.

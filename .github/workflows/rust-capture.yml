@@ -62,6 +62,7 @@ jobs:
         run: |
           ${{ matrix.python }} engine/build_extension.py
           ${{ matrix.python }} -c "from wiresift import _native_capture"
+          ${{ matrix.python }} -m wiresift --check-native-capture
           ${{ matrix.python }} -c "from tests.tls_fixture import openssl_path; assert openssl_path(), 'OpenSSL is required for TLS fixtures'"
           ${{ matrix.python }} -m unittest tests.test_native_capture -v
       - name: Verify native HTTP and HTTPS capture and reopen in Tk

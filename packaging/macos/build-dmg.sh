@@ -37,6 +37,7 @@ python="$work/venv/bin/python"
 "$python" -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r "$script_dir/build-requirements.txt"
 
 sqlcipher_wheel=${WIRESIFT_SQLCIPHER_WHEEL:-}
+include_native_capture=${WIRESIFT_INCLUDE_NATIVE_CAPTURE:-0}
 set --
 if [[ -n $sqlcipher_wheel ]]; then
     test -f "$sqlcipher_wheel"
@@ -46,6 +47,21 @@ if [[ -n $sqlcipher_wheel ]]; then
     "$python" -m pip install --no-index --no-deps "$sqlcipher_wheel"
     (cd "$source_root" && "$python" -c 'from wiresift.project_cipher import require_sqlcipher; require_sqlcipher()')
     set -- --hidden-import sqlcipher3._sqlite3
+fi
+if [[ $include_native_capture == 1 ]]; then
+    native_notices="$notice_dir/RustCapture"
+    "$python" "$source_root/engine/collect_notices.py" "$native_notices" --verify aarch64-apple-darwin
+    "$python" "$source_root/engine/build_extension.py"
+    native_source="$source_root/wiresift/_native_capture.abi3.so"
+    test "$(/usr/bin/lipo -archs "$native_source")" = arm64
+    set -- "$@" --hidden-import wiresift._native_capture
+else
+    set -- "$@" --exclude-module wiresift._native_capture
+    if [[ -e $notice_dir/RustCapture ]]; then
+        ditto "$notice_dir" "$work/notices"
+        rm -rf -- "$work/notices/RustCapture"
+        notice_dir="$work/notices"
+    fi
 fi
 
 cat > "$work/WireSift.py" <<'PY'
@@ -86,6 +102,20 @@ if [[ -n $sqlcipher_wheel ]]; then
         echo "The frozen SQLCipher extension has unexpected dynamic dependencies." >&2
         exit 1
     fi
+fi
+native_module=$(find "$app/Contents/Frameworks" -type f -name '_native_capture*.so')
+if [[ $include_native_capture == 1 ]]; then
+    test "$native_module" = "$app/Contents/Frameworks/wiresift/_native_capture.abi3.so"
+    test "$(/usr/bin/lipo -archs "$native_module")" = arm64
+    test "$(/usr/bin/nm -gUj "$native_module" | LC_ALL=C sort -u)" = _PyInit__native_capture
+    links=$(/usr/bin/otool -L "$native_module")
+    if printf '%s\n' "$links" | tail -n +2 | grep -Eq 'Python\.framework|libpython[0-9.]'; then
+        echo "The frozen Rust extension links to a specific CPython runtime." >&2
+        exit 1
+    fi
+    test -s "$app/Contents/Resources/ThirdPartyNotices/RustCapture/dependencies.json"
+else
+    test -z "$native_module"
 fi
 
 mkdir "$work/image"

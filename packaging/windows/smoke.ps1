@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)]
     [string] $Installer,
-    [switch] $RequireEncryptedProjects
+    [switch] $RequireEncryptedProjects,
+    [switch] $RequireNativeCapture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,12 +14,16 @@ $testRoot = Join-Path ([IO.Path]::GetTempPath()) ("wiresift-installer-test-" + [
 $destination = Join-Path $testRoot 'WireSift Install'
 $launcher = Join-Path $destination 'WireSift.exe'
 $uninstaller = Join-Path $destination 'unins000.exe'
+$nativeModule = Join-Path $destination '_internal\wiresift\_native_capture.pyd'
+$nativeNotices = Join-Path $destination 'licenses\RustCapture'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\morzelowski.WireSift_is1'
 if (Test-Path -LiteralPath $uninstallKey) { throw 'Use an isolated Windows account for installer smoke tests.' }
 $flags = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
 $process = $null
-$encryptionCheck = $null
+$runtimeCheck = $null
 $localAppData = $env:LOCALAPPDATA
+$pythonHome = [Environment]::GetEnvironmentVariable('PYTHONHOME')
+$pythonPath = [Environment]::GetEnvironmentVariable('PYTHONPATH')
 
 try {
     New-Item -ItemType Directory -Path $testRoot | Out-Null
@@ -28,17 +33,26 @@ try {
     if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'Installed launcher is missing.' }
     if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'Installed uninstaller is missing.' }
     if (-not (Test-Path -LiteralPath $uninstallKey)) { throw 'Per-user uninstall registration is missing.' }
+    if ($RequireNativeCapture -and (
+        -not (Test-Path -LiteralPath $nativeModule -PathType Leaf) -or
+        -not (Test-Path -LiteralPath (Join-Path $nativeNotices 'dependencies.json') -PathType Leaf)
+    )) { throw 'The installed Rust module or dependency inventory is missing.' }
 
     $env:LOCALAPPDATA = Join-Path $testRoot 'Profile'
     try {
-        if ($RequireEncryptedProjects) {
-            $encryptionCheck = Start-Process -FilePath $launcher -ArgumentList '--check-project-encryption' `
-                -WorkingDirectory $testRoot -PassThru
-            if (-not $encryptionCheck.WaitForExit(30000)) { throw 'The installed encrypted project check timed out.' }
-            if ($encryptionCheck.ExitCode -ne 0) {
-                throw "The installed encrypted project check failed with exit code $($encryptionCheck.ExitCode)."
+        $env:PYTHONHOME = $null
+        $env:PYTHONPATH = $null
+        $checks = @(
+            if ($RequireEncryptedProjects) { '--check-project-encryption' }
+            if ($RequireNativeCapture) { '--check-native-capture' }
+        )
+        foreach ($check in $checks) {
+            $runtimeCheck = Start-Process -FilePath $launcher -ArgumentList $check -WorkingDirectory $testRoot -PassThru
+            if (-not $runtimeCheck.WaitForExit(30000)) { throw "The installed $check probe timed out." }
+            if ($runtimeCheck.ExitCode -ne 0) {
+                throw "The installed $check probe failed with exit code $($runtimeCheck.ExitCode)."
             }
-            Write-Host 'The installed WireSift.exe completed its encrypted project check.'
+            Write-Host "The installed WireSift.exe completed $check."
         }
         $process = Start-Process -FilePath $launcher -WorkingDirectory $testRoot -PassThru
         $deadline = [DateTime]::UtcNow.AddSeconds(20)
@@ -58,16 +72,21 @@ try {
         if ($process.ExitCode -ne 0) { throw "Desktop exit code $($process.ExitCode)." }
     } finally {
         $env:LOCALAPPDATA = $localAppData
+        $env:PYTHONHOME = $pythonHome
+        $env:PYTHONPATH = $pythonPath
     }
 
     $remove = Start-Process -FilePath $uninstaller -ArgumentList $flags -Wait -PassThru
     if ($remove.ExitCode -ne 0) { throw "Uninstaller exit code $($remove.ExitCode)." }
     if (Test-Path -LiteralPath $launcher) { throw 'The launcher remains after uninstall.' }
     if (Test-Path -LiteralPath $uninstallKey) { throw 'The per-user registration remains after uninstall.' }
+    if ((Test-Path -LiteralPath $nativeModule) -or (Test-Path -LiteralPath $nativeNotices)) {
+        throw 'Rust capture files remain after uninstall.'
+    }
     Write-Host 'Installed per user, launched and closed the installed WireSift.exe, and uninstalled it.'
 } finally {
-    if ($null -ne $encryptionCheck -and -not $encryptionCheck.HasExited) {
-        Stop-Process -Id $encryptionCheck.Id -Force -ErrorAction SilentlyContinue
+    if ($null -ne $runtimeCheck -and -not $runtimeCheck.HasExited) {
+        Stop-Process -Id $runtimeCheck.Id -Force -ErrorAction SilentlyContinue
     }
     if ($null -ne $process -and -not $process.HasExited) {
         Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue

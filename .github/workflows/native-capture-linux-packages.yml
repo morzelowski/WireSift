@@ -1,0 +1,75 @@
+name: Rust capture Linux packages
+
+on:
+  push:
+    branches:
+      - main
+      - 'work/**'
+    paths:
+      - '.github/workflows/native-capture-linux-packages.yml'
+      - 'engine/**'
+      - 'packaging/linux/**'
+      - 'wiresift/__main__.py'
+      - 'wiresift/capture.py'
+      - 'wiresift/native_proxy.py'
+      - 'wiresift/project*.py'
+      - 'wiresift/runtime_check.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  WIRESIFT_DEB_MAINTAINER: 'WireSift prototype <maintainers@wiresift.invalid>'
+  WIRESIFT_DEB_VERSION: '0.1.0~prototype1+native${{ github.run_number }}'
+
+jobs:
+  package:
+    name: Installed Rust capture (${{ matrix.distribution }})
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distribution: ubuntu2404
+            image: ''
+          - distribution: debian13
+            image: docker.io/library/rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578
+    steps:
+      - name: Install system build and desktop prerequisites
+        run: |
+          root=()
+          if [[ $(id -u) != 0 ]]; then root=(sudo --); fi
+          "${root[@]}" apt-get update
+          "${root[@]}" apt-get install -y --no-install-recommends build-essential binutils ca-certificates git \
+            python3-dev python3-tk xvfb xauth xfonts-base x11-utils desktop-file-utils
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        working-directory: engine
+        run: rustup toolchain install --profile minimal --no-self-update --no-update
+      - name: Build the native runtime and base package
+        run: |
+          python3 engine/build_extension.py
+          notices="$RUNNER_TEMP/wiresift-native-capture-notices"
+          python3 engine/collect_notices.py "$notices"
+          output=dist/native-capture
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE" \
+            bash packaging/linux/build-deb.sh "$WIRESIFT_DEB_VERSION" "$output"
+          bash packaging/linux/build-native-deb.sh wiresift/_native_capture.abi3.so "$notices" \
+            "$WIRESIFT_DEB_VERSION+abi3" "$WIRESIFT_DEB_VERSION" "$output"
+      - name: Install, check capture, and remove the native add-on
+        run: |
+          output=dist/native-capture
+          bash packaging/linux/smoke-native-deb.sh "$output"/wiresift_*_all.deb \
+            "$output"/wiresift-native-capture_*_amd64.deb
+          (cd "$output" && sha256sum -- *.deb > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wiresift-native-capture-${{ matrix.distribution }}
+          path: dist/native-capture/
+          if-no-files-found: error

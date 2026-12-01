@@ -3,7 +3,9 @@ param(
     [ValidatePattern('^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.]+)?$')]
     [string] $Version = '0.1.0-prototype1',
     [string] $OutputDirectory = 'dist/windows',
-    [string] $SqlcipherWheel
+    [string] $SqlcipherWheel,
+    [switch] $IncludeNativeCapture,
+    [string] $NativeCaptureNotices
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,6 +15,16 @@ $repo = git rev-parse --show-toplevel
 if ($LASTEXITCODE -ne 0) { throw 'Run this script from the WireSift checkout.' }
 $architecture = python -c "import platform, struct; print(platform.machine() if struct.calcsize('P') == 8 else '32-bit')"
 if ($LASTEXITCODE -ne 0 -or $architecture -ne 'AMD64') { throw 'The Windows package requires native x64 Python.' }
+if ($IncludeNativeCapture) {
+    if (-not $NativeCaptureNotices -or -not (Test-Path -LiteralPath $NativeCaptureNotices -PathType Container)) {
+        throw 'Pass the generated Rust notices directory with -NativeCaptureNotices.'
+    }
+    $captureNotices = (Resolve-Path -LiteralPath $NativeCaptureNotices).Path
+    python (Join-Path $repo 'engine\collect_notices.py') $captureNotices --verify x86_64-pc-windows-msvc
+    if ($LASTEXITCODE -ne 0) {
+        throw 'The Rust dependency inventory does not match the Windows x64 build.'
+    }
+}
 
 $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
 if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
@@ -59,6 +71,18 @@ if ($SqlcipherWheel) {
     if ($LASTEXITCODE -ne 0) { throw 'Locating the installed SQLCipher extension failed.' }
     $extensionHash = (Get-FileHash -LiteralPath $extension -Algorithm SHA256).Hash
 }
+if ($IncludeNativeCapture) {
+    & $python (Join-Path $repo 'engine\build_extension.py')
+    if ($LASTEXITCODE -ne 0) { throw 'Building the Rust capture extension failed.' }
+    $nativeSource = Join-Path $repo 'wiresift\_native_capture.pyd'
+    $nativeCaptureHash = (Get-FileHash -LiteralPath $nativeSource -Algorithm SHA256).Hash
+    $pythonBase = & $python -c 'import sys; print(sys.base_prefix)'
+    if ($LASTEXITCODE -ne 0) { throw 'Locating the Stable ABI Python DLL failed.' }
+    $stablePythonDll = Join-Path $pythonBase 'python3.dll'
+    if (-not (Test-Path -LiteralPath $stablePythonDll -PathType Leaf)) {
+        throw 'The selected Python runtime does not include python3.dll.'
+    }
+}
 
 $dist = Join-Path $work 'frozen'
 $payload = Join-Path $dist 'WireSift'
@@ -67,6 +91,11 @@ $freezerArguments = @(
     '--paths', $repo, '--distpath', $dist, '--workpath', (Join-Path $work 'analysis'), '--specpath', $work
 )
 if ($SqlcipherWheel) { $freezerArguments += @('--hidden-import', 'sqlcipher3._sqlite3') }
+if ($IncludeNativeCapture) {
+    $freezerArguments += @('--hidden-import', 'wiresift._native_capture', '--add-binary', "${stablePythonDll}:.")
+} else {
+    $freezerArguments += @('--exclude-module', 'wiresift._native_capture')
+}
 $freezerArguments += (Join-Path $PSScriptRoot 'launch.py')
 & $python @freezerArguments
 if ($LASTEXITCODE -ne 0) { throw 'Freezing WireSift failed.' }
@@ -77,6 +106,35 @@ if ($SqlcipherWheel) {
     $frozenHash = (Get-FileHash -LiteralPath $frozenExtensions[0].FullName -Algorithm SHA256).Hash
     if ($frozenHash -ne $extensionHash) { throw 'The frozen SQLCipher extension changed from the verified wheel.' }
     Write-Host "Verified the frozen SQLCipher extension: $($frozenExtensions[0].Name)"
+}
+$nativeExtensions = @(Get-ChildItem -LiteralPath $payload -Filter '_native_capture*.pyd' -File -Recurse)
+if ($IncludeNativeCapture) {
+    $expectedNative = Join-Path $payload '_internal\wiresift\_native_capture.pyd'
+    if ($nativeExtensions.Count -ne 1 -or -not (Test-Path -LiteralPath $expectedNative -PathType Leaf)) {
+        throw 'Expected one Stable ABI Rust capture extension in the frozen WireSift package.'
+    }
+    if ((Get-FileHash -LiteralPath $expectedNative -Algorithm SHA256).Hash -ne $nativeCaptureHash) {
+        throw 'The frozen Rust capture extension differs from the native build.'
+    }
+    $embeddedDll = Join-Path $payload '_internal\python3.dll'
+    if (-not (Test-Path -LiteralPath $embeddedDll -PathType Leaf)) {
+        throw 'The frozen WireSift package is missing the Stable ABI Python DLL.'
+    }
+    $probe = @'
+import sys
+import pefile
+
+binary = pefile.PE(sys.argv[1])
+imports = {entry.dll.lower() for entry in binary.DIRECTORY_ENTRY_IMPORT}
+python_imports = {name for name in imports if name.startswith(b"python")}
+if binary.FILE_HEADER.Machine != 0x8664 or python_imports != {b"python3.dll"}:
+    raise SystemExit("The Rust extension does not import the Windows x64 CPython Stable ABI.")
+'@
+    & $python -c $probe $expectedNative
+    if ($LASTEXITCODE -ne 0) { throw 'Inspecting the frozen Rust capture extension failed.' }
+    Write-Host 'Verified the frozen Rust capture extension and Stable ABI Python DLL.'
+} elseif ($nativeExtensions.Count -ne 0) {
+    throw 'The Python-only package unexpectedly contains the Rust capture extension.'
 }
 
 $pythonLicense = & $python -c "from pathlib import Path; import sys; print(Path(sys.base_prefix) / 'LICENSE.txt')"
@@ -95,6 +153,13 @@ foreach ($line in Get-Content -LiteralPath $licenseChecksums) {
     Copy-Item -LiteralPath $license -Destination $licenseDestination.FullName
 }
 Copy-Item -LiteralPath $licenseChecksums -Destination $licenseDestination.FullName
+if ($IncludeNativeCapture) {
+    $installedNotices = Join-Path $licenseDestination.FullName 'RustCapture'
+    Copy-Item -LiteralPath $captureNotices -Destination $installedNotices -Recurse
+    if (-not (Test-Path -LiteralPath (Join-Path $installedNotices 'dependencies.json') -PathType Leaf)) {
+        throw 'The frozen WireSift package is missing its Rust dependency inventory.'
+    }
+}
 
 & $compiler '/Qp' "/O$($output.FullName)" "/DWireSiftVersion=$Version" "/DWireSiftPayload=$payload" `
     (Join-Path $PSScriptRoot 'WireSift.iss')

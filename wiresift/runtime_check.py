@@ -1,13 +1,19 @@
-"""Packaged runtime check for authenticated project storage."""
+"""Runtime checks for optional project storage and capture components."""
 
 from __future__ import annotations
 
 import secrets
 import sqlite3
 import tempfile
+import threading
+import time
 from contextlib import closing
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from socketserver import TCPServer
 
+from .capture import CaptureSession
 from .model import Exchange
 from .project import ENCRYPTED_PROJECT_SUFFIX, Project, ProjectUnlockError
 
@@ -43,3 +49,60 @@ def verify_project_encryption() -> None:
                 raise
         else:
             raise RuntimeError("Ordinary SQLite could read the encrypted runtime's project")
+
+
+def verify_native_capture() -> None:
+    marker = b"WireSift synthetic native capture check"
+    probe_path = "/native-capture-check"
+
+    class Origin(BaseHTTPRequestHandler):
+        timeout = 3
+
+        def do_GET(self):
+            if self.path != probe_path:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(marker)))
+            self.end_headers()
+            self.wfile.write(marker)
+
+        def log_message(self, *_):
+            pass
+
+    with (
+        tempfile.TemporaryDirectory(prefix="wiresift-native-capture-check-") as temporary,
+        TCPServer(("127.0.0.1", 0), Origin) as origin,
+    ):
+        path = Path(temporary) / "fixture.wiresift"
+        Project(path).close()
+        authority = f"127.0.0.1:{origin.server_address[1]}"
+        session = CaptureSession(path, f"http://{authority}", http_engine="rust")
+        origin.timeout = 3
+        service = threading.Thread(target=origin.handle_request, name="WireSift capture check origin", daemon=True)
+        service.start()
+        try:
+            listener_port = session.start()
+            try:
+                with closing(HTTPConnection("127.0.0.1", listener_port, timeout=3)) as client:
+                    client.request("GET", probe_path, headers={"Host": authority})
+                    with client.getresponse() as response:
+                        if response.status != 200 or response.read(len(marker) + 1) != marker:
+                            raise RuntimeError("Native capture did not forward the synthetic response")
+                deadline = time.monotonic() + 5
+                while session.status.saved == 0 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+            finally:
+                session.stop()
+                deadline = time.monotonic() + 5
+                while not session.stopped and time.monotonic() < deadline:
+                    time.sleep(0.01)
+            if not session.stopped or session.status.saved != 1:
+                raise RuntimeError("Native capture did not save the synthetic exchange")
+            with closing(Project(path, create=False)) as reopened:
+                rows = reopened.history("native-capture-check")
+                record = reopened.get(rows[0].id) if len(rows) == 1 else None
+                if record is None or record.response_preview != marker:
+                    raise RuntimeError("Native capture history could not be reopened")
+        finally:
+            service.join()
