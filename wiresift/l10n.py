@@ -119,6 +119,16 @@ MESSAGES = {
         "inspect_size": "{shown} of {total} bytes shown",
         "inspect_empty": "No body",
         "inspect_exchange": "Inspect HTTP Exchange…",
+        "compare_title": "Compare HTTP Exchanges",
+        "compare_set_baseline": "Set HTTP Comparison Baseline",
+        "compare_with_baseline": "Compare with Baseline…",
+        "compare_with_id": "Compare with Exchange #{id}…",
+        "compare_baseline_id": "Baseline #{id}",
+        "compare_selected_id": "Selected #{id}",
+        "compare_target": "Method and URL",
+        "compare_match": "Match",
+        "compare_different": "Different",
+        "compare_incomplete": "Incomplete data",
         "message_headers": "Recorded Headers",
         "message_no_headers": "No recorded headers",
         "message_headers_omitted": "Recorded headers exceed the display limit",
@@ -354,6 +364,16 @@ MESSAGES = {
         "inspect_size": "Podgląd {shown} z {total} bajtów",
         "inspect_empty": "Brak treści",
         "inspect_exchange": "Sprawdź wymianę HTTP…",
+        "compare_title": "Porównaj wymiany HTTP",
+        "compare_set_baseline": "Ustaw wymianę odniesienia",
+        "compare_with_baseline": "Porównaj z wymianą odniesienia…",
+        "compare_with_id": "Porównaj z wymianą nr {id}…",
+        "compare_baseline_id": "Odniesienie nr {id}",
+        "compare_selected_id": "Wybrana nr {id}",
+        "compare_target": "Metoda i URL",
+        "compare_match": "Zgodne",
+        "compare_different": "Różne",
+        "compare_incomplete": "Niepełne dane",
         "message_headers": "Zapisane nagłówki",
         "message_no_headers": "Brak zapisanych nagłówków",
         "message_headers_omitted": "Zapisane nagłówki przekraczają limit wyświetlania",
@@ -495,6 +515,10 @@ MESSAGES = {
     "fr": fr.MESSAGES,
     "pt-BR": pt_br.MESSAGES,
 }
+
+
+def translate(language: str, key: str, /, **values: str) -> str:
+    return MESSAGES[language].get(key, MESSAGES["en"][key]).format(**values)
 
 
 def configuration_path() -> Path:

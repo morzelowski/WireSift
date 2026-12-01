@@ -10,6 +10,7 @@ import threading
 import tkinter as tk
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from tkinter import filedialog, font, ttk
 from uuid import uuid4
@@ -18,12 +19,13 @@ from .capture import CaptureSession, CaptureStatus
 from .native_proxy import NativeProxyUnavailable
 from .client_launch import BrowserLaunch, launch_chromium, launch_client
 from .client_launch_ui import ClientLaunchDialog
+from .compare_ui import open_comparison
 from .desktop_theme import apply_desktop_theme
 from .diagnostic_ui import DiagnosticWindow
 from .diagnostics import DiagnosticLog, Event
 from .l10n import (
-    DATE_FORMATS, LANGUAGES, MESSAGES, configuration_path, load_language, load_theme, number,
-    save_language, save_theme,
+    DATE_FORMATS, LANGUAGES, configuration_path, load_language, load_theme, number,
+    save_language, save_theme, translate,
 )
 from .message_inspector import open_message_inspector, recorded_header_text, set_preview_text
 from .model import Annotation, HistoryRow, HttpExchangePreview, HttpMessagePreview, RelayRow
@@ -63,6 +65,7 @@ class WireSiftApp:
         self._project: Project | None = None
         self._path: Path | None = None
         self._project_password: str | None = None
+        self._comparison_base: int | None = None
         self._copy_results: queue.Queue[str] | None = None
         self._copy_cancel = threading.Event()
         self._close_after_copy = False
@@ -113,7 +116,7 @@ class WireSiftApp:
         return self._language.get()
 
     def tr(self, key: str, **values: str) -> str:
-        return MESSAGES[self.language].get(key, MESSAGES["en"][key]).format(**values)
+        return translate(self.language, key, **values)
 
     def _style(self) -> None:
         apply_desktop_theme(self.root, self._theme.get())
@@ -140,6 +143,9 @@ class WireSiftApp:
         self._view_menu.add_command(command=self._focus_search)
         self._view_menu.add_command(command=self._open_message_inspector, state="disabled")
         self._view_menu.add_cascade(menu=self._appearance_menu)
+        self._view_menu.add_separator()
+        self._view_menu.add_command(command=self._set_comparison_base, state="disabled")
+        self._view_menu.add_command(command=self._open_comparison, state="disabled")
         for theme in ("light", "dark"):
             self._appearance_menu.add_radiobutton(value=theme, variable=self._theme, command=self._change_theme)
         self._support_menu.add_command(command=self._open_diagnostics)
@@ -343,6 +349,8 @@ class WireSiftApp:
         self._view_menu.entryconfigure(0, label=self.tr("find_history"), accelerator=self._shortcut + "F")
         self._view_menu.entryconfigure(1, label=self.tr("inspect_exchange"))
         self._view_menu.entryconfigure(2, label=self.tr("appearance"))
+        self._view_menu.entryconfigure(4, label=self.tr("compare_set_baseline"))
+        self._update_comparison_menu()
         self._appearance_menu.entryconfigure(0, label=self.tr("theme_light"))
         self._appearance_menu.entryconfigure(1, label=self.tr("theme_dark"))
         self._support_menu.entryconfigure(0, label=self.tr("diagnostics"))
@@ -571,8 +579,10 @@ class WireSiftApp:
                 if self._packet_window.window.winfo_exists():
                     self._packet_window.window.destroy()
                 self._packet_window = None
-            if inspector := self.root.children.get("message_inspector"):
-                inspector.destroy()
+            for name in ("message_inspector", "exchange_comparison"):
+                if window := self.root.children.get(name):
+                    window.destroy()
+            self._comparison_base = None
             if self._project is not None:
                 self._project.close()
             self._project = new_project
@@ -983,6 +993,7 @@ class WireSiftApp:
         self._pages = [None]
         self._sync_capture_controls()
         self._refresh_history()
+        self._update_comparison_menu()
 
     def _focus_search(self, _event: tk.Event | None = None) -> str:
         self._search_entry.focus_set()
@@ -1111,6 +1122,7 @@ class WireSiftApp:
         except PROJECT_ERRORS:
             self._show_notice("history_error")
         if not relay:
+            self._update_comparison_menu()
             has_exchange = isinstance(record, HttpExchangePreview)
             self._view_menu.entryconfigure(
                 1, state="normal" if has_exchange and not self._relay_active else "disabled",
@@ -1155,19 +1167,61 @@ class WireSiftApp:
         if inspector := self.root.children.get("message_inspector"):
             inspector.destroy()
 
-        def return_focus() -> None:
-            table = self.relay_history if self._relay_active else self.history
-            if self._project is project and not self._relay_active and table.exists(row_id):
-                table.selection_set(row_id)
-            if current := table.selection():
-                table.focus(current[0])
-                table.see(current[0])
-                table.focus_set()
-            else:
-                self._search_entry.focus_set()
-
-        open_message_inspector(self.root, exchange, language=self.language, tr=self.tr, on_close=return_focus)
+        open_message_inspector(
+            self.root, exchange, language=self.language, tr=self.tr,
+            on_close=lambda: self._return_to_history_selection(project, row_id),
+        )
         return "break"
+
+    def _return_to_history_selection(self, project: Project, row_id: str) -> None:
+        table = self.relay_history if self._relay_active else self.history
+        if self._project is project and not self._relay_active and table.exists(row_id):
+            table.selection_set(row_id)
+        if current := table.selection():
+            table.focus(current[0])
+            table.see(current[0])
+            table.focus_set()
+        else:
+            self._search_entry.focus_set()
+
+    def _comparison_selection(self) -> int | None:
+        selected = self.history.selection()
+        return int(selected[0]) if self._project is not None and not self._relay_active and selected else None
+
+    def _update_comparison_menu(self) -> None:
+        selected = self._comparison_selection()
+        base = self._comparison_base
+        can_compare = selected is not None and base is not None and base != selected
+        self._view_menu.entryconfigure(4, state="normal" if selected is not None else "disabled")
+        label = self.tr("compare_with_baseline") if base is None else self.tr("compare_with_id", id=str(base))
+        self._view_menu.entryconfigure(5, label=label, state="normal" if can_compare else "disabled")
+
+    def _set_comparison_base(self) -> None:
+        if (selected := self._comparison_selection()) is not None:
+            self._comparison_base = selected
+            self._update_comparison_menu()
+
+    def _open_comparison(self) -> None:
+        project, path = self._project, self._path
+        baseline, selected = self._comparison_base, self._comparison_selection()
+        if project is None or path is None or baseline is None or selected is None or baseline == selected:
+            return
+        try:
+            left = project.get_exchange_preview(baseline)
+            right = project.get_exchange_preview(selected)
+        except PROJECT_ERRORS:
+            self._show_notice("history_error")
+            return
+        if left is None or right is None:
+            self._show_notice("history_error")
+            return
+        if window := self.root.children.get("exchange_comparison"):
+            window.destroy()
+        language = self.language
+        open_comparison(
+            self.root, path.name, (baseline, left), (selected, right), language=language, tr=partial(translate, language),
+            on_close=lambda: self._return_to_history_selection(project, str(selected)),
+        )
 
     def _show_tls_details(self) -> None:
         selected = self.history.selection()
