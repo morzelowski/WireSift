@@ -73,6 +73,7 @@ class ProjectCopyTests(unittest.TestCase):
         with closing(sqlite3.connect(self.source)) as source, source:
             for table in ("offline_packets", "offline_statistics", "offline_interfaces", "offline_captures"):
                 source.execute(f"DROP TABLE {table}")
+            source.execute("DROP TABLE history_filters")
             source.execute("DROP INDEX exchanges_http_opening")
             for column in ("client_endpoint", "listener_endpoint", "accepted_ns"):
                 source.execute(f"ALTER TABLE exchanges DROP COLUMN {column}")
@@ -91,6 +92,27 @@ class ProjectCopyTests(unittest.TestCase):
             self.assertEqual(copied.annotation(record_id), annotation)
             self.assertEqual(copied.get_relay(relay_id), RELAY)
             self.assertEqual(copied.packet_archive.sources(), [])
+            self.assertEqual(copied.history_filters(), [])
+
+    def test_copy_migrates_v8_without_changing_the_plaintext_source(self):
+        sample = replace(exchange(b"synthetic v8 response"), client_socket=CLIENT_SOCKET)
+        with closing(Project(self.source)) as source:
+            record_id = source.append(sample)
+            with source._db:
+                source._db.execute("DROP TABLE history_filters")
+                source._db.execute("PRAGMA user_version = 8")
+        original = self.source.read_bytes()
+
+        self.copy()
+
+        self.assertEqual(self.source.read_bytes(), original)
+        with closing(Project(self.destination, create=False, password=self.destination_password)) as copied:
+            self.assertEqual(copied._db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+            self.assertEqual(copied.get(record_id), sample)
+            self.assertEqual(copied.history_filters(), [])
+            self.assertEqual(copied.http_opening_candidates(
+                CLIENT_SOCKET.client_endpoint, CLIENT_SOCKET.listener_endpoint, CLIENT_SOCKET.accepted_ns,
+            ), [HttpOpeningCandidate(record_id, CLIENT_SOCKET.accepted_ns)])
 
     def test_copies_committed_wal_data_under_an_independent_password(self):
         self.source = self.source.with_suffix(".wiresiftx")
@@ -102,6 +124,9 @@ class ProjectCopyTests(unittest.TestCase):
             writer._db.execute("PRAGMA wal_autocheckpoint = 0")
             record_id = writer.append(sample)
             writer.save_annotation(record_id, note)
+            saved = writer.save_history_filter("Synthetic copy filter", "synthetic", status_class=2, bookmarked_only=True)
+            deleted = writer.save_history_filter("Synthetic deleted filter", "")
+            writer.delete_history_filter(deleted.id)
             packet_import = writer.packet_archive.import_capture(capture)
             self.assertGreater(Path(f"{self.source}-wal").stat().st_size, 32)
             writer._db.execute("BEGIN IMMEDIATE")
@@ -124,6 +149,8 @@ class ProjectCopyTests(unittest.TestCase):
                 CLIENT_SOCKET.client_endpoint, CLIENT_SOCKET.listener_endpoint, CLIENT_SOCKET.accepted_ns,
             ), [HttpOpeningCandidate(record_id, CLIENT_SOCKET.accepted_ns)])
             self.assertEqual(copied.annotation(record_id), note)
+            self.assertEqual(copied.history_filters(), [saved])
+            self.assertGreater(copied.save_history_filter("Later filter", "").id, deleted.id)
             self.assertEqual(copied.packet_archive.sources(), [packet_import])
             self.assertEqual(len(copied.packet_archive.packets(packet_import.source_id)), 1)
 

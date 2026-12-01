@@ -79,6 +79,7 @@ class EncryptedProjectTest(unittest.TestCase):
             record_id = project.append(sample)
             project.save_annotation(record_id, Annotation("Synthetic QA note 🐞", True))
             with project._db:
+                project._db.execute("DROP TABLE history_filters")
                 project._db.execute("DROP INDEX exchanges_http_opening")
                 project._db.execute("PRAGMA user_version = 7")
 
@@ -113,6 +114,26 @@ class EncryptedProjectTest(unittest.TestCase):
             ), [HttpOpeningCandidate(record_id, socket.accepted_ns)])
             self.assertEqual(reopened.history("synthetic", bookmarked_only=True)[0].id, record_id)
             self.assertEqual(reopened.annotation(record_id), Annotation("Synthetic QA note 🐞", True))
+
+    def test_v8_encrypted_project_migrates_and_keeps_saved_filters_private(self) -> None:
+        fixture = exchange(b"stored synthetic exchange")
+        with closing(Project(self.path, password=self.password)) as writer:
+            record_id = writer.append(fixture)
+            with writer._db:
+                writer._db.execute("DROP TABLE history_filters")
+                writer._db.execute("PRAGMA user_version = 8")
+
+        with closing(Project(self.path, create=False, password=self.password)) as migrated:
+            self.assertEqual(migrated._db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+            self.assertEqual(migrated.get(record_id), fixture)
+            self.assertEqual(migrated.history_filters(), [])
+            saved = migrated.save_history_filter("Synthetic encrypted filter", "zażółć with query", status_class=2)
+
+        ciphertext = self.path.read_bytes()
+        self.assertNotIn(saved.name.encode(), ciphertext)
+        self.assertNotIn(saved.query.encode(), ciphertext)
+        with closing(Project(self.path, create=False, password=self.password)) as reopened:
+            self.assertEqual(reopened.history_filters(), [saved])
 
     def test_encrypted_wal_preserves_reader_snapshot_and_batch_rollback(self) -> None:
         initial = exchange(b"older synthetic capture")

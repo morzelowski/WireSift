@@ -21,7 +21,9 @@ from wiresift.model import (
 )
 from wiresift.packet_archive import PacketArchive, TcpEndpointPair
 from wiresift.project import (
-    APPLICATION_ID, HTTP_OPENING_CANDIDATE_LIMIT, NOTE_LIMIT, SCHEMA_VERSION, Project, ProjectFormatError,
+    APPLICATION_ID, HISTORY_FILTER_LIMIT, HISTORY_FILTER_NAME_LIMIT, HISTORY_FILTER_QUERY_LIMIT,
+    HTTP_OPENING_CANDIDATE_LIMIT, NOTE_LIMIT, SCHEMA_VERSION, HistoryFilterConflict, HistoryFilterLimit,
+    Project, ProjectFormatError, SavedHistoryFilter,
 )
 
 
@@ -64,6 +66,7 @@ CLIENT_SOCKET = HttpClientSocket("127.0.0.1:61000", "127.0.0.1:8000", EXCHANGE.s
 
 
 def drop_http_socket_schema(database: sqlite3.Connection) -> None:
+    database.execute("DROP TABLE history_filters")
     database.execute("DROP INDEX exchanges_http_opening")
     for column in ("client_endpoint", "listener_endpoint", "accepted_ns"):
         database.execute(f"ALTER TABLE exchanges DROP COLUMN {column}")
@@ -605,6 +608,7 @@ class ProjectTest(unittest.TestCase):
         with closing(Project(self.path)) as project:
             record_id = project.append(sample)
             with project._db:
+                project._db.execute("DROP TABLE history_filters")
                 project._db.execute("DROP INDEX exchanges_http_opening")
                 project._db.execute("PRAGMA user_version = 7")
             malformed = project.append(replace(sample, client_socket=replace(CLIENT_SOCKET, client_endpoint=oversized)))
@@ -639,6 +643,143 @@ class ProjectTest(unittest.TestCase):
                 self.assertEqual(migrated.http_opening_candidates(*query), [
                     HttpOpeningCandidate(record_id, CLIENT_SOCKET.accepted_ns),
                 ])
+
+    def test_v8_migration_rolls_back_new_table_and_preserves_http_index(self) -> None:
+        sample = replace(EXCHANGE, client_socket=CLIENT_SOCKET)
+        with closing(Project(self.path)) as project:
+            record_id = project.append(sample)
+            with project._db:
+                project._db.execute("DROP TABLE history_filters")
+                project._db.execute("PRAGMA user_version = 8")
+
+        create = Project._create_history_filter_table
+
+        def fail_after_table(project: Project) -> None:
+            create(project)
+            raise sqlite3.OperationalError("synthetic migration failure")
+
+        with patch.object(Project, "_create_history_filter_table", fail_after_table):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "synthetic migration failure"):
+                Project(self.path, create=False)
+        with closing(sqlite3.connect(self.path)) as legacy:
+            self.assertEqual(legacy.execute("PRAGMA user_version").fetchone()[0], 8)
+            self.assertIsNone(legacy.execute("SELECT 1 FROM sqlite_schema WHERE name = 'history_filters'").fetchone())
+
+        with patch.object(Project, "_add_http_opening_candidates_index", side_effect=AssertionError("v8 index exists")):
+            with closing(Project(self.path, create=False)) as migrated:
+                self.assertEqual(migrated._db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+                self.assertEqual(migrated.history_filters(), [])
+                self.assertEqual(migrated.get(record_id), sample)
+                socket = sample.client_socket
+                self.assertEqual(migrated.http_opening_candidates(
+                    socket.client_endpoint, socket.listener_endpoint, socket.accepted_ns,
+                ), [HttpOpeningCandidate(record_id, socket.accepted_ns)])
+                saved = migrated.save_history_filter("Migrated filter", "zażółć")
+        with closing(Project(self.path, create=False)) as reopened:
+            self.assertEqual(reopened.history_filters(), [saved])
+
+    def test_saved_history_filters_reopen_apply_and_delete_stable_ids(self) -> None:
+        unavailable = replace(EXCHANGE, status=503)
+        with closing(Project(self.path)) as project:
+            chosen = project.append(unavailable)
+            project.append(unavailable)
+            other_status = project.append(EXCHANGE)
+            project.save_annotation(chosen, Annotation(bookmarked=True))
+            project.save_annotation(other_status, Annotation(bookmarked=True))
+            selected = project.save_history_filter("  Straße  ", "  ŻÓŁĆ  ", status_class=5, bookmarked_only=True)
+            bookmarks = project.save_history_filter("  日本語  ", "  ", bookmarked_only=True)
+            self.assertEqual(selected, SavedHistoryFilter(selected.id, "Straße", "ŻÓŁĆ", 5, True))
+            self.assertEqual(bookmarks, SavedHistoryFilter(bookmarks.id, "日本語", "", None, True))
+            with self.assertRaises(HistoryFilterConflict):
+                project.save_history_filter("STRASSE", "different query", status_class=1)
+
+        with closing(Project(self.path, create=False)) as reopened:
+            self.assertEqual(reopened.history_filters(), [selected, bookmarks])
+            rows = reopened.history(
+                selected.query, status_class=selected.status_class, bookmarked_only=selected.bookmarked_only,
+            )
+            self.assertEqual([row.id for row in rows], [chosen])
+            self.assertTrue(reopened.delete_history_filter(bookmarks.id))
+            replacement = reopened.save_history_filter(bookmarks.name, "")
+            self.assertGreater(replacement.id, bookmarks.id)
+            self.assertFalse(reopened.delete_history_filter(bookmarks.id))
+            self.assertEqual(reopened.history_filters(), [selected, replacement])
+
+    def test_saved_history_filter_validates_fields_without_partial_writes(self) -> None:
+        with closing(Project(self.path)) as project:
+            for name, query, status_class, bookmark in (
+                (" \t ", "", None, False), ("界" * (HISTORY_FILTER_NAME_LIMIT + 1), "", None, False),
+                ("filter", "界" * (HISTORY_FILTER_QUERY_LIMIT + 1), None, False), ("filter", "", True, False),
+                ("filter", "", 6, False), ("filter", "", 0, False), ("filter", "", None, 1),
+                ("bad\0name", "", None, False), ("filter", "bad\0query", None, False),
+                ("filter", "\ud800", None, False), (None, "", None, False), ("filter", b"query", None, False),
+            ):
+                with self.subTest(name=name, status_class=status_class, bookmark=bookmark), self.assertRaises(ValueError):
+                    project.save_history_filter(name, query, status_class=status_class, bookmarked_only=bookmark)
+            with self.assertRaises(ValueError):
+                project.delete_history_filter(True)
+            self.assertEqual(project.history_filters(), [])
+            maximum_name = "界" * HISTORY_FILTER_NAME_LIMIT
+            maximum_query = "🍐" * HISTORY_FILTER_QUERY_LIMIT
+            saved = project.save_history_filter(f" {maximum_name} ", f" {maximum_query} ")
+            self.assertEqual((saved.name, saved.query), (maximum_name, maximum_query))
+            self.assertEqual(project.history_filters(), [saved])
+
+    def test_saved_history_filters_reject_malformed_and_oversized_saved_rows(self) -> None:
+        with closing(Project(self.path)) as project:
+            saved = project.save_history_filter("Synthetic", "")
+            project._db.execute("PRAGMA ignore_check_constraints = ON")
+            for values in (
+                ("oversized" * (128 * 1024), "", None, 0), ("Synthetic", "oversized" * (128 * 1024), None, 0),
+                ("Synthetic", "x" * (HISTORY_FILTER_QUERY_LIMIT + 1), None, 0),
+                (" ", "", None, 0), ("Synthetic\0invalid", "", None, 0), ("Synthetic", b"wrong SQL type", None, 0),
+                ("Synthetic", "", 2.5, 0), ("Synthetic", "", None, b"wrong SQL type"),
+            ):
+                project._db.execute(
+                    "UPDATE history_filters SET name = ?, query = ?, status_class = ?, bookmarked_only = ? WHERE id = ?",
+                    (*values, saved.id),
+                )
+                with self.assertRaises(ProjectFormatError):
+                    project.history_filters()
+            project._db.execute(
+                "UPDATE history_filters SET name = ?, query = CAST(x'ff' AS TEXT), status_class = NULL, "
+                "bookmarked_only = 0 WHERE id = ?", (saved.name, saved.id),
+            )
+            with self.assertRaises(ProjectFormatError):
+                project.history_filters()
+
+    def test_saved_history_filter_writers_share_name_and_capacity_limits(self) -> None:
+        Project(self.path).close()
+
+        def run_pair(names):
+            barrier = Barrier(2)
+
+            def save(name):
+                with closing(Project(self.path, create=False)) as project:
+                    barrier.wait(timeout=5)
+                    try:
+                        project.save_history_filter(name, "")
+                    except (HistoryFilterConflict, HistoryFilterLimit) as failure:
+                        return type(failure)
+                    return SavedHistoryFilter
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                return list(pool.map(save, names))
+
+        self.assertCountEqual(run_pair(("Straße", "STRASSE")), [SavedHistoryFilter, HistoryFilterConflict])
+        with closing(Project(self.path, create=False)) as project:
+            for number in range(HISTORY_FILTER_LIMIT - 2):
+                project.save_history_filter(f"Filter {number}", "")
+        self.assertCountEqual(run_pair(("Last spot A", "Last spot B")), [SavedHistoryFilter, HistoryFilterLimit])
+        with closing(Project(self.path, create=False)) as project:
+            self.assertEqual(len(project.history_filters()), HISTORY_FILTER_LIMIT)
+            with self.assertRaises(HistoryFilterConflict):
+                project.save_history_filter("strasse", "")
+            project._db.execute(
+                "INSERT INTO history_filters (name, name_key, query, bookmarked_only) VALUES ('Extra', 'extra', '', 0)",
+            )
+            with self.assertRaises(ProjectFormatError):
+                project.history_filters()
 
     def test_bookmark_filter_combines_with_search_and_paginates_matching_rows(self) -> None:
         with closing(Project(self.path)) as project:

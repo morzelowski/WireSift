@@ -24,6 +24,8 @@ class ProjectHistoryReaderTest(unittest.TestCase):
 
     def test_search_filters_and_projects_only_approved_metadata(self) -> None:
         marker = "synthetic private evidence"
+        preset_name = "synthetic preset name"
+        preset_query = "synthetic private search text"
         exchange = replace(
             EXCHANGE, url=f"https://example.invalid/{marker}?token={marker}",
             request_headers=(("Authorization", marker),), response_headers=(("Set-Cookie", marker),),
@@ -32,6 +34,7 @@ class ProjectHistoryReaderTest(unittest.TestCase):
         with closing(Project(self.path)) as writer:
             identifier = writer.append(exchange)
             writer.save_annotation(identifier, Annotation(marker, True))
+            writer.save_history_filter(preset_name, preset_query, status_class=2, bookmarked_only=True)
             writer.append(replace(exchange, method=marker))
             writer.append(replace(exchange, method="post"))
             writer.append(replace(exchange, method="GET", status=404))
@@ -49,7 +52,9 @@ class ProjectHistoryReaderTest(unittest.TestCase):
                 }],
                 "next_before_id": None,
             })
-            self.assertNotIn(marker, json.dumps(reader.search()))
+            output = json.dumps(reader.search())
+            for private_value in (marker, preset_name, preset_query):
+                self.assertNotIn(private_value, output)
 
     def test_limits_scan_and_pagination_to_the_original_id_window(self) -> None:
         with closing(Project(self.path)) as writer:

@@ -39,7 +39,9 @@ Choose **Detach** in a traffic preview to give that direction its own resizable 
 
 WireSift restores previews left detached when it closed, with their last normal size. Opening a different project keeps the arrangement and clears the previous preview content. Saved positions are reused within confirmed work areas on Windows and the primary screen on macOS. The desktop places other windows. **View → Reset Traffic Layout** also recovers previews after a display change.
 
-In HTTP history, combine the status class with your search and bookmarks. Select **5xx** to show server error responses for the current search.
+Search HTTP history by method, URL or status. Combine the text search with a status class and bookmarks. Select **5xx** to show server error responses for the current search.
+
+Choose **Filters…** beside the HTTP status selector to name and save the current search text, status class and **Bookmarks only** setting. Select a saved filter and choose **Apply**, or press `Enter` in the list. Removing a saved filter leaves the current results in place. Saved filters belong to the project and are included in its encrypted copies.
 
 While you inspect a selected HTTP exchange or TCP connection, WireSift saves new records and keeps the current page visible. Choose **Show New Entries** to load the latest matching results.
 

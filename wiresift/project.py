@@ -10,7 +10,7 @@ from . import project_cipher
 from .model import (
     HTTP_METHODS, Annotation, Exchange, HistoryRow, HttpClientSocket, HttpExchangeMetrics,
     HttpExchangePreview, HttpMessagePreview, HttpOpeningCandidate, HttpTimelineTiming,
-    RelayConnection, RelayRow, TlsMetadata,
+    RelayConnection, RelayRow, SavedHistoryFilter, TlsMetadata,
 )
 from .packet_archive import (
     HTTP_SYN_AFTER_ACCEPT_NS, HTTP_SYN_BEFORE_ACCEPT_NS, SQLITE_INT_MAX, PacketArchive, is_http_opening_timestamp,
@@ -18,8 +18,11 @@ from .packet_archive import (
 from .project_cipher import ENCRYPTED_PROJECT_SUFFIX, ProjectEncryptionUnavailable, ProjectUnlockError
 
 APPLICATION_ID = 0x57534946  # WSIF
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 HISTORY_PAGE_SIZE = 500
+HISTORY_FILTER_NAME_LIMIT = 80
+HISTORY_FILTER_QUERY_LIMIT = 1024
+HISTORY_FILTER_LIMIT = 100
 HTTP_OPENING_CANDIDATE_LIMIT = 9
 NOTE_LIMIT = 4096
 PROJECT_ERRORS = (OSError, sqlite3.Error, ValueError, *project_cipher.SQLCIPHER_ERRORS)
@@ -77,6 +80,14 @@ _RELAY_COLUMNS = _RELAY_METADATA_COLUMNS + ", client_preview, upstream_preview"
 
 class ProjectFormatError(ValueError):
     """The file does not use a supported WireSift project format."""
+
+
+class HistoryFilterConflict(ValueError):
+    """A saved filter already uses this name."""
+
+
+class HistoryFilterLimit(ValueError):
+    """The project already contains the maximum number of saved filters."""
 
 
 def _project_backend(path: Path, password: str | None):
@@ -170,6 +181,7 @@ class Project:
             """)
             self._create_relay_table()
             self._create_annotation_table()
+            self._create_history_filter_table()
             self._add_exchange_columns(_TLS_EXCHANGE_COLUMNS)
             self._add_exchange_columns(_HTTP_CLIENT_SOCKET_COLUMNS)
             self.packet_archive.initialize()
@@ -207,6 +219,20 @@ class Project:
             CREATE INDEX bookmarked_exchanges ON exchange_annotations(exchange_id) WHERE bookmarked = 1
         """)
 
+    def _create_history_filter_table(self) -> None:
+        self._db.execute(f"""
+            CREATE TABLE history_filters (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL CHECK(
+                    typeof(name) = 'text' AND length(name) BETWEEN 1 AND {HISTORY_FILTER_NAME_LIMIT}),
+                name_key TEXT NOT NULL UNIQUE,
+                query TEXT NOT NULL CHECK(typeof(query) = 'text' AND length(query) <= {HISTORY_FILTER_QUERY_LIMIT}),
+                status_class INTEGER CHECK(status_class IS NULL OR
+                    (typeof(status_class) = 'integer' AND status_class BETWEEN 1 AND 5)),
+                bookmarked_only INTEGER NOT NULL CHECK(bookmarked_only IN (0, 1))
+            )
+        """)
+
     def _add_exchange_columns(self, columns: dict[str, str]) -> None:
         for column, declared_type in columns.items():
             self._db.execute(f"ALTER TABLE exchanges ADD COLUMN {column} {declared_type}")
@@ -224,6 +250,7 @@ class Project:
         self._db.execute(f"SELECT id, {_EXCHANGE_COLUMNS} FROM exchanges LIMIT 0")
         self._db.execute(f"SELECT id, {_RELAY_COLUMNS} FROM relay_connections LIMIT 0")
         self._db.execute("SELECT exchange_id, note, bookmarked FROM exchange_annotations LIMIT 0")
+        self._db.execute("SELECT id, name, name_key, query, status_class, bookmarked_only FROM history_filters LIMIT 0")
         self.packet_archive.validate()
 
     def _migrate(self) -> None:
@@ -258,7 +285,9 @@ class Project:
                     self.packet_archive.add_tcp_pair_index()
                 if version < 7:
                     self.packet_archive.add_http_opening_index()
-            self._add_http_opening_candidates_index()
+            if version < 8:
+                self._add_http_opening_candidates_index()
+            self._create_history_filter_table()
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def append(self, exchange: Exchange) -> int:
@@ -276,6 +305,70 @@ class Project:
                     bindings = tuple(chain.from_iterable(map(_exchange_values, group)))
                     self._db.execute(_INSERT_EXCHANGE_GROUPS[len(group) - 1], bindings)
 
+    def history_filters(self) -> list[SavedHistoryFilter]:
+        """List this project's saved HTTP filters in creation order."""
+        # Bound each value before SQLite converts it to a Python object, including malformed text.
+        rows = self._db.execute(
+            """
+            SELECT CASE WHEN typeof(id) = 'integer' AND id > 0 THEN id END,
+                   CASE WHEN typeof(name) = 'text' AND length(CAST(name AS BLOB)) <= ?
+                        THEN CAST(name AS BLOB) END,
+                   CASE WHEN typeof(query) = 'text' AND length(CAST(query AS BLOB)) <= ?
+                        THEN CAST(query AS BLOB) END,
+                   CASE WHEN status_class IS NULL THEN 0
+                        WHEN typeof(status_class) = 'integer' AND status_class BETWEEN 1 AND 5 THEN status_class END,
+                   CASE WHEN typeof(bookmarked_only) = 'integer' AND bookmarked_only IN (0, 1) THEN bookmarked_only END
+            FROM history_filters ORDER BY id LIMIT ?
+            """,
+            (4 * HISTORY_FILTER_NAME_LIMIT, 4 * HISTORY_FILTER_QUERY_LIMIT, HISTORY_FILTER_LIMIT + 1),
+        )
+        filters = []
+        for filter_id, raw_name, raw_query, status, bookmarked in rows:
+            if len(filters) == HISTORY_FILTER_LIMIT:
+                raise ProjectFormatError("The project contains too many saved history filters")
+            if None in (filter_id, raw_name, raw_query, status, bookmarked):
+                raise ProjectFormatError("A saved history filter has invalid fields")
+            try:
+                name, query = raw_name.decode(self._text_encoding), raw_query.decode(self._text_encoding)
+                if (not name or _history_filter_text(name, HISTORY_FILTER_NAME_LIMIT) != name
+                        or _history_filter_text(query, HISTORY_FILTER_QUERY_LIMIT) != query):
+                    raise ValueError
+            except ValueError:
+                raise ProjectFormatError("A saved history filter has invalid text") from None
+            filters.append(SavedHistoryFilter(filter_id, name, query, status or None, bool(bookmarked)))
+        return filters
+
+    def save_history_filter(
+        self, name: str, query: str, *, status_class: int | None = None, bookmarked_only: bool = False,
+    ) -> SavedHistoryFilter:
+        """Save a new HTTP filter without replacing a conflicting name."""
+        name = _history_filter_text(name, HISTORY_FILTER_NAME_LIMIT)
+        query = _history_filter_text(query, HISTORY_FILTER_QUERY_LIMIT)
+        if not name:
+            raise ValueError("A saved filter needs a name")
+        _validate_status_class(status_class)
+        if type(bookmarked_only) is not bool:
+            raise ValueError("The bookmark filter must be a boolean")
+        key = name.casefold()
+        with self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            if self._db.execute("SELECT 1 FROM history_filters WHERE name_key = ?", (key,)).fetchone() is not None:
+                raise HistoryFilterConflict("A saved filter already uses this name")
+            if self._db.execute("SELECT count(*) FROM history_filters").fetchone()[0] >= HISTORY_FILTER_LIMIT:
+                raise HistoryFilterLimit("The project already contains the maximum number of saved filters")
+            cursor = self._db.execute(
+                "INSERT INTO history_filters (name, name_key, query, status_class, bookmarked_only) VALUES (?, ?, ?, ?, ?)",
+                (name, key, query, status_class, bookmarked_only),
+            )
+            return SavedHistoryFilter(cursor.lastrowid, name, query, status_class, bookmarked_only)
+
+    def delete_history_filter(self, filter_id: int) -> bool:
+        if type(filter_id) is not int or not 1 <= filter_id <= SQLITE_INT_MAX:
+            raise ValueError("A saved filter requires a valid positive identifier")
+        with self._db:
+            cursor = self._db.execute("DELETE FROM history_filters WHERE id = ?", (filter_id,))
+            return cursor.rowcount == 1
+
     def history(
         self,
         query: str = "",
@@ -285,11 +378,10 @@ class Project:
         bookmarked_only: bool = False,
         status_class: int | None = None,
     ) -> list[HistoryRow]:
+        _validate_status_class(status_class)
         required = ["a.bookmarked = 1"] if bookmarked_only else []
         bounds: tuple[int, ...] = ()
         if status_class is not None:
-            if type(status_class) is not int or not 1 <= status_class <= 5:
-                raise ValueError("HTTP status class must be between 1 and 5")
             required.append("e.status BETWEEN ? AND ?")
             minimum = status_class * 100
             bounds = (minimum, minimum + 99)
@@ -602,6 +694,24 @@ def _relay_fields(row: sqlite3.Row) -> dict:
     fields["client_eof"] = bool(fields["client_eof"])
     fields["upstream_eof"] = bool(fields["upstream_eof"])
     return fields
+
+
+def _validate_status_class(status_class: int | None) -> None:
+    if status_class is not None and (type(status_class) is not int or not 1 <= status_class <= 5):
+        raise ValueError("HTTP status class must be between 1 and 5")
+
+
+def _history_filter_text(value: str, limit: int) -> str:
+    if not isinstance(value, str):
+        raise ValueError("Saved filter text must be a string")
+    value = value.strip()
+    if len(value) > limit or "\0" in value:
+        raise ValueError(f"Saved filter text can contain up to {limit} characters without NUL")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("Saved filter text must be valid Unicode") from None
+    return value
 
 
 def _history_filter(

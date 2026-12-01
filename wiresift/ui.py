@@ -26,6 +26,7 @@ from .desktop_theme import apply_desktop_theme
 from .diagnostic_ui import DiagnosticWindow
 from .diagnostics import DiagnosticLog, Event
 from .evidence_ui import open_evidence_preview
+from .history_filters_ui import SavedHistoryFiltersDialog
 from .l10n import (
     DATE_FORMATS, LANGUAGES, TRAFFIC_LAYOUT_DEFAULTS, DetachedPreviewState, configuration_path, load_language, load_theme,
     load_traffic_workspace, number, save_language, save_theme, save_traffic_layout, translate,
@@ -44,6 +45,7 @@ from .project import (
     ProjectEncryptionUnavailable,
     ProjectFormatError,
     ProjectUnlockError,
+    SavedHistoryFilter,
 )
 from .project_cipher import require_sqlcipher
 from .project_copy import ProjectCopyCancelled, ProjectCopyDurabilityError, create_encrypted_copy
@@ -251,7 +253,7 @@ class WireSiftApp:
 
         search = ttk.Frame(shell)
         search.grid(row=3, column=0, sticky="ew", pady=(10, 6))
-        search.columnconfigure(1, weight=1)
+        search.columnconfigure(2, weight=1)
         self._history_title = ttk.Label(search, style="Section.TLabel")
         self._history_title.grid(row=0, column=0, sticky="w", padx=(0, 12))
         self._search_label = ttk.Label(search, style="Muted.TLabel")
@@ -268,6 +270,8 @@ class WireSiftApp:
         self._status_filter = ttk.Combobox(self._status_controls, width=10, state="readonly", takefocus=True)
         self._status_filter.grid(row=0, column=1)
         self._status_filter.bind("<<ComboboxSelected>>", lambda _event: self._apply_search())
+        self._saved_filters_button = ttk.Button(self._status_controls, command=self._open_saved_history_filters)
+        self._saved_filters_button.grid(row=0, column=2, padx=(8, 0), sticky="e")
 
         self._capture_tabs = ttk.Notebook(shell)
         self._capture_tabs.grid(row=4, column=0, sticky="nsew")
@@ -526,7 +530,7 @@ class WireSiftApp:
             (self._new_button, "new"), (self._open_button, "open"), (self._origin_label, "origin"),
             (self._relay_target_label, "relay_target"),
             (self.annotation_button, "annotation"), (self._bookmark_filter, "bookmark_filter"),
-            (self._status_label, "status"),
+            (self._status_label, "status"), (self._saved_filters_button, "saved_filters_button"),
             (self._tls_ca_button, "tls_choose_ca"), (self._tls_reset_button, "tls_reset_ca"),
             (self.tls_details_button, "tls_details"),
             (self._client_button, "client_launch"),
@@ -736,7 +740,7 @@ class WireSiftApp:
                 if self._packet_window.window.winfo_exists():
                     self._packet_window.window.destroy()
                 self._packet_window = None
-            for name in ("message_inspector", "exchange_comparison", "evidence_preview"):
+            for name in ("message_inspector", "exchange_comparison", "evidence_preview", "saved_history_filters"):
                 if window := self.root.children.get(name):
                     window.destroy()
             self._comparison_base = None
@@ -1029,6 +1033,7 @@ class WireSiftApp:
             entry.configure(state="normal" if self._session is None else "disabled")
         self._history_title.configure(text=self.tr("relay_history" if self._relay_active else "history"))
         self._search_label.configure(text=self.tr("relay_search" if self._relay_active else "search"))
+        self._saved_filters_button.configure(state="normal" if self._project is not None else "disabled")
         self._view_menu.entryconfigure(1, state="normal" if not self._relay_active and self.history.selection() else "disabled")
         for widget in (self.annotation_button, self._bookmark_filter, self.tls_details_button, self._status_controls):
             if self._relay_active:
@@ -1208,6 +1213,8 @@ class WireSiftApp:
             return
         self._queries[self._relay_active] = self.search.get()
         self._relay_active = relay
+        if relay and (window := self.root.children.get("saved_history_filters")):
+            window.destroy()
         self.search.set(self._queries[relay])
         self._pages = [None]
         self._sync_capture_controls()
@@ -1221,8 +1228,11 @@ class WireSiftApp:
 
     def _focus_search_results(self, _event: tk.Event) -> str:
         refresh = self._apply_search if self._search_job is not None else self._refresh_history
-        if not refresh():
-            return "break"
+        if refresh():
+            self._focus_history_results()
+        return "break"
+
+    def _focus_history_results(self) -> None:
         tree = self.relay_history if self._relay_active else self.history
         rows = tree.selection() or tree.get_children()
         if rows:
@@ -1231,17 +1241,61 @@ class WireSiftApp:
             tree.focus(row)
             tree.selection_set(row)
             tree.see(row)
-        return "break"
+        else:
+            self._search_entry.focus_set()
+
+    def _open_saved_history_filters(self) -> None:
+        project = self._project
+        if project is None or self._relay_active:
+            return
+        if window := self.root.children.get("saved_history_filters"):
+            window.lift()
+            return
+        current = (self.search.get(), max(0, self._status_filter.current()) or None, self.bookmarked_only.get())
+
+        def closed(applied: bool) -> None:
+            if self._project is project and not self._relay_active:
+                if applied:
+                    self._focus_history_results()
+                else:
+                    self._saved_filters_button.focus_set()
+
+        def apply(preset: SavedHistoryFilter) -> bool:
+            return self._project is project and not self._relay_active and self._apply_saved_history_filter(preset)
+
+        SavedHistoryFiltersDialog(self.root, partial(translate, self.language), project, current, apply, closed)
+
+    def _apply_saved_history_filter(self, preset: SavedHistoryFilter) -> bool:
+        previous = (self.search.get(), self._status_filter.current(), self.bookmarked_only.get())
+        pages = self._pages
+        pending_search = self._search_job is not None
+        self.search.set(preset.query)
+        self._status_filter.current(preset.status_class or 0)
+        self.bookmarked_only.set(preset.bookmarked_only)
+        if self._apply_search(keep_pending_on_error=True):
+            if self._notice == "history_error":
+                self._show_notice(None)
+            return True
+        query, status, bookmarked = previous
+        self.search.set(query)
+        self._status_filter.current(max(0, status))
+        self.bookmarked_only.set(bookmarked)
+        self._pages = pages
+        if not pending_search:
+            self._cancel_search()
+        return False
 
     def _schedule_search(self, *_args: str) -> None:
-        if self._search_job is not None:
-            self.root.after_cancel(self._search_job)
+        self._cancel_search()
         self._search_job = self.root.after(120, self._apply_search)
 
-    def _apply_search(self, *, keep_pending_on_error: bool = False) -> bool:
+    def _cancel_search(self) -> None:
         if self._search_job is not None:
             self.root.after_cancel(self._search_job)
-        self._search_job = None
+            self._search_job = None
+
+    def _apply_search(self, *, keep_pending_on_error: bool = False) -> bool:
+        self._cancel_search()
         self._pages = [None]
         return self._refresh_history(keep_pending_on_error=keep_pending_on_error)
 

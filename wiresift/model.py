@@ -87,6 +87,15 @@ class HistoryRow:
 
 
 @dataclass(frozen=True, slots=True)
+class SavedHistoryFilter:
+    id: int
+    name: str
+    query: str
+    status_class: int | None
+    bookmarked_only: bool
+
+
+@dataclass(frozen=True, slots=True)
 class Annotation:
     note: str = ""
     bookmarked: bool = False
