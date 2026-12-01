@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import queue
-import sqlite3
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from .model import Exchange, RelayConnection
-from .project import Project
+from .project import PROJECT_ERRORS, Project
 from .proxy import Proxy
 from .relay import Relay
 
@@ -31,8 +30,12 @@ class CaptureStatus:
 
 
 class CaptureSession:
-    def __init__(self, path: Path, target: str, *, relay: bool = False, ca_file: Path | None = None):
+    def __init__(
+        self, path: Path, target: str, *, relay: bool = False,
+        ca_file: Path | None = None, password: str | None = None,
+    ):
         self._path = path
+        self._password = password
         self._pending: queue.Queue[Exchange | RelayConnection] = queue.Queue(maxsize=128)
         self._listener = Relay(target, self._record) if relay else Proxy(target, self._record, ca_file=ca_file)
         self._finished = threading.Event()
@@ -113,10 +116,12 @@ class CaptureSession:
         project = None
         try:
             try:
-                project = Project(self._path, create=False)
-            except (OSError, sqlite3.Error, ValueError):
+                project = Project(self._path, create=False, password=self._password)
+            except PROJECT_ERRORS:
                 with self._lock:
                     self._writer_failed = True
+            finally:
+                self._password = None
             while not self._finished.is_set() or not self._pending.empty():
                 try:
                     exchange = self._pending.get(timeout=0.1)
@@ -134,7 +139,7 @@ class CaptureSession:
                     else:
                         assert batch is not None
                         project.append_http_batch(batch)
-                except (OSError, sqlite3.Error, ValueError):
+                except PROJECT_ERRORS:
                     with self._lock:
                         self._failed += count
                         self._writer_failed = True

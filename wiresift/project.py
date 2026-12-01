@@ -5,12 +5,15 @@ from collections.abc import Sequence
 from itertools import chain
 from pathlib import Path
 
+from . import project_cipher
 from .model import Annotation, Exchange, HistoryRow, RelayConnection, RelayRow, TlsMetadata
+from .project_cipher import ENCRYPTED_PROJECT_SUFFIX, ProjectEncryptionUnavailable, ProjectUnlockError
 
 APPLICATION_ID = 0x57534946  # WSIF
 SCHEMA_VERSION = 4
 HISTORY_PAGE_SIZE = 500
 NOTE_LIMIT = 4096
+PROJECT_ERRORS = (OSError, sqlite3.Error, ValueError, *project_cipher.SQLCIPHER_ERRORS)
 _SQL_BATCH_LIMIT = 32
 
 _BASE_EXCHANGE_COLUMNS = (
@@ -47,8 +50,17 @@ class ProjectFormatError(ValueError):
 class Project:
     """A thread-owned connection to a persistent capture project."""
 
-    def __init__(self, path: Path, *, create: bool = True) -> None:
+    def __init__(self, path: Path, *, create: bool = True, password: str | None = None) -> None:
         path = Path(path).absolute()
+        self.encrypted = path.suffix.casefold() == ENCRYPTED_PROJECT_SUFFIX
+        backend = sqlite3
+        phrase = None
+        if self.encrypted:
+            phrase = project_cipher.key_phrase(password)
+            backend = project_cipher.require_sqlcipher()
+        elif password is not None:
+            raise ProjectFormatError("An encrypted project requires the encrypted project file extension")
+
         created = False
         if create:
             try:
@@ -59,9 +71,18 @@ class Project:
                 os.close(descriptor)
                 created = True
 
-        self._db = sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=1.0)
+        self._db = backend.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=1.0)
         try:
-            self._db.row_factory = sqlite3.Row
+            if phrase is not None:
+                try:
+                    project_cipher.configure_encryption(self._db, phrase)
+                    if not created and self._db.execute("PRAGMA application_id").fetchone() != (APPLICATION_ID,):
+                        raise ProjectUnlockError("The encrypted project could not be unlocked")
+                except backend.DatabaseError:
+                    if not created:
+                        raise ProjectUnlockError("The encrypted project could not be unlocked") from None
+                    raise
+            self._db.row_factory = backend.Row
             self._db.execute("PRAGMA trusted_schema = OFF")
             self._db.execute("PRAGMA foreign_keys = ON")
             self._db.execute("PRAGMA synchronous = FULL")

@@ -29,6 +29,12 @@ Open an existing project directly with `python3 -m wiresift path/to/project.wire
 
 The listener forwards to exactly one configured loopback origin. The HTTP view records forwarded headers and bounded body previews. A project may contain sensitive local traffic. Store it in a private location and copy it only after closing the application.
 
+## Store an encrypted project
+
+In a build with the supported SQLCipher runtime, choose **Project → New Encrypted Project**, use the `.wiresiftx` suffix, and set a passphrase. Capture, search, note, bookmark and reopen work inside the encrypted project. Keep the passphrase in a private place and use **Open Project** to unlock the file. Close the project before copying it. The application stores the project and its transactional data as authenticated ciphertext.
+
+Existing `.wiresift` projects continue to open in their original SQLite format. The [encryption guide](docs/encryption.md) describes the runtime check, development verification and backup boundary.
+
 ## Capture from a chosen program
 
 Start capture for a local HTTP origin, then select **Launch client**. Choose **Program**, browse to the executable and enter any arguments with one argument per line. The selected client must support HTTP proxy settings from its environment. This launch uses the currently displayed loopback route.

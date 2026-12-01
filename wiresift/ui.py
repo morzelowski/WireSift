@@ -18,7 +18,17 @@ from .diagnostic_ui import DiagnosticWindow
 from .diagnostics import DiagnosticLog, Event
 from .l10n import DATE_FORMATS, LANGUAGES, MESSAGES, configuration_path, load_language, number, save_language
 from .model import Annotation, Exchange, HistoryRow, RelayRow
-from .project import NOTE_LIMIT, Project, ProjectFormatError
+from .project import (
+    ENCRYPTED_PROJECT_SUFFIX,
+    NOTE_LIMIT,
+    PROJECT_ERRORS,
+    Project,
+    ProjectEncryptionUnavailable,
+    ProjectFormatError,
+    ProjectUnlockError,
+)
+from .project_cipher import require_sqlcipher
+from .project_unlock_ui import request_passphrase
 from .proxy import TrustAnchorError
 
 PAGE_SIZE = 200
@@ -43,6 +53,7 @@ class WireSiftApp:
         self._language = tk.StringVar(root, load_language())
         self._project: Project | None = None
         self._path: Path | None = None
+        self._project_password: str | None = None
         self._session: CaptureSession | None = None
         self._session_is_relay = False
         self._relay_active = False
@@ -301,9 +312,11 @@ class WireSiftApp:
         self._support_menu.entryconfigure(0, label=self.tr("diagnostics"))
         self._project_menu.delete(0, "end")
         for key, suffix, action in (
-            ("new", "N", self.new_project), ("open", "O", self.open_project), ("close", "W", self.close)
+            ("new", "N", self.new_project), ("open", "O", self.open_project),
+            ("encrypted_new", "", lambda: self.new_project(encrypted=True)), ("close", "W", self.close),
         ):
-            self._project_menu.add_command(label=self.tr(key), accelerator=self._shortcut + suffix, command=action)
+            accelerator = self._shortcut + suffix if suffix else ""
+            self._project_menu.add_command(label=self.tr(key), accelerator=accelerator, command=action)
         self._capture_tabs.tab(0, text=self.tr("http_tab"), underline=0)
         self._capture_tabs.tab(1, text=self.tr("relay_tab"), underline=0)
         for widget, key in (
@@ -322,7 +335,7 @@ class WireSiftApp:
             self.history.heading(column, text=self.tr(column))
         for column in RELAY_COLUMNS:
             self.relay_history.heading(column, text=self.tr(column))
-        self._project_label.configure(text=self._path.name if self._path else self.tr("project_none"))
+        self._show_project_label()
         self._sync_capture_controls()
         self._render_status()
         self._refresh_history()
@@ -346,17 +359,30 @@ class WireSiftApp:
             self._notice_label.grid()
 
     def _file_types(self) -> list[tuple[str, str]]:
-        return [(self.tr("project_type"), f"*{PROJECT_SUFFIX}"), (self.tr("all_files"), "*")]
+        return [
+            (self.tr("project_type"), f"*{PROJECT_SUFFIX}"),
+            (self.tr("encrypted_type"), f"*{ENCRYPTED_PROJECT_SUFFIX}"),
+            (self.tr("all_files"), "*"),
+        ]
 
-    def new_project(self) -> None:
+    def new_project(self, *, encrypted: bool = False) -> None:
         if self._stopping:
             return
+        if encrypted:
+            try:
+                require_sqlcipher()
+            except ProjectEncryptionUnavailable:
+                self._show_notice("encrypted_unavailable")
+                return
+        suffix = ENCRYPTED_PROJECT_SUFFIX if encrypted else PROJECT_SUFFIX
         path = filedialog.asksaveasfilename(
-            parent=self.root, title=self.tr("project_new"), defaultextension=PROJECT_SUFFIX,
+            parent=self.root, title=self.tr("encrypted_new" if encrypted else "project_new"), defaultextension=suffix,
             filetypes=self._file_types(), confirmoverwrite=False,
         )
         if path:
             filename = Path(path)
+            if encrypted and filename.suffix.casefold() != ENCRYPTED_PROJECT_SUFFIX:
+                filename = filename.with_name(filename.name + ENCRYPTED_PROJECT_SUFFIX)
             if filename.exists():
                 self._show_notice("project_exists")
                 return
@@ -371,22 +397,35 @@ class WireSiftApp:
 
     def _open_path(self, path: Path, *, create: bool = False) -> None:
         def open_when_ready() -> None:
+            password = None
             try:
-                new_project = Project(path, create=create)
+                if path.suffix.casefold() == ENCRYPTED_PROJECT_SUFFIX:
+                    require_sqlcipher()
+                    password = request_passphrase(self.root, self.tr, create=create)
+                    if password is None:
+                        return
+                new_project = Project(path, create=create, password=password)
+            except ProjectEncryptionUnavailable:
+                self._show_notice("encrypted_unavailable")
+                return
+            except ProjectUnlockError:
+                self._show_notice("encrypted_unlock_failed")
+                return
             except ProjectFormatError:
                 self._show_notice("project_invalid")
                 return
-            except (OSError, sqlite3.Error):
+            except PROJECT_ERRORS:
                 self._show_notice("project_error")
                 return
             if self._project is not None:
                 self._project.close()
             self._project = new_project
             self._path = path
+            self._project_password = password
             self._ca_file = None
             self._client_source = None
             self._status = CaptureStatus()
-            self._project_label.configure(text=path.name)
+            self._show_project_label()
             self._show_notice(None)
             self._pages = [None]
             self._queries = {False: "", True: ""}
@@ -405,6 +444,15 @@ class WireSiftApp:
 
         self._stop_capture(open_when_ready)
 
+    def _show_project_label(self) -> None:
+        if self._path is None:
+            title = self.tr("project_none")
+        elif self._project is not None and self._project.encrypted:
+            title = self.tr("encrypted_project_label", name=self._path.name)
+        else:
+            title = self._path.name
+        self._project_label.configure(text=title)
+
     def _toggle_capture(self, *, relay: bool = False) -> None:
         if self._session is not None:
             self._stop_capture()
@@ -414,7 +462,9 @@ class WireSiftApp:
             try:
                 target = self.relay_destination.get() if relay else self.origin.get()
                 ca_file = self._ca_file if not relay and self._https_origin else None
-                session = CaptureSession(self._path, target.strip(), relay=relay, ca_file=ca_file)
+                session = CaptureSession(
+                    self._path, target.strip(), relay=relay, ca_file=ca_file, password=self._project_password,
+                )
                 port = session.start()
             except TrustAnchorError:
                 self._record_diagnostic(Event.PROXY_CONFIG_INVALID)
@@ -521,6 +571,7 @@ class WireSiftApp:
             state = "disabled" if self._stopping else "normal"
             button.configure(state=state)
             self._project_menu.entryconfigure(index, state=state)
+        self._project_menu.entryconfigure(2, state="disabled" if self._stopping else "normal")
         self._refresh_tls_controls()
         self._refresh_client_controls()
 
@@ -719,7 +770,7 @@ class WireSiftApp:
                     rows = self._project.relay_history(query, **filters)
                 else:
                     rows = self._project.history(query, bookmarked_only=self.bookmarked_only.get(), **filters)
-        except (OSError, sqlite3.Error):
+        except PROJECT_ERRORS:
             self._show_notice("history_error")
             return
         self._next_page = rows[PAGE_SIZE - 1].id if len(rows) > PAGE_SIZE else None
@@ -764,7 +815,7 @@ class WireSiftApp:
             if self._project is not None and selected:
                 load = self._project.get_relay if relay else self._project.get
                 record = load(int(selected[0]))
-        except (OSError, sqlite3.Error):
+        except PROJECT_ERRORS:
             self._show_notice("history_error")
         if not relay:
             self.annotation_button.configure(state="normal" if isinstance(record, Exchange) else "disabled")
@@ -800,7 +851,7 @@ class WireSiftApp:
             existing.destroy()
         try:
             exchange = self._project.get(int(selected[0]))
-        except (OSError, sqlite3.Error):
+        except PROJECT_ERRORS:
             self._show_notice("history_error")
             return
         if exchange is None or exchange.tls is None:
@@ -836,7 +887,7 @@ class WireSiftApp:
         exchange_id = int(selection[0])
         try:
             annotation = project.annotation(exchange_id)
-        except (OSError, sqlite3.Error):
+        except PROJECT_ERRORS:
             self._show_notice("history_error")
             return
         window = tk.Toplevel(self.root, name="annotation")
@@ -866,7 +917,7 @@ class WireSiftApp:
             except ValueError:
                 error.configure(text=self.tr("note_limit", maximum=number(self.language, NOTE_LIMIT)))
                 return
-            except (OSError, sqlite3.Error, LookupError):
+            except (*PROJECT_ERRORS, LookupError):
                 error.configure(text=self.tr("note_failed"))
                 return
             window.destroy()
@@ -925,6 +976,7 @@ class WireSiftApp:
             self._reap_clients()
             if self._project is not None:
                 self._project.close()
+            self._project_password = None
             if self._diagnostic_log is not None:
                 self._diagnostic_log.close()
             self.root.destroy()
