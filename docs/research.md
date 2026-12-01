@@ -96,6 +96,12 @@ For each trial, log WireSift commit, OS, locale, scenario seed, task time, actio
 
 Prototype two differentiators after the first capture-to-reopen flow is verified. For the cross-layer timeline, use a local service with a slow response and a known TCP gap in a synthetic capture. Ask users to distinguish server wait from a transport gap and measure the time and wrong turns against switching between a conventional proxy history and packet viewer. For a redacted project bookmark, mix two similar QA failures in one project and measure the time to open the intended exchange and the rate of context errors after transfer. Add saved working views only if repeated tasks reveal a measurable benefit.
 
+### Desktop workflow findings
+
+- The prototype rebuilds history rows when a batch arrives. The next live-history test should keep a row and text selection in the inspector while enough new records arrive to move that row beyond the newest page. Preserve the active review and provide a keyboard-accessible action to show new records. [WireSift workspace](../wiresift/ui.py) · [Burp HTTP history](https://portswigger.net/burp/documentation/desktop/tools/proxy/http-history)
+- The current inspector uses two side-by-side text previews. Test a full-width detail view with separate headers and body preview, a keyboard control for request and response, and focus returned to the originating history row on close. Verify the supported screen readers on installed builds. [Burp message editor](https://portswigger.net/burp/documentation/desktop/tools/message-editor) · [Desktop accessibility guidance](https://www.w3.org/TR/wcag2ict-22/)
+- A status class should filter response codes and combine with text and bookmarks. The desktop regression searches `/jobs/500` where a `200` and multiple `5xx` responses share the path, then selects `5xx` and verifies selection, pagination, and locale changes. [WireSift desktop smoke](../tests/gui_smoke.py) · [Burp history filtering](https://portswigger.net/burp/documentation/desktop/tools/proxy/http-history/filter-settings)
+
 ## Candidate benchmarks and release thresholds
 
 Register fixture version, output schema, target OS and architecture, and thresholds before collecting comparisons. The following candidate bars apply to a declared reference desktop. Pin them with the hardware and fixtures before the first formal run. Use deterministic synthetic inputs on an owned loopback service.
