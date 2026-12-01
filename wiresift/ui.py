@@ -113,6 +113,7 @@ class WireSiftApp:
         self._relay_active = False
         self._settings_active = False
         self._settings_return_focus: tk.Misc | None = None
+        self._workspace_focus_generation = 0
         self._active_workspace = tk.IntVar(root, 0)
         self._show_http_details = tk.BooleanVar(root, True)
         self._show_resources = tk.BooleanVar(root, False)
@@ -494,6 +495,7 @@ class WireSiftApp:
             self._details_toggle.focus_set()
 
     def _toggle_resources(self, *, take_focus: bool = True) -> None:
+        self._workspace_focus_generation += 1
         if self._show_resources.get():
             self._history_return_focus = self.root.focus_get()
             if self._search_job is not None:
@@ -514,12 +516,12 @@ class WireSiftApp:
         self.root.after_idle(self._traffic_splitters["http_history"], None)
         if take_focus:
             if self._resources_active:
-                self._resource_map.focus_tree()
+                focus = self._resource_map.tree
             else:
                 focus = self._history_return_focus
                 if focus not in (self.history, self._search_entry):
                     focus = self.history if self.history.selection() else self._search_entry
-                focus.focus_set()
+            self._schedule_workspace_focus(0, focus)
         if not self._show_resources.get():
             self._history_return_focus = None
 
@@ -1495,15 +1497,21 @@ class WireSiftApp:
             self._inspect()
         if was_settings:
             focus, self._settings_return_focus = self._settings_return_focus, None
-            self.root.after_idle(self._restore_workspace_focus, workspace, None if switched_traffic else focus)
+            self._schedule_workspace_focus(workspace, None if switched_traffic else focus)
         elif switched_traffic and self._resources_active:
             self._resource_map.focus_tree()
 
-    def _restore_workspace_focus(self, workspace: int, focus: tk.Misc | None) -> None:
+    def _schedule_workspace_focus(self, workspace: int, focus: tk.Misc | None) -> None:
+        self._workspace_focus_generation += 1
+        self.root.after_idle(self._restore_workspace_focus, workspace, focus, self._workspace_focus_generation)
+
+    def _restore_workspace_focus(self, workspace: int, focus: tk.Misc | None, generation: int) -> None:
+        if generation != self._workspace_focus_generation or self._capture_tabs.index("current") != workspace:
+            return
         # Packing the history toolbar can take a second idle layout pass.
         if focus is not None and focus.winfo_exists() and not focus.winfo_viewable():
             self.root.update_idletasks()
-        if self._capture_tabs.index("current") != workspace:
+        if generation != self._workspace_focus_generation or self._capture_tabs.index("current") != workspace:
             return
         if (focus is not None and focus not in (self.root, self._capture_tabs) and focus.winfo_exists()
                 and focus.winfo_viewable() and focus.winfo_toplevel() is self.root):
@@ -1571,8 +1579,12 @@ class WireSiftApp:
         if self._settings_active:
             self._settings_return_focus = self._search_entry
             self._close_proxy_settings()
-        else:
+        elif self._search_entry.winfo_viewable():
+            self._workspace_focus_generation += 1
             self._search_entry.focus_set()
+        else:
+            workspace = self._capture_tabs.index("current")
+            self._schedule_workspace_focus(workspace, self._search_entry)
         self._search_entry.selection_range(0, "end")
         return "break"
 

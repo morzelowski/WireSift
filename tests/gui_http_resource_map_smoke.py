@@ -175,6 +175,11 @@ def browse_resources(path: Path) -> None:
 
         press_space(desktop, app._resources_toggle)
         desktop.until(lambda: panel.selected_exchange == latest and app._resources_active, "reopen same map selection")
+        root.focus_get().event_generate(f"<{modifier}-f>")
+        desktop.until(lambda: not app._resources_active and root.focus_get() == app._search_entry,
+                      "Find History returns directly from the map to the search field")
+        press_space(desktop, app._resources_toggle)
+        desktop.until(lambda: panel.selected_exchange == latest and app._resources_active, "map selection survives Find History")
         open_project(desktop, replacement)
         assert not tree.exists(str(latest)) and panel.selected_exchange is None
         assert PRIMARY_BODY.decode() not in app.response_text.get("1.0", "end")
