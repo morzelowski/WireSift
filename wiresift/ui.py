@@ -28,7 +28,7 @@ from .diagnostics import DiagnosticLog, Event
 from .evidence_ui import open_evidence_preview
 from .history_filters_ui import SavedHistoryFiltersDialog
 from .l10n import (
-    DATE_FORMATS, LANGUAGES, TRAFFIC_LAYOUT_DEFAULTS, DetachedPreviewState, configuration_path, load_language, load_theme,
+    DATE_FORMATS, LANGUAGES, THEMES, TRAFFIC_LAYOUT_DEFAULTS, DetachedPreviewState, configuration_path, load_language, load_theme,
     load_traffic_workspace, number, save_language, save_theme, save_traffic_layout, translate,
 )
 from .message_inspector import open_message_inspector, recorded_header_text
@@ -188,7 +188,7 @@ class WireSiftApp:
         self._preview_menu_index = self._view_menu.index(tk.END)
         self._view_menu.add_command(command=self._reset_traffic_layout)
         self._reset_layout_menu_index = self._view_menu.index(tk.END)
-        for theme in ("light", "dark"):
+        for theme in THEMES:
             self._appearance_menu.add_radiobutton(value=theme, variable=self._theme, command=self._change_theme)
         self._support_menu.add_command(command=self._open_diagnostics)
         for tag, name in LANGUAGES.items():
@@ -512,8 +512,8 @@ class WireSiftApp:
             self._preview_menu.entryconfigure(index, label=self.tr(key))
             preview.translate()
         self._update_exchange_actions()
-        self._appearance_menu.entryconfigure(0, label=self.tr("theme_light"))
-        self._appearance_menu.entryconfigure(1, label=self.tr("theme_dark"))
+        for index, theme in enumerate(THEMES):
+            self._appearance_menu.entryconfigure(index, label=self.tr(f"theme_{theme}"))
         self._support_menu.entryconfigure(0, label=self.tr("diagnostics"))
         self._project_menu.delete(0, "end")
         for key, suffix, action in (

@@ -19,7 +19,8 @@ from .catalogs import de, fr, pt_br
 from .preview_geometry import WindowPlacement
 
 LANGUAGES = {"en": "English", "pl": "Polski", "de": "Deutsch", "fr": "Français", "pt-BR": "Português (Brasil)"}
-_THEMES = ("light", "dark")
+THEMES = ("light", "dark", "graphite")
+DEFAULT_THEME = "dark"
 TRAFFIC_SPLIT_SCALE = 1000
 TRAFFIC_LAYOUT_DEFAULTS = {
     "http_history": 580,
@@ -55,8 +56,9 @@ MESSAGES = {
         "preview_detached": "In a separate window",
         "preview_window": "WireSift — {name}",
         "traffic_layout_error": "The traffic layout changed for this session. It could not be saved.",
-        "theme_light": "Light",
-        "theme_dark": "Dark",
+        "theme_light": "Light Violet",
+        "theme_dark": "Dark Violet",
+        "theme_graphite": "Graphite",
         "project_none": "Choose a project to save captured traffic.",
         "project_type": "WireSift projects",
         "all_files": "All files",
@@ -423,8 +425,9 @@ MESSAGES = {
         "preview_detached": "W osobnym oknie",
         "preview_window": "WireSift — {name}",
         "traffic_layout_error": "Układ paneli ruchu zmieniono w tej sesji. Nie udało się go zapisać.",
-        "theme_light": "Jasny",
-        "theme_dark": "Ciemny",
+        "theme_light": "Jasny fiolet",
+        "theme_dark": "Ciemny fiolet",
+        "theme_graphite": "Grafit",
         "project_none": "Wybierz projekt, w którym zapiszesz przechwycony ruch.",
         "project_type": "Projekty WireSift",
         "all_files": "Wszystkie pliki",
@@ -831,7 +834,7 @@ def load_language() -> str:
 
 def load_theme() -> str:
     theme = _load_preference(_appearance_path(), "theme")
-    return theme if isinstance(theme, str) and theme in _THEMES else "light"
+    return theme if isinstance(theme, str) and theme in THEMES else DEFAULT_THEME
 
 
 def _write_preferences(path: Path, data: dict[str, object]) -> None:
@@ -984,7 +987,7 @@ def save_language(language: str) -> None:
 
 
 def save_theme(theme: str) -> None:
-    if theme not in _THEMES:
+    if theme not in THEMES:
         raise ValueError("Unsupported appearance theme")
     _save_preference(_appearance_path(), "theme", theme)
 

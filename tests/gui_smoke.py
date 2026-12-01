@@ -20,7 +20,7 @@ from tkinter import ttk
 from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
 from tests.http_fixture import SyntheticOrigin as SyntheticOrigin
 from wiresift.desktop_theme import PALETTES, SASH_THICKNESS
-from wiresift.l10n import LANGUAGES, number
+from wiresift.l10n import LANGUAGES, THEMES, number
 from wiresift.model import Annotation, Exchange
 from wiresift.project import Project
 from wiresift.proxy import PREVIEW_LIMIT
@@ -126,6 +126,11 @@ class Desktop:
 def record_project(path: Path):
     with closing(Desktop()) as desktop, patch("wiresift.ui.PAGE_SIZE", 2):
         app = desktop.app
+        initial = PALETTES["dark"]
+        assert app._theme.get() == "dark" and desktop.root.cget("background") == initial.canvas
+        if desktop.root.tk.call("tk", "windowingsystem") == "x11":
+            assert app._http_history_menu.cget("activebackground") == initial.menu_active
+            assert app._appearance_menu.cget("selectcolor") == initial.ink
         with patch("wiresift.ui.filedialog.asksaveasfilename", return_value=str(path)):
             app._new_button.invoke()
         with serve_origin() as origin, ThreadPoolExecutor(max_workers=1) as clients:
@@ -859,8 +864,9 @@ def check_captured_inspector(desktop: Desktop, row: str):
     app = desktop.app
     window, messages, request, response = open_inspector(desktop, lambda: app._view_menu.invoke(1))
     style = ttk.Style(desktop.root)
-    for index, name in enumerate(("light", "dark", "light")):
-        app._appearance_menu.invoke(index % 2)
+    assert set(THEMES) == set(PALETTES)
+    for name in (*THEMES, "light"):
+        app._appearance_menu.invoke(THEMES.index(name))
         palette = PALETTES[name]
         assert desktop.root.cget("background") == window.cget("background") == palette.canvas
         assert app.response_text.cget("background") == request.nametowidget("panes.body.content").cget("background") == palette.surface
@@ -868,6 +874,11 @@ def check_captured_inspector(desktop: Desktop, row: str):
         assert style.lookup("TCheckbutton", "indicatorforeground", ("selected",)) == palette.accent_ink
         assert style.lookup("TCombobox", "background", ("active",)) == palette.hover
         assert style.lookup("Treeview", "background", ("selected",)) == palette.accent
+        assert style.lookup("TNotebook.Tab", "foreground", ("selected",)) == palette.accent
+        if desktop.root.tk.call("tk", "windowingsystem") == "x11":
+            assert app._view_menu.cget("background") == palette.surface
+            assert app._http_history_menu.cget("activebackground") == palette.menu_active
+            assert app._appearance_menu.cget("selectcolor") == palette.ink
         sash_style = f"{request.nametowidget('panes').cget('style')}.Horizontal.Sash"
         grip_options = style.element_options("Sash.hgrip")
         if "gripcount" in grip_options:

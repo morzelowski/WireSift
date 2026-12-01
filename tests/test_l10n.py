@@ -57,7 +57,7 @@ class LocalizationTest(unittest.TestCase):
             appearance = path.with_name("appearance.json")
             path.write_text('{"language": "pl", "example": ["żółć"]}', encoding="utf-8")
             with patch("wiresift.l10n.configuration_path", return_value=path):
-                self.assertEqual(load_theme(), "light")
+                self.assertEqual(load_theme(), "dark")
                 save_theme("dark")
                 self.assertEqual(load_language(), "pl")
                 save_language("pt-BR")
@@ -69,21 +69,24 @@ class LocalizationTest(unittest.TestCase):
             self.assertEqual(json.loads(appearance.read_text(encoding="utf-8")), {"theme": "light"})
             self.assertEqual(set(path.parent.iterdir()), {path, appearance})
 
-    def test_theme_defaults_to_light_when_preference_is_missing_or_invalid(self):
+    def test_theme_defaults_to_dark_when_preference_is_missing_or_invalid(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "preferences.json"
             appearance = path.with_name("appearance.json")
             with patch("wiresift.l10n.configuration_path", return_value=path):
-                self.assertEqual(load_theme(), "light")
+                self.assertEqual(load_theme(), "dark")
                 self.assertFalse(appearance.exists())
                 for data in ('{', '"dark"', '{"theme": ["dark"]}', '{"theme": "automatic"}'):
                     with self.subTest(data=data):
                         appearance.write_text(data, encoding="utf-8")
-                        self.assertEqual(load_theme(), "light")
-                save_theme("dark")
+                        self.assertEqual(load_theme(), "dark")
+                for theme in ("light", "dark", "graphite"):
+                    with self.subTest(theme=theme):
+                        save_theme(theme)
+                        self.assertEqual(load_theme(), theme)
                 with self.assertRaises(ValueError):
                     save_theme("automatic")
-                self.assertEqual(load_theme(), "dark")
+                self.assertEqual(load_theme(), "graphite")
 
     def test_failed_preference_write_preserves_the_existing_file(self):
         with tempfile.TemporaryDirectory() as directory:

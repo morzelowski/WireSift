@@ -1,4 +1,4 @@
-"""Light and dark palettes for the Tk desktop workspace."""
+"""Violet and graphite palettes for the Tk desktop workspace."""
 
 from __future__ import annotations
 
@@ -22,18 +22,24 @@ class Palette:
     selection: str
     selection_ink: str
     alert: str
+    menu_active: str
 
 
 PALETTES = {
     "light": Palette(
-        canvas="#f3f6fa", surface="#ffffff", control="#e9eff6", hover="#dce6f1", border="#c6d3e2",
-        ink="#142338", muted="#4c6078", accent="#1857a8", accent_hover="#124584", accent_ink="#ffffff",
-        selection="#d7e8ff", selection_ink="#143763", alert="#9b233d",
+        canvas="#f7f4fc", surface="#ffffff", control="#eee8f8", hover="#e4d9f5", border="#b6a8c9",
+        ink="#221831", muted="#574668", accent="#6337b4", accent_hover="#4f2499", accent_ink="#ffffff",
+        selection="#7958be", selection_ink="#ffffff", alert="#942742", menu_active="#9988b8",
     ),
     "dark": Palette(
-        canvas="#101722", surface="#192333", control="#233147", hover="#30435b", border="#40536d",
-        ink="#edf4ff", muted="#b5c4d7", accent="#83bdff", accent_hover="#a4cfff", accent_ink="#081d39",
-        selection="#294f79", selection_ink="#f3f8ff", alert="#ff9bb1",
+        canvas="#15121e", surface="#1d1929", control="#292338", hover="#342b48", border="#615574",
+        ink="#f4eeff", muted="#c2b2d6", accent="#ad91fb", accent_hover="#c6b3ff", accent_ink="#201437",
+        selection="#9777d2", selection_ink="#180d28", alert="#ffa1ba", menu_active="#735f90",
+    ),
+    "graphite": Palette(
+        canvas="#121419", surface="#1a1d24", control="#272b34", hover="#343945", border="#646b79",
+        ink="#eff2f8", muted="#b7becd", accent="#bdabed", accent_hover="#d0c2f4", accent_ink="#222034",
+        selection="#9589b8", selection_ink="#171422", alert="#ff9cb0", menu_active="#6d677f",
     ),
 }
 RESIZABLE_PANES_STYLE = "Resizable.TPanedwindow"
@@ -103,7 +109,10 @@ def apply_desktop_theme(root: tk.Tk, theme: str) -> None:
     style.map("Inspector.TEntry", fieldbackground=[("readonly", palette.control)])
     style.configure("TNotebook", borderwidth=0, tabmargins=(0, 0, 0, 0))
     style.configure("TNotebook.Tab", padding=(14, 6), borderwidth=1, background=palette.control)
-    style.map("TNotebook.Tab", background=[("selected", palette.surface), ("active", palette.hover)])
+    style.map(
+        "TNotebook.Tab", background=[("selected", palette.surface), ("active", palette.hover)],
+        foreground=[("selected", palette.accent)],
+    )
     style.configure("TLabelframe", background=palette.canvas, borderwidth=1, relief="solid")
     style.configure("TLabelframe.Label", background=palette.canvas, foreground=palette.ink)
     style.configure("TPanedwindow", sashthickness=5, background=palette.canvas)
@@ -147,6 +156,16 @@ def apply_desktop_theme(root: tk.Tk, theme: str) -> None:
     ):
         root.option_add(f"*TCombobox*Listbox.{option}", value)
     root.option_add("*Toplevel.background", palette.canvas)
+    menu_options = {}
+    if root.tk.call("tk", "windowingsystem") == "x11":
+        menu_resources = {
+            "background": palette.surface, "foreground": palette.ink, "activeBackground": palette.menu_active,
+            "activeForeground": palette.ink, "disabledForeground": palette.muted,
+            "selectColor": palette.ink,
+        }
+        for option, value in menu_resources.items():
+            root.option_add(f"*Menu.{option}", value)
+        menu_options = {resource.lower(): value for resource, value in menu_resources.items()}
 
     def update_combobox_list(path: str) -> None:
         if root.tk.call("winfo", "class", path) == "Listbox":
@@ -168,6 +187,8 @@ def apply_desktop_theme(root: tk.Tk, theme: str) -> None:
             )
         elif isinstance(widget, ttk.Combobox):
             update_combobox_list(str(widget))
+        elif isinstance(widget, tk.Menu) and menu_options:
+            widget.configure(**menu_options)
         for child in widget.winfo_children():
             update_widgets(child)
 

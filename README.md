@@ -31,7 +31,7 @@ Use **View → Find in History**, `⌘F` on macOS, or `Ctrl+F` on Windows and Li
 
 Right-click an HTTP history row, or Control-click it on macOS, to inspect it, edit its note or bookmark, compare exchanges, preview redacted evidence, or find related TCP traffic. With the history table focused, use `Shift+F10` to open the same menu for the selected row.
 
-Choose **View → Appearance → Light** or **Dark** to change the workspace and inspector together. WireSift remembers the selection for the next launch.
+Choose **Dark Violet**, **Light Violet**, or **Graphite** under **View → Appearance** to change the workspace and inspector together. Dark Violet is the default. WireSift remembers the theme you choose for later launches.
 
 In the HTTP and TCP Relay tabs, drag the divider below the history to give the table or previews more space. Drag the divider between the two previews to adjust their widths. To resize with the keyboard, Tab to a divider and press the arrow keys along its axis. WireSift remembers the proportions for each tab across launches. Use **View → Reset Traffic Layout** to restore both tabs to their defaults and dock any separate previews.
 
