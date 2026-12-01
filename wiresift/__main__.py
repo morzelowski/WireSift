@@ -25,7 +25,14 @@ def main() -> None:
     checks.add_argument(
         "--check-native-capture", action="store_true", help="verify Rust HTTP capture using a disposable loopback origin",
     )
+    checks.add_argument("--mcp-stdio", action="store_true", help="serve the local read-only MCP tool over stdio")
     args = parser.parse_args()
+    if args.mcp_stdio:
+        if args.project is not None:
+            parser.error("--mcp-stdio selects the project through the desktop approval window")
+        from .mcp_app import run_stdio
+
+        raise SystemExit(run_stdio())
     if args.check_project_encryption:
         if args.project is not None:
             parser.error("--check-project-encryption uses a disposable project")
