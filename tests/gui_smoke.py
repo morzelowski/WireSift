@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 import faulthandler
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -44,7 +45,7 @@ class Desktop:
             time.sleep(0.01)
         raise AssertionError(f"Timed out waiting for {description}")
 
-    def inspect_exchange(self):
+    def inspect_exchange(self, *, select=True):
         def matching_row():
             history = self.app.history
             for row in history.get_children():
@@ -56,7 +57,10 @@ class Desktop:
             return None
 
         self.until(matching_row, "POST 201 entry in history")
-        self.app.history.selection_set(matching_row())
+        if select:
+            self.app.history.selection_set(matching_row())
+        else:
+            assert self.app.history.selection() == (matching_row(),)
         self.until(
             lambda: REQUEST_BODY.decode() in self.app.request_text.get("1.0", "end"),
             "request body in the inspector",
@@ -65,6 +69,22 @@ class Desktop:
             lambda: RESPONSE_BODY.decode() in self.app.response_text.get("1.0", "end"),
             "response body in the inspector",
         )
+
+    def search_with_keyboard(self, query, history, *, matches):
+        entry = self.app._search_entry
+        self.root.focus_force()
+        self.app._view_menu.invoke(0)
+        self.until(lambda: self.root.focus_get() == entry, "search field focus")
+        entry.delete(0, "end")
+        entry.insert(0, query)
+        entry.event_generate("<Return>")
+        if matches:
+            self.until(lambda: self.root.focus_get() == history, "history table focus")
+            assert history.selection() == (history.get_children()[0],)
+            assert history.focus() == history.selection()[0]
+        else:
+            assert not history.get_children()
+            assert self.root.focus_get() == entry
 
     def close(self):
         if not self.root.tk.call("info", "commands", "."):
@@ -96,10 +116,21 @@ def reopen_project(path: Path):
     with closing(Desktop()) as desktop:
         with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
             desktop.app._open_button.invoke()
-        desktop.app.search.set("no-such-fixture")
-        desktop.until(lambda: not desktop.app.history.get_children(), "nonmatching search")
-        desktop.app.search.set("inventory-check")
-        desktop.inspect_exchange()
+        desktop.search_with_keyboard("no-such-fixture", desktop.app.history, matches=False)
+        desktop.search_with_keyboard("inventory-check", desktop.app.history, matches=True)
+        desktop.inspect_exchange(select=False)
+        (selected,) = desktop.app.history.selection()
+        desktop.app._view_menu.invoke(0)
+        entry = desktop.app._search_entry
+        desktop.until(lambda: desktop.root.focus_get() == entry, "search field focus before a read error")
+        with patch("wiresift.project.Project.history", side_effect=sqlite3.OperationalError("synthetic read error")):
+            entry.delete(0, "end")
+            entry.insert(0, "different-query")
+            entry.event_generate("<Return>")
+        assert entry.get() == "different-query"
+        assert desktop.root.focus_get() == entry
+        assert desktop.app._notice == "history_error"
+        assert desktop.app.history.selection() == (selected,)
     print("Reopened the project in a fresh process, searched history, and inspected both bodies.")
 
 

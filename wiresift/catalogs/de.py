@@ -3,6 +3,8 @@ MESSAGES = {
     "new": "Neues Projekt…",
     "open": "Projekt öffnen…",
     "close": "Fenster schließen",
+    "view": "Ansicht",
+    "find_history": "Im Verlauf suchen",
     "language": "Sprache",
     "project_none": "Wählen Sie ein Projekt, um den aufgezeichneten Datenverkehr zu speichern.",
     "project_type": "WireSift-Projekte",

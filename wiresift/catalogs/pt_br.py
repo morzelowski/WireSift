@@ -5,6 +5,8 @@ MESSAGES = {
     "new": "Novo projeto…",
     "open": "Abrir projeto…",
     "close": "Fechar janela",
+    "view": "Exibir",
+    "find_history": "Buscar no histórico",
     "language": "Idioma",
     "project_none": "Escolha um projeto para salvar o tráfego capturado.",
     "project_type": "Projetos do WireSift",

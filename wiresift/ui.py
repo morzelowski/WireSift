@@ -144,11 +144,14 @@ class WireSiftApp:
     def _build(self) -> None:
         self._menu = tk.Menu(self.root, tearoff=False)
         self._project_menu = tk.Menu(self._menu, tearoff=False)
+        self._view_menu = tk.Menu(self._menu, tearoff=False)
         self._language_menu = tk.Menu(self._menu, tearoff=False)
         self._support_menu = tk.Menu(self._menu, tearoff=False)
         self._menu.add_cascade(menu=self._project_menu)
+        self._menu.add_cascade(menu=self._view_menu)
         self._menu.add_cascade(menu=self._language_menu)
         self._menu.add_cascade(menu=self._support_menu)
+        self._view_menu.add_command(command=self._focus_search)
         self._support_menu.add_command(command=self._open_diagnostics)
         for tag, name in LANGUAGES.items():
             self._language_menu.add_radiobutton(
@@ -216,6 +219,8 @@ class WireSiftApp:
         self._search_entry = ttk.Entry(search, textvariable=self.search, width=25)
         self._search_entry.grid(row=1, column=2, sticky="ew", ipady=3)
         self._search_entry.bind("<Escape>", lambda _event: self.search.set(""))
+        self._search_entry.bind("<Return>", self._focus_search_results)
+        self._search_entry.bind("<KP_Enter>", self._focus_search_results)
 
         self._capture_tabs = ttk.Notebook(shell)
         self._capture_tabs.grid(row=4, column=0, sticky="nsew")
@@ -330,8 +335,10 @@ class WireSiftApp:
 
     def _translate(self) -> None:
         self._menu.entryconfigure(0, label=self.tr("project"))
-        self._menu.entryconfigure(1, label=self.tr("language"))
-        self._menu.entryconfigure(2, label=self.tr("support"))
+        self._menu.entryconfigure(1, label=self.tr("view"))
+        self._menu.entryconfigure(2, label=self.tr("language"))
+        self._menu.entryconfigure(3, label=self.tr("support"))
+        self._view_menu.entryconfigure(0, label=self.tr("find_history"), accelerator=self._shortcut + "F")
         self._support_menu.entryconfigure(0, label=self.tr("diagnostics"))
         self._project_menu.delete(0, "end")
         for key, suffix, action in (
@@ -948,9 +955,23 @@ class WireSiftApp:
         self._sync_capture_controls()
         self._refresh_history()
 
-    def _focus_search(self, _event: tk.Event) -> str:
+    def _focus_search(self, _event: tk.Event | None = None) -> str:
         self._search_entry.focus_set()
         self._search_entry.selection_range(0, "end")
+        return "break"
+
+    def _focus_search_results(self, _event: tk.Event) -> str:
+        refresh = self._apply_search if self._search_job is not None else self._refresh_history
+        if not refresh():
+            return "break"
+        tree = self.relay_history if self._relay_active else self.history
+        rows = tree.selection() or tree.get_children()
+        if rows:
+            row = rows[0]
+            tree.focus_set()
+            tree.focus(row)
+            tree.selection_set(row)
+            tree.see(row)
         return "break"
 
     def _schedule_search(self, *_args: str) -> None:
@@ -958,12 +979,12 @@ class WireSiftApp:
             self.root.after_cancel(self._search_job)
         self._search_job = self.root.after(120, self._apply_search)
 
-    def _apply_search(self) -> None:
+    def _apply_search(self) -> bool:
         if self._search_job is not None:
             self.root.after_cancel(self._search_job)
         self._search_job = None
         self._pages = [None]
-        self._refresh_history()
+        return self._refresh_history()
 
     def _older(self) -> None:
         if self._next_page is not None:
@@ -975,7 +996,7 @@ class WireSiftApp:
             self._pages.pop()
             self._refresh_history()
 
-    def _refresh_history(self) -> None:
+    def _refresh_history(self) -> bool:
         relay = self._relay_active
         tree = self.relay_history if relay else self.history
         query = self.search.get().strip()
@@ -994,7 +1015,7 @@ class WireSiftApp:
                     rows = self._project.history(query, bookmarked_only=self.bookmarked_only.get(), **filters)
         except PROJECT_ERRORS:
             self._show_notice("history_error")
-            return
+            return False
         self._next_page = rows[PAGE_SIZE - 1].id if len(rows) > PAGE_SIZE else None
         self._older_button.configure(state="normal" if self._next_page else "disabled")
         self._newer_button.configure(state="normal" if len(self._pages) > 1 else "disabled")
@@ -1004,7 +1025,7 @@ class WireSiftApp:
         self._empty_label.configure(text="" if rows else self.tr(empty_key))
         rows = rows[:PAGE_SIZE]
         if rows == self._visible_rows.get(relay) and self.language == self._rendered_language.get(relay):
-            return
+            return True
         self._visible_rows[relay] = rows
         self._rendered_language[relay] = self.language
         previous = tree.selection()
@@ -1028,6 +1049,7 @@ class WireSiftApp:
             tree.yview_moveto(viewport)
         else:
             self._inspect(relay=relay)
+        return True
 
     def _inspect(self, *, relay: bool = False) -> None:
         tree = self.relay_history if relay else self.history
