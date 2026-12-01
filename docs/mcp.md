@@ -1,0 +1,39 @@
+# Connect a local MCP client
+
+WireSift implements MCP revision `2026-07-28` over standard input and output. Choose a client that supports this revision and configure its local server command and arguments. [MCP stdio specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)
+
+| Installation | Command | Arguments |
+| --- | --- | --- |
+| macOS | `/Applications/WireSift.app/Contents/MacOS/WireSift` | `--mcp-stdio` |
+| Ubuntu or Debian | `/usr/bin/wiresift` | `--mcp-stdio` |
+| Windows | `WireSiftMCP.exe` in the installed WireSift folder, normally under `%LOCALAPPDATA%\Programs\WireSift` | `--mcp-stdio` |
+| Source checkout | A Python 3.12 or later executable that includes Tk, with the checkout as the working directory | `-m wiresift --mcp-stdio` |
+
+1. Connect the client from your graphical desktop session. The client can discover `search_http_history` before you authorize project access.
+2. Ask the client to search your HTTP history. In WireSift, select a `.wiresift` or `.wiresiftx` project and choose **Allow Read-Only Access**. Enter any project passphrase in the WireSift dialog. The displayed client name is self-reported.
+3. Keep the sharing window open while the client needs access. Select **Stop sharing** or close that window to end access. Disconnecting the client ends the same approval.
+
+## Tool contract
+
+`search_http_history` accepts optional `method`, `status`, `limit`, and `before_id`. The first successful call returns a `scope` tied to the approved project and client process. Include `scope` on later calls. For pagination, pass the previous result's `next_before_id` as `before_id`. A null cursor marks the final page. Approve access again for a new client process or project.
+
+The result contains the exchange ID, standard HTTP method, status, duration, and request and response sizes. The filters operate on this same metadata. WireSift shares up to 25 rows per request from the 10,000 most recent ID positions at approval, with a query deadline and an eight-call-per-second limit. The project reader uses SQLite or the supported SQLCipher runtime in read-only mode. Existing captures can continue writing while the client reads eligible committed records.
+
+## Verify client interoperability
+
+Use the official MCP Python SDK in a separate test environment. The full source smoke drives the real Tk consent window and substitutes the file picker result with a disposable project. Run it from a graphical session or prefix the command with `xvfb-run -a` on Linux. Add `--encrypted` when the test environment contains the supported SQLCipher runtime. [Python SDK 2.3.0](https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.3.0)
+
+```sh
+mcp_test=$(mktemp -d)
+python3 -m venv "$mcp_test"
+"$mcp_test/bin/python" -m pip install 'mcp==2.3.0'
+"$mcp_test/bin/python" -m tests.mcp_sdk_smoke
+```
+
+To verify discovery from an installed build, pass `--launcher` followed by the absolute path to the command in the platform table.
+
+## Development verification
+
+- Ubuntu 24.04 and Debian 13 ran the installed `/usr/bin/wiresift` in disposable emulated amd64 environments at `cf79025`. The SDK discovered the tool, exercised native consent and scope, and observed revocation. Debian also exercised wrong and correct passphrases with the installed SQLCipher add-on and verified the encrypted project file bytes before and after the read.
+- A local Apple Silicon development DMG at `cf79025` allowed the SDK to discover the tool from its copied installed executable. Source Aqua Tk verification exercised the full approval flow for both project types.
+- The Windows installer contains a separate console launcher and checks discovery over its standard streams. Verification of the new installer on Windows is a separate release check.
