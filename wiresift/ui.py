@@ -1160,8 +1160,8 @@ class WireSiftApp:
 
     def _open_message_inspector(self, _event: tk.Event | None = None) -> str:
         selection = self.history.selection()
-        project = self._project
-        if self._relay_active or project is None or not selection:
+        project, path = self._project, self._path
+        if self._relay_active or project is None or path is None or not selection:
             return "break"
         row_id = selection[0]
         try:
@@ -1174,8 +1174,10 @@ class WireSiftApp:
         if inspector := self.root.children.get("message_inspector"):
             inspector.destroy()
 
+        language = self.language
         open_message_inspector(
-            self.root, exchange, language=self.language, tr=self.tr,
+            self.root, exchange, project_name=path.name, exchange_id=row_id,
+            language=language, tr=partial(translate, language),
             on_close=lambda: self._return_to_history_selection(project, row_id),
         )
         return "break"

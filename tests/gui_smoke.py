@@ -5,6 +5,7 @@ from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
+import base64
 import faulthandler
 import os
 import sqlite3
@@ -634,6 +635,139 @@ def check_comparison_layouts(desktop: Desktop, selected: str):
     app._translate()
 
 
+def check_base64_transform(desktop: Desktop, path: Path):
+    app = desktop.app
+    (selected,) = app.history.selection()
+    exchange = app._project.get(int(selected))
+    payload = b"\x00\xff" + b"x" * (PREVIEW_LIMIT - 2)
+    sample = replace(
+        exchange, url="http://127.0.0.1:8000/synthetic/base64-complete",
+        request_preview=payload, request_bytes=len(payload), response_preview=b"/wAB", response_bytes=4,
+    )
+    incomplete = replace(
+        sample, url=sample.url + "-incomplete", request_bytes=len(payload) + 1,
+        response_preview=b"", response_bytes=8,
+    )
+    noncanonical = replace(
+        sample, url=sample.url + "-noncanonical", request_preview=b"Zh==", request_bytes=4,
+    )
+    fixture_path = path.with_name("base64-fixture.wiresift")
+    with closing(Project(fixture_path)) as fixture:
+        complete_id, incomplete_id, noncanonical_id = (
+            str(fixture.append(record)) for record in (sample, incomplete, noncanonical)
+        )
+    with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(fixture_path)):
+        app._open_button.invoke()
+
+    def inspect(row: str):
+        app.history.selection_set(row)
+        desktop.root.update()
+        return open_inspector(desktop, lambda: app._view_menu.invoke(1))
+
+    def transform_window(inspector, row: str, direction: str):
+        button = inspector.nametowidget("content.base64")
+        button.invoke()
+        window = inspector.nametowidget("base64_transform")
+        desktop.until(window.winfo_viewable, "visible Base64 transform")
+        assert window.title() == app.tr("base64_title")
+        assert window.nametowidget("content.source").get() == app.tr(
+            "base64_source", project=fixture_path.name, id=row, direction=app.tr(direction),
+        )
+        return window
+
+    inspector, messages, _, response = inspect(complete_id)
+    window = transform_window(inspector, complete_id, "request")
+    result = window.nametowidget("content.result.content")
+    assert result.cget("state") == "disabled" and result.get("1.0", "end-1c") == ""
+    window.nametowidget("content.actions.encode").invoke()
+    assert base64.b64decode(result.get("1.0", "end-1c"), validate=True) == payload
+    window.nametowidget("content.actions.decode").invoke()
+    assert result.get("1.0", "end-1c") == ""
+    assert window.nametowidget("content.notice").cget("text") == app.tr("base64_invalid")
+    assert window.nametowidget("content.result.mode").instate(("disabled",))
+    close = window.nametowidget("content.close")
+    close.focus_set()
+    desktop.until(lambda: desktop.root.focus_get() == close, "Base64 close focus")
+    close.event_generate("<Escape>")
+    desktop.until(lambda: not window.winfo_exists(), "Base64 window closed")
+    button = inspector.nametowidget("content.base64")
+    desktop.until(lambda: desktop.root.focus_get() == button, "inspector Base64 button focus restored")
+
+    messages.select(response)
+    window = transform_window(inspector, complete_id, "response")
+    window.nametowidget("content.actions.decode").invoke()
+    result = window.nametowidget("content.result.content")
+    assert result.get("1.0", "end-1c") == r"\xff\u0000\u0001"
+    mode = window.nametowidget("content.result.mode")
+    mode.current(1)
+    mode.event_generate("<<ComboboxSelected>>")
+    assert result.get("1.0", "end-1c") == "ff 00 01"
+    window.nametowidget("content.close").invoke()
+    inspector.nametowidget("content.close").invoke()
+    check_inspector_close(desktop, inspector, complete_id)
+    assert app._project.get(int(complete_id)) == sample
+
+    inspector, _, _, _ = inspect(noncanonical_id)
+    window = transform_window(inspector, noncanonical_id, "request")
+    window.nametowidget("content.actions.decode").invoke()
+    assert window.nametowidget("content.notice").cget("text") == app.tr("base64_invalid")
+    assert window.nametowidget("content.result.content").get("1.0", "end-1c") == ""
+    window.nametowidget("content.close").invoke()
+    inspector.nametowidget("content.close").invoke()
+    check_inspector_close(desktop, inspector, noncanonical_id)
+
+    inspector, messages, request, response = inspect(incomplete_id)
+    for tab, direction, size_key, values in (
+        (request, "request", "message_preview_truncated",
+         {"shown": number(app.language, len(payload)), "total": number(app.language, len(payload) + 1)}),
+        (response, "response", "message_preview_missing", {"total": number(app.language, 8)}),
+    ):
+        messages.select(tab)
+        window = transform_window(inspector, incomplete_id, direction)
+        assert window.nametowidget("content.original.size").cget("text") == app.tr(size_key, **values)
+        assert window.nametowidget("content.notice").cget("text") == app.tr("base64_incomplete")
+        for operation in ("encode", "decode"):
+            assert window.nametowidget(f"content.actions.{operation}").instate(("disabled",))
+        window.nametowidget("content.close").invoke()
+        desktop.root.update()
+    inspector.nametowidget("content.close").invoke()
+    check_inspector_close(desktop, inspector, incomplete_id)
+
+    original_language = app.language
+    for language in LANGUAGES:
+        app._language.set(language)
+        app._translate()
+        inspector, _, _, _ = inspect(noncanonical_id)
+        width, height = inspector.minsize()
+        inspector.geometry(f"{width}x{height}")
+        desktop.until(
+            lambda: (inspector.winfo_width(), inspector.winfo_height()) == (width, height),
+            f"minimum inspector geometry with Base64 button in {language}",
+        )
+        base64_button = inspector.nametowidget("content.base64")
+        close = inspector.nametowidget("content.close")
+        assert base64_button.winfo_rootx() + base64_button.winfo_width() <= close.winfo_rootx()
+
+        window = transform_window(inspector, noncanonical_id, "request")
+        width, height = window.minsize()
+        window.geometry(f"{width}x{height}")
+        window.nametowidget("content.actions.decode").invoke()
+        desktop.until(
+            lambda: (window.winfo_width(), window.winfo_height()) == (width, height),
+            f"minimum Base64 geometry in {language}",
+        )
+        for field in ("original.content", "notice", "result.content"):
+            panel = window.nametowidget(f"content.{field}")
+            assert panel.winfo_viewable() and panel.winfo_height() >= panel.winfo_reqheight() // 2
+            assert panel.winfo_rootx() + panel.winfo_width() <= window.winfo_rootx() + width
+        window.nametowidget("content.close").invoke()
+        desktop.root.update()
+        close.invoke()
+        check_inspector_close(desktop, inspector, noncanonical_id)
+    app._language.set(original_language)
+    app._translate()
+
+
 def reopen_project(path: Path):
     with closing(Desktop()) as desktop:
         with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
@@ -658,7 +792,8 @@ def reopen_project(path: Path):
         check_binary_inspector(desktop, selected, path)
         check_saved_comparison(desktop, path)
         check_large_comparison_ids(desktop, path)
-    print("Reopened the project, filtered HTTP history, inspected messages and compared saved exchanges by keyboard.")
+        check_base64_transform(desktop, path)
+    print("Reopened the project, inspected, compared and transformed saved HTTP messages.")
 
 
 def run_phase(phase, path: Path):
