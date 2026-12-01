@@ -8,9 +8,9 @@ import tkinter as tk
 from collections.abc import Callable
 from tkinter import ttk
 
-from .desktop_theme import INSPECTOR_PANES_STYLE, INSPECTOR_SASH_THICKNESS
 from .l10n import number
 from .model import HttpExchangePreview, HttpMessagePreview
+from .pane_layout import bind_splitter
 
 
 def visible_text(text: str, *, multiline: bool = True) -> str:
@@ -223,7 +223,7 @@ def _build_message(
             row=1, column=0, sticky="w", pady=(6, 0),
         )
 
-    panes = ttk.Panedwindow(page, name="panes", orient="vertical", takefocus=True, style=INSPECTOR_PANES_STYLE)
+    panes = ttk.Panedwindow(page, name="panes", orient="vertical")
     panes.grid(row=2, column=0, sticky="nsew", pady=(8, 0))
     header_section = ttk.LabelFrame(panes, name="headers", padding=6, text=tr("message_headers"))
     header_section.rowconfigure(0, weight=1)
@@ -244,7 +244,11 @@ def _build_message(
         row=0, column=1, columnspan=2, sticky="e", padx=(8, 0), pady=(0, 6),
     )
     body_text = preview_panel(body, tabs, row=1, height=4, content_columns=2)
-    _bind_message_sash(panes, header_text, body_text)
+    # Leave room for each pane's controls and about two lines of preview text.
+    bind_splitter(panes, lambda: (
+        header_section.winfo_reqheight() - header_text.winfo_reqheight() // 2,
+        body.winfo_reqheight() - body_text.winfo_reqheight() // 2,
+    ))
 
     def render(_event: tk.Event | None = None) -> None:
         set_preview_text(body_text, body_preview_text(message, language, tr, as_hex=mode.current() == 1))
@@ -253,38 +257,6 @@ def _build_message(
     if not message.body:
         mode.configure(state="disabled")
     render()
-
-
-def _bind_message_sash(panes: ttk.Panedwindow, headers: tk.Text, body: tk.Text) -> None:
-    def set_position(position: int) -> None:
-        # Leave room for each pane's controls and about two lines of preview text.
-        top = headers.master.winfo_reqheight() - headers.winfo_reqheight() // 2
-        bottom = body.master.winfo_reqheight() - body.winfo_reqheight() // 2
-        maximum = panes.winfo_height() - INSPECTOR_SASH_THICKNESS - bottom
-        if maximum >= top:
-            bounded = min(max(position, top), maximum)
-            if bounded != panes.sashpos(0):
-                panes.sashpos(0, bounded)
-
-    def nudge(delta: int) -> str:
-        set_position(panes.sashpos(0) + delta)
-        return "break"
-
-    def focus_sash(event: tk.Event) -> None:
-        if panes.identify(event.x, event.y) != "":
-            panes.focus_set()
-
-    def keep_previews_visible(_event: tk.Event) -> None:
-        set_position(panes.sashpos(0))
-
-    # Clamp the result of the native drag in the same event, before Tk lays out either pane.
-    widget_tag, class_tag, *remaining_tags = panes.bindtags()
-    panes.bindtags((class_tag, widget_tag, *remaining_tags))
-    panes.bind("<Up>", lambda _event: nudge(-16))
-    panes.bind("<Down>", lambda _event: nudge(16))
-    panes.bind("<ButtonPress-1>", focus_sash)
-    panes.bind("<B1-Motion>", keep_previews_visible)
-    panes.bind("<Configure>", keep_previews_visible)
 
 
 def preview_panel(

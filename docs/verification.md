@@ -35,6 +35,8 @@ The TCP reconstruction exercise imports a synthetic PCAPNG, closes and reopens t
 
 ## Friction observed and changes
 
+The main HTTP and TCP Relay workspaces use the same keyboard and mouse divider behavior as the separate HTTP inspector. The desktop smokes move both workspace dividers, exercise their size bounds and tab traversal, and check that the selected record and preview text survive while new local synthetic traffic is recorded. Installed assistive-technology checks cover a separate acceptance criterion. [HTTP smoke](../tests/gui_smoke.py) · [TCP relay smoke](../tests/gui_relay_smoke.py)
+
 The initial history pane filled most of the window, placing the body of a small response below the fold. The app now starts with more vertical space for the request and response panes and keeps the sash adjustable. Polish text rendered correctly in the distro Tk 8.6 window. Some glyphs displayed incorrectly in the available Tk 9.0.4 X11 runtime, so the Debian package and Linux GUI CI use distro Tk. The bookmark scenario verifies selection through language switches and restart. Search and transport selection of an identical application message await explicit connection links.
 
 

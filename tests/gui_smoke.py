@@ -18,9 +18,9 @@ from tkinter import ttk
 
 from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
 from tests.http_fixture import SyntheticOrigin as SyntheticOrigin
-from wiresift.desktop_theme import INSPECTOR_SASH_THICKNESS, PALETTES
+from wiresift.desktop_theme import PALETTES, SASH_THICKNESS
 from wiresift.l10n import LANGUAGES, number
-from wiresift.model import Annotation
+from wiresift.model import Annotation, Exchange
 from wiresift.project import Project
 from wiresift.proxy import PREVIEW_LIMIT
 from wiresift.ui import WireSiftApp
@@ -159,6 +159,7 @@ def check_live_history(desktop: Desktop, capture):
     desktop.root.update()
     body.tag_add("sel", "1.0", "1.4")
     body.focus_set()
+    check_traffic_resize(desktop, history, body, app.request_text)
     capture(3)
     assert history.get_children() == (second, first) and history.selection() == (second,)
     assert body.get("sel.first", "sel.last") == "HTTP"
@@ -274,20 +275,117 @@ def check_inspector_close(desktop: Desktop, window, row: str):
     assert history.focus() == row and history.selection() == (row,)
 
 
-def drag_inspector_sash(panes, distance, *, check_bounds=False):
-    x = panes.winfo_width() // 2
-    y = panes.sashpos(0) + 2
+def drag_sash(panes, distance, *, check_bounds=False):
+    horizontal = str(panes.cget("orient")) == "horizontal"
+    x = panes.sashpos(0) + 2 if horizontal else panes.winfo_width() // 2
+    y = panes.winfo_height() // 2 if horizontal else panes.sashpos(0) + 2
+    end_x, end_y = (x + distance, y) if horizontal else (x, y + distance)
     assert str(panes.identify(x, y)) == "0"
     panes.event_generate("<Motion>", x=x, y=y)
     assert panes.cget("cursor"), "The splitter did not show a resize cursor"
     panes.event_generate("<ButtonPress-1>", x=x, y=y)
-    panes.event_generate("<B1-Motion>", x=x, y=y + distance)
+    panes.event_generate("<B1-Motion>", x=end_x, y=end_y)
     if check_bounds:
         panes.update_idletasks()
         for path in ("headers.content", "body.content"):
             preview = panes.nametowidget(path)
             assert preview.winfo_viewable() and preview.winfo_height() >= preview.winfo_reqheight() // 2, path
-    panes.event_generate("<ButtonRelease-1>", x=x, y=y + distance)
+    panes.event_generate("<ButtonRelease-1>", x=end_x, y=end_y)
+
+
+def check_traffic_resize(desktop: Desktop, history: ttk.Treeview, preview: tk.Text, companion: tk.Text) -> None:
+    selected = history.selection()
+    selected_text = preview.get("sel.first", "sel.last")
+    stack, directions = history.master.master, preview.master.master
+    desktop.root.focus_force()
+
+    for panes, backward, forward in ((stack, "<Up>", "<Down>"), (directions, "<Left>", "<Right>")):
+        horizontal = str(panes.cget("orient")) == "horizontal"
+        first, second = map(panes.nametowidget, panes.panes())
+        before = panes.tk_focusPrev()
+        before.focus_set()
+        desktop.until(lambda: desktop.root.focus_get() == before, "focus before the traffic divider")
+        before.event_generate("<Tab>")
+        desktop.until(lambda: desktop.root.focus_get() == panes and panes.instate(("focus",)),
+                      "traffic divider keyboard focus")
+
+        position = panes.sashpos(0)
+        edge = second.winfo_x if horizontal else second.winfo_y
+        assert edge() - position == SASH_THICKNESS
+        panes.event_generate(backward)
+        desktop.until(lambda: panes.sashpos(0) < position, "traffic divider resized with an arrow key")
+        panes.event_generate(forward)
+        desktop.until(lambda: panes.sashpos(0) == position, "traffic divider restored with an arrow key")
+        drag_sash(panes, -16)
+        desktop.until(lambda: panes.sashpos(0) < position, "traffic divider resized by dragging")
+        assert desktop.root.focus_get() == panes
+
+        for distance in (-10_000, 10_000):
+            drag_sash(panes, distance)
+            desktop.root.update_idletasks()
+            assert first.winfo_viewable() and second.winfo_viewable()
+            if horizontal:
+                for body in (preview, companion):
+                    assert body.master.winfo_width() >= body.winfo_reqwidth()
+            else:
+                assert history.winfo_height() >= int(ttk.Style(history).lookup("Treeview", "rowheight")) * 2
+                assert preview.winfo_height() >= preview.winfo_reqheight() // 2
+        drag_sash(panes, position - panes.sashpos(0))
+        desktop.until(lambda: panes.sashpos(0) == position, "traffic divider restored by dragging")
+
+        after = panes.tk_focusNext()
+        panes.event_generate("<Tab>")
+        desktop.until(lambda: desktop.root.focus_get() == after, "Tab leaves the traffic divider")
+
+    companion.focus_set()
+    desktop.until(lambda: desktop.root.focus_get() == companion, "traffic preview keyboard focus")
+    positions = stack.sashpos(0), directions.sashpos(0)
+    companion.event_generate("<Down>")
+    companion.event_generate("<Left>")
+    assert (stack.sashpos(0), directions.sashpos(0)) == positions
+    assert history.selection() == selected and preview.get("sel.first", "sel.last") == selected_text
+    preview.focus_set()
+
+
+def check_narrow_traffic_labels(desktop: Desktop) -> None:
+    app = desktop.app
+    history = app.history
+    small = Exchange(0, 0, "POST", "http://127.0.0.1/synthetic/traffic-layout", 201, (), (), b"x", b"y", 1, 1)
+    total = 123_456_789_000
+    small_id = str(app._project.append(small))
+    large_id = str(app._project.append(replace(small, request_bytes=total, response_bytes=total)))
+    desktop.search_with_keyboard("traffic-layout", history, matches=True)
+    width, height = desktop.root.minsize()
+    original_geometry, original_language = desktop.root.geometry(), app.language
+    desktop.root.geometry(f"{width}x{height}")
+    desktop.until(lambda: (desktop.root.winfo_width(), desktop.root.winfo_height()) == (width, height),
+                  "minimum traffic workspace geometry")
+    directions = app.request_text.master.master
+    try:
+        for language in LANGUAGES:
+            app._language.set(language)
+            app._translate()
+            for distance in (-width, width):
+                history.selection_set(small_id)
+                desktop.root.update()
+                drag_sash(directions, distance)
+                desktop.root.update_idletasks()
+                history.selection_set(large_id)
+                expected = app.tr("inspect_size", shown="1", total=number(language, total))
+                desktop.until(lambda: app._response_size.cget("text") == expected,
+                              f"large selected response caption in {language}")
+                desktop.root.update_idletasks()
+                for label in (app._request_label, app._request_size, app._response_label, app._response_size):
+                    panel = label.master
+                    assert label.winfo_width() >= label.winfo_reqwidth(), (language, label.cget("text"))
+                    assert label.winfo_rootx() >= panel.winfo_rootx(), (language, label.cget("text"))
+                    assert label.winfo_rootx() + label.winfo_width() <= panel.winfo_rootx() + panel.winfo_width(), (
+                        language, label.cget("text"),
+                    )
+    finally:
+        app._language.set(original_language)
+        app._translate()
+        desktop.root.geometry(original_geometry)
 
 
 def check_inspector_resize(desktop: Desktop, page):
@@ -304,7 +402,7 @@ def check_inspector_resize(desktop: Desktop, page):
         lambda: desktop.root.focus_get() == panes and panes.instate(("focus",)),
         "message splitter keyboard focus",
     )
-    assert panes.nametowidget("body").winfo_y() - panes.sashpos(0) == INSPECTOR_SASH_THICKNESS
+    assert panes.nametowidget("body").winfo_y() - panes.sashpos(0) == SASH_THICKNESS
     header_height, body_height = headers.winfo_height(), body.winfo_height()
     panes.event_generate("<Down>")
     desktop.until(
@@ -316,7 +414,7 @@ def check_inspector_resize(desktop: Desktop, page):
         lambda: headers.winfo_height() == header_height and body.winfo_height() == body_height,
         "message splitter moved back up with the keyboard",
     )
-    drag_inspector_sash(panes, 16)
+    drag_sash(panes, 16)
     desktop.until(
         lambda: headers.winfo_height() > header_height and body.winfo_height() < body_height,
         "message splitter changed pane sizes by dragging",
@@ -463,8 +561,8 @@ def check_binary_inspector(desktop: Desktop, source: str, path: Path):
     assert body.winfo_viewable() and body.winfo_height() >= 45, "Body preview clipped at minimum window size"
     assert request.nametowidget("panes.body.mode").instate(("disabled",))
     panes = request.nametowidget("panes")
-    drag_inspector_sash(panes, panes.winfo_height(), check_bounds=True)
-    drag_inspector_sash(panes, -panes.winfo_height(), check_bounds=True)
+    drag_sash(panes, panes.winfo_height(), check_bounds=True)
+    drag_sash(panes, -panes.winfo_height(), check_bounds=True)
     with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
         app._open_button.invoke()
     desktop.until(lambda: not window.winfo_exists(), "old inspector closed on project reopen")
@@ -793,6 +891,7 @@ def reopen_project(path: Path):
         check_saved_comparison(desktop, path)
         check_large_comparison_ids(desktop, path)
         check_base64_transform(desktop, path)
+        check_narrow_traffic_labels(desktop)
     print("Reopened the project, inspected, compared and transformed saved HTTP messages.")
 
 

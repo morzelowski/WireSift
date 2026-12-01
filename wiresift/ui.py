@@ -32,6 +32,7 @@ from .message_inspector import open_message_inspector, recorded_header_text, set
 from .model import Annotation, HistoryRow, HttpExchangePreview, HttpMessagePreview, RelayRow
 from .packet_archive import ImportSummary, PacketImportCancelled
 from .packet_ui import PacketWindow
+from .pane_layout import bind_splitter
 from .project import (
     ENCRYPTED_PROJECT_SUFFIX,
     NOTE_LIMIT,
@@ -252,10 +253,12 @@ class WireSiftApp:
         http_panes.add(http_detail, weight=2)
         self._request_label, self._request_size, self.request_text = self._message_panel(http_detail)
         self._response_label, self._response_size, self.response_text = self._message_panel(http_detail)
+        self._bind_traffic_splitters(http_panes, http_detail, self.history, self.request_text, self.response_text)
         tcp_detail = ttk.Panedwindow(tcp_panes, orient="horizontal")
         tcp_panes.add(tcp_detail, weight=2)
         self._relay_client_label, self._relay_client_size, self.relay_client_text = self._message_panel(tcp_detail)
         self._relay_upstream_label, self._relay_upstream_size, self.relay_upstream_text = self._message_panel(tcp_detail)
+        self._bind_traffic_splitters(tcp_panes, tcp_detail, self.relay_history, self.relay_client_text, self.relay_upstream_text)
 
         paging = ttk.Frame(shell, padding=(0, 4))
         paging.grid(row=5, column=0, sticky="ew")
@@ -314,7 +317,6 @@ class WireSiftApp:
     ) -> tuple[ttk.Panedwindow, ttk.Treeview]:
         panes = ttk.Panedwindow(self._capture_tabs, orient="vertical")
         self._capture_tabs.add(panes)
-        panes.bind("<Map>", lambda _event: panes.after_idle(self._initial_sash, panes))
         panel = ttk.Frame(panes)
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(0, weight=1)
@@ -330,27 +332,36 @@ class WireSiftApp:
         return panes, history
 
     @staticmethod
-    def _initial_sash(panes: ttk.Panedwindow) -> None:
-        if panes.winfo_height() > 2 and not hasattr(panes, "_initial_sash_set"):
-            panes.sashpos(0, panes.winfo_height() * 58 // 100)
-            panes._initial_sash_set = True
+    def _bind_traffic_splitters(
+        stack: ttk.Panedwindow, directions: ttk.Panedwindow, history: ttk.Treeview, first: tk.Text, second: tk.Text,
+    ) -> None:
+        def stack_minimums() -> tuple[int, int]:
+            row_height = int(ttk.Style(history).lookup("Treeview", "rowheight"))
+            # Keep the table heading and two rows, and room for both preview headings and text.
+            table = history.winfo_reqheight() - (int(history.cget("height")) - 2) * row_height
+            preview = max(body.master.winfo_reqheight() - body.winfo_reqheight() // 2 for body in (first, second))
+            return table, preview
+
+        bind_splitter(stack, stack_minimums, initial_percent=58)
+        bind_splitter(directions, lambda: (first.winfo_reqwidth(), second.winfo_reqwidth()))
 
     def _message_panel(self, parent: ttk.Panedwindow) -> tuple[ttk.Label, ttk.Label, tk.Text]:
         panel = ttk.Frame(parent, padding=(0, 6, 0, 0))
         panel.columnconfigure(0, weight=1)
-        panel.rowconfigure(1, weight=1)
+        panel.rowconfigure(2, weight=1)
         parent.add(panel, weight=1)
         title = ttk.Label(panel, style="Section.TLabel")
-        title.grid(row=0, column=0, sticky="w", pady=(0, 6))
+        title.grid(row=0, column=0, columnspan=2, sticky="w")
         size = ttk.Label(panel, style="Muted.TLabel")
-        size.grid(row=0, column=0, sticky="e", pady=(0, 6), padx=(3, 10))
+        size.grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        panel.bind("<Configure>", lambda event: size.configure(wraplength=max(1, event.width - 4)))
         body = tk.Text(
             panel, wrap="word", state="disabled", width=22, height=9, padx=9, pady=8,
             relief="flat", font="TkFixedFont", highlightthickness=1,
         )
-        body.grid(row=1, column=0, sticky="nsew")
+        body.grid(row=2, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(panel, orient="vertical", command=body.yview)
-        scroll.grid(row=1, column=1, sticky="ns")
+        scroll.grid(row=2, column=1, sticky="ns")
         body.configure(yscrollcommand=scroll.set)
         return title, size, body
 

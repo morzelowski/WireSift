@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.gui_smoke import Desktop, run_phase
+from tests.gui_smoke import Desktop, check_traffic_resize, run_phase
 
 
 CLIENT_BYTES = b"synthetic relay request\n"
@@ -93,6 +93,7 @@ def record_project(path: Path):
                 inspect_flow(desktop, upstream)
                 (selected,) = app.relay_history.selection()
                 app.relay_client_text.tag_add("sel", "1.0", "1.9")
+                check_traffic_resize(desktop, app.relay_history, app.relay_client_text, app.relay_upstream_text)
                 capture()
                 desktop.until(app._show_new_button.winfo_viewable, "pending TCP history entries")
                 assert app.relay_history.get_children() == (selected,)
