@@ -119,3 +119,11 @@ Run `865eaaf626ed97fcf9e9dc0464abbf371b7c8dd2` repeats the baseline for `9d0d100
 The measured share of successful responses missing from storage moved from 8,230/19,307 (42.6%) to 0/19,205 (0.0%). Client failures moved from 837 to 726. The coalesced run reported 0 duplicate measured rows and 0 writer failures. Drop counters include warm-up, and missing rows use only the measured interval.
 
 At 250 requests/s the coalesced run persisted 6,000 of 6,000 successful responses with 0 client errors. Added p50 ranged +0.417 to +0.488 ms, p95 +0.374 to +1.279 ms, and p99 -11.137 to +0.605 ms. The 20-second engine RSS p95/peak was 24.35/24.36 MiB. The shared executor, fresh connections, short durations and client failures leave the commercial throughput, latency, persistence and soak criteria open. No Burp Suite Professional comparison is available.
+
+## Short macOS arm64 baseline
+
+The same harness and `baseline` profile ran on an Apple Silicon workstation at `2215849`, with CPython 3.12.10 and SQLite 3.49.1. The [aggregate JSON](../benchmarks/macos-arm64-baseline-v1.json) records the inputs, distributions, and reconciliation. The harness and application source matched the checkpoint. Packaging and documentation work in the checkout was outside the measured path.
+
+At 250 requests/s the app retained all 6,000 completed exchanges with zero client errors. Added paired p50 ranged from +0.101 to +0.365 ms, p95 from −2.250 to +0.490 ms and p99 from −9.801 to +0.547 ms. At 32 clients it retained all 18,321 completed exchanges, with 9,721 client errors and 4.2–52.7% of matched direct throughput. Generic `OSError` accounts for most proxy-path failures and 3,820 failures in two direct trials. The run cannot isolate the cause. The short 100 requests/s trial retained all 2,000 exchanges. The harness records no process RSS samples on this host.
+
+This is a WireSift development baseline. The large spread and error count leave the commercial throughput target open. The result made no comparison against Burp Suite Professional.
