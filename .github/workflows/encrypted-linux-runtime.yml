@@ -7,6 +7,7 @@ on:
       - 'work/**'
     paths:
       - '.github/workflows/encrypted-linux-runtime.yml'
+      - 'LICENSE'
       - 'engine/**'
       - 'packaging/encryption/**'
       - 'packaging/linux/**'

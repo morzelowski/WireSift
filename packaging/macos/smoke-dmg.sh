@@ -6,6 +6,7 @@ if [[ $# != 1 ]]; then
     exit 2
 fi
 script_dir=$(cd "$(dirname "$0")" && pwd)
+project_license="$script_dir/../../LICENSE"
 work=$(mktemp -d "${TMPDIR:-/tmp}/wiresift-mac-smoke.XXXXXXXX")
 mkdir -p "$work/mounted" "$work/install/Applications"
 mounted=0
@@ -64,11 +65,13 @@ mounted=1
 mounted_app="$work/mounted/WireSift.app"
 installed_app="$work/install/Applications/WireSift.app"
 /usr/bin/codesign --verify --deep --strict "$mounted_app"
+cmp "$project_license" "$mounted_app/Contents/Resources/LICENSE"
 check_installed_runtimes "$mounted_app"
 python3 "$script_dir/smoke-app.py" "$mounted_app"
 ditto "$mounted_app" "$installed_app"
 detach_image
 /usr/bin/codesign --verify --deep --strict "$installed_app"
+cmp "$project_license" "$installed_app/Contents/Resources/LICENSE"
 check_installed_runtimes "$installed_app"
 python3 "$script_dir/smoke-app.py" "$installed_app"
 rm -rf -- "$installed_app"

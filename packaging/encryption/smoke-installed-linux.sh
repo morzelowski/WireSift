@@ -6,6 +6,8 @@ if [[ $# -lt 2 || $# -gt 4 ]]; then
     exit 2
 fi
 
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+installed_license=/usr/share/doc/wiresift/LICENSE
 base_package=$(realpath -- "$1")
 runtime_package=$(realpath -- "$2")
 [[ $(dpkg-deb --field "$base_package" Package) == wiresift ]]
@@ -96,7 +98,10 @@ PY
 
 cd /tmp
 trap cleanup EXIT
-"${root_command[@]}" apt-get install -y --no-install-recommends "$base_package" "$initial_package"
+# Include the project license even on container images that omit documentation.
+"${root_command[@]}" apt-get -o "DPkg::Options::=--path-include=$installed_license" \
+    install -y --no-install-recommends "$base_package" "$initial_package"
+cmp "$script_dir/../../LICENSE" "$installed_license"
 verify_installed_runtime "$initial_version"
 if [[ $# -ge 3 ]]; then
     project_dir=$(run_as_nobody mktemp -d /tmp/wiresift-encryption-upgrade.XXXXXXXX)
@@ -128,5 +133,5 @@ fi
 "${root_command[@]}" apt-get purge -y wiresift-encryption-runtime
 [[ -x /usr/bin/wiresift && ! -d /usr/lib/wiresift/sqlcipher3 ]]
 "${root_command[@]}" apt-get purge -y wiresift
-[[ ! -e /usr/bin/wiresift ]]
+[[ ! -e /usr/bin/wiresift && ! -e $installed_license && ! -L $installed_license ]]
 trap - EXIT

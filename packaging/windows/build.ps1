@@ -140,6 +140,7 @@ if binary.FILE_HEADER.Machine != 0x8664 or python_imports != {b"python3.dll"}:
 $pythonLicense = & $python -c "from pathlib import Path; import sys; print(Path(sys.base_prefix) / 'LICENSE.txt')"
 if ($LASTEXITCODE -ne 0) { throw 'Locating the CPython redistribution notice failed.' }
 Copy-Item -LiteralPath $pythonLicense -Destination (Join-Path $payload 'PYTHON-LICENSE.txt')
+Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $payload 'LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'NOTICES.txt') -Destination $payload
 
 $licenseSource = Join-Path $PSScriptRoot 'licenses'
