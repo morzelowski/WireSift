@@ -1,21 +1,41 @@
-"""Background writer and lifecycle for an HTTP capture session."""
+"""Shared project writer and lifecycle for a capture session."""
 
 from __future__ import annotations
 
 import queue
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from .model import Exchange, RelayConnection
 from .native_proxy import NativeProxy
 from .project import PROJECT_ERRORS, Project
-from .proxy import Proxy
+from .proxy import Proxy, _parse_origin
 from .relay import Relay
 
 HTTP_BATCH_LIMIT = 32
 HTTP_BATCH_WAIT = 0.003
+HTTP_LISTENER_LIMIT = 8
+HTTP_LISTENER_ORIGIN_LIMIT = 128
+
+
+def _validate_port(port: int) -> None:
+    if type(port) is not int or not 0 <= port <= 65535:
+        raise ValueError("Enter a port between 0 and 65535.")
+
+
+@dataclass(frozen=True, slots=True)
+class HttpListenerConfig:
+    origin: str
+    port: int = 0
+
+    def __post_init__(self) -> None:
+        _validate_port(self.port)
+        if not isinstance(self.origin, str) or len(self.origin) > HTTP_LISTENER_ORIGIN_LIMIT:
+            raise ValueError("Enter an HTTP or HTTPS URL for a loopback origin.")
+        _parse_origin(self.origin)
 
 
 @dataclass(frozen=True)
@@ -34,55 +54,130 @@ class CaptureSession:
     def __init__(
         self, path: Path, target: str, *, relay: bool = False,
         ca_file: Path | None = None, password: str | None = None, http_engine: str = "python",
+        port: int = 0, additional_http_listeners: Sequence[HttpListenerConfig] = (),
     ):
         self._path = path
         self._password = password
         self._pending: queue.Queue[Exchange | RelayConnection] = queue.Queue(maxsize=128)
         if relay:
-            self._listener = Relay(target, self._record)
-        elif http_engine == "rust":
-            self._listener = NativeProxy(target, self._record, ca_file=ca_file)
+            if additional_http_listeners:
+                raise ValueError("TCP relay supports one listener.")
+            _validate_port(port)
+            self._listeners = (Relay(target, self._record, port=port),)
+            self._bind_order = (0,)
         else:
-            self._listener = Proxy(target, self._record, ca_file=ca_file)
+            if len(additional_http_listeners) >= HTTP_LISTENER_LIMIT:
+                raise ValueError(f"HTTP capture supports up to {HTTP_LISTENER_LIMIT} listeners.")
+            configs = (HttpListenerConfig(target, port), *additional_http_listeners)
+            fixed_ports = [config.port for config in configs if config.port]
+            if len(fixed_ports) != len(set(fixed_ports)):
+                raise ValueError("HTTP capture listeners need distinct fixed ports.")
+            proxy = NativeProxy if http_engine == "rust" else Proxy
+            self._listeners = tuple(
+                proxy(config.origin, self._record, port=config.port, ca_file=ca_file if index == 0 else None)
+                for index, config in enumerate(configs)
+            )
+            # Reserve requested ports before the operating system assigns dynamic ones.
+            self._bind_order = tuple(sorted(range(len(configs)), key=lambda index: configs[index].port == 0))
         self._finished = threading.Event()
         self._drained = threading.Event()
+        self._lifecycle = threading.Lock()
         self._lock = threading.Lock()
+        self._ports: tuple[int, ...] = ()
         self._saved = 0
         self._queue_drops = 0
         self._failed = 0
+        self._stop_failures = 0
         self._writer_failed = False
+        self._writer_started = False
+        self._discard_records = False
         self._stopping = False
+        self._stop_failed = False
 
     def start(self) -> int:
-        port = self._listener.start()
-        try:
-            threading.Thread(target=self._write, name="project-writer").start()
-        except RuntimeError as error:
-            self._listener.stop()
-            raise OSError("Unable to start the project writer.") from error
-        return port
+        with self._lifecycle:
+            if self._stopping:
+                raise OSError("Capture shutdown has already been requested.")
+            if self._ports:
+                return self._ports[0]
+            ports = [0] * len(self._listeners)
+            ready = threading.Event()
+            started = False
+
+            def write_when_ready() -> None:
+                ready.wait()
+                if started:
+                    self._write()
+
+            try:
+                for index in self._bind_order:
+                    ports[index] = self._listeners[index].start()
+                try:
+                    threading.Thread(target=write_when_ready, name="project-writer").start()
+                except RuntimeError as error:
+                    raise OSError("Unable to start the project writer.") from error
+                self._ports = tuple(ports)
+                self._writer_started = started = True
+            except BaseException as error:
+                self._writer_started = started = False
+                self._discard_records = True
+                self._ports, failures = self._close_ports(ports)
+                self._stop_failed = self._stopping = self._discard_records = bool(self._ports)
+                self._pending = queue.Queue(maxsize=self._pending.maxsize)
+                with self._lock:
+                    self._queue_drops = 0
+                    self._stop_failures += failures
+                if isinstance(error, RuntimeError):
+                    raise OSError("Unable to start a capture listener.") from error
+                raise
+            finally:
+                ready.set()
+            return self._ports[0]
 
     def stop(self) -> None:
-        if self._stopping:
-            return
-        self._stopping = True
-        threading.Thread(target=self._stop_proxy, name="proxy-stop").start()
+        with self._lifecycle:
+            if self._stopping and not self._stop_failed:
+                return
+            self._stopping = True
+            self._stop_failed = False
+            if not self._ports:
+                self._finish()
+                return
+        try:
+            threading.Thread(target=self._stop_listeners, name="proxy-stop").start()
+        except RuntimeError:
+            self._stop_listeners()
+
+    @property
+    def ports(self) -> tuple[int, ...]:
+        """Listener ports in configuration order. A zero slot was closed or never bound."""
+        return self._ports
 
     @property
     def stopped(self) -> bool:
-        return self._drained.is_set()
+        return self._finished.is_set() and self._drained.is_set()
+
+    @property
+    def stop_failed(self) -> bool:
+        """A listener still needs to be stopped after the last close attempt."""
+        return self._stop_failed
 
     @property
     def status(self) -> CaptureStatus:
         with self._lock:
-            listener = self._listener
-            if isinstance(listener, NativeProxy):
-                listener_drops, failed, tls_failed, event_drops = listener.counts
-            else:
-                listener_drops, failed = listener.dropped_connections, listener.failed_connections
-                tls_failed = listener.tls_failed_connections if isinstance(listener, Proxy) else 0
-                event_drops = 0
-            queue_drops = self._queue_drops + event_drops
+            listener_drops, failed, tls_failed, queue_drops = 0, self._stop_failures, 0, self._queue_drops
+            for listener in self._listeners:
+                if isinstance(listener, NativeProxy):
+                    dropped, errors, tls_errors, event_drops = listener.counts
+                    listener_drops += dropped
+                    failed += errors
+                    tls_failed += tls_errors
+                    queue_drops += event_drops
+                else:
+                    listener_drops += listener.dropped_connections
+                    failed += listener.failed_connections
+                    if isinstance(listener, Proxy):
+                        tls_failed += listener.tls_failed_connections
             return CaptureStatus(
                 saved=self._saved,
                 skipped=queue_drops + listener_drops,
@@ -95,17 +190,50 @@ class CaptureSession:
             )
 
     def _record(self, exchange: Exchange | RelayConnection) -> None:
+        if self._discard_records:
+            return
         try:
             self._pending.put_nowait(exchange)
         except queue.Full:
             with self._lock:
                 self._queue_drops += 1
 
-    def _stop_proxy(self) -> None:
-        try:
-            self._listener.stop()
-        finally:
-            self._finished.set()
+    def _stop_listeners(self) -> None:
+        ports, failures = self._close_ports(self._ports)
+        with self._lifecycle:
+            with self._lock:
+                self._stop_failures += failures
+            self._ports = ports
+            self._stop_failed = bool(ports)
+            if ports:
+                self._discard_records = True
+            else:
+                self._finish()
+
+    def _finish(self) -> None:
+        self._discard_records = True
+        self._finished.set()
+        if not self._writer_started:
+            self._password = None
+            self._pending = queue.Queue(maxsize=self._pending.maxsize)
+            self._drained.set()
+
+    def _close_ports(self, ports: Sequence[int]) -> tuple[tuple[int, ...], int]:
+        remaining = list(ports)
+        failures = 0
+        for index in reversed(self._bind_order):
+            if not remaining[index]:
+                continue
+            # A backend may fail before it releases the handle. Retry once, then retain it for Stop.
+            for _ in range(2):
+                try:
+                    self._listeners[index].stop()
+                except Exception:
+                    failures += 1
+                else:
+                    remaining[index] = 0
+                    break
+        return (tuple(remaining) if any(remaining) else ()), failures
 
     def _http_batch(self, first: Exchange) -> list[Exchange]:
         batch = [first]

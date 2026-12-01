@@ -1,0 +1,123 @@
+"""Exercise the embedded listener settings and two actual loopback routes."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from tests.gui_smoke import Desktop, run_phase
+from tests.http_fixture import REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
+from wiresift.model import Exchange
+from wiresift.project import Project
+
+
+def open_settings(desktop: Desktop):
+    app = desktop.app
+    app._proxy_settings_button.invoke()
+    panel = app._proxy_settings
+    desktop.until(lambda: app._settings_active and panel.winfo_viewable() and panel.listeners.get_children(),
+                  "listener settings open and load inside the workspace")
+    assert panel.winfo_toplevel() is desktop.root
+    return panel
+
+
+def edit_listener(panel, origin: str, port: str = "0") -> None:
+    for name, value in (("origin", origin), ("port", port)):
+        entry = panel.nametowidget(f"editor.{name}")
+        entry.delete(0, "end")
+        entry.insert(0, value)
+    panel.nametowidget("editor.save").invoke()
+
+
+def open_project(desktop: Desktop, path: Path) -> None:
+    with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
+        desktop.app._open_button.invoke()
+    desktop.until(lambda: desktop.app._path == path and desktop.app.history.get_children(), "project history is visible")
+
+
+def exercise_settings(path: Path) -> None:
+    with closing(Project(path)) as project:
+        existing = str(project.append(Exchange(
+            1, 0, "GET", "http://127.0.0.1/synthetic-existing", 200, (), (), b"", b"", 0, 0,
+        )))
+    with serve_origin() as first, serve_origin() as second:
+        with closing(Desktop()) as desktop, ThreadPoolExecutor(max_workers=2) as clients:
+            app, root = desktop.app, desktop.root
+            open_project(desktop, path)
+            desktop.search_with_keyboard("synthetic-existing", app.history, matches=True)
+            panel = open_settings(desktop)
+            tree = panel.listeners
+            assert tree.get_children() == ("0",)
+            assert panel.nametowidget("actions.remove").instate(("disabled",))
+
+            panel.nametowidget("actions.edit").invoke()
+            edit_listener(panel, first)
+            panel.nametowidget("actions.add").invoke()
+            edit_listener(panel, "https://example.invalid")
+            desktop.until(lambda: panel.nametowidget("editor").winfo_viewable() and
+                          panel.nametowidget("notice").cget("text") == app.tr("proxy_listener_invalid_origin"),
+                          "invalid origin stays in the inline editor")
+            edit_listener(panel, second)
+            assert [tree.set(row, "origin") for row in tree.get_children()] == [first, second]
+
+            panel.nametowidget("footer.save").invoke()
+            desktop.until(lambda: not panel.winfo_viewable() and root.focus_get() == app.history,
+                          "saving returns focus to the previous history control")
+            assert app.search.get() == "synthetic-existing" and app.history.selection() == (existing,)
+
+            app.start_button.invoke()
+            desktop.until(lambda: app.bound_port is not None, "listener group is running")
+            panel = open_settings(desktop)
+            addresses = [panel.listeners.set(row, "bound") for row in panel.listeners.get_children()]
+            ports = [int(address.rsplit(":", 1)[1]) for address in addresses]
+            assert len(ports) == 2 and len(set(ports)) == 2 and ports[0] == app.bound_port
+            assert addresses == [f"127.0.0.1:{port}" for port in ports]
+            assert panel.nametowidget("actions.add").instate(("disabled",))
+            assert panel.nametowidget("actions.edit").instate(("disabled",))
+
+            requests = [
+                clients.submit(request_through_proxy, port, origin, fixture=f"listeners-{index}")
+                for index, (port, origin) in enumerate(zip(ports, (first, second), strict=True))
+            ]
+            desktop.until(lambda: all(request.done() for request in requests), "both local services replied")
+            assert all(request.result() == (201, RESPONSE_BODY) for request in requests)
+            desktop.until(lambda: app._status.saved == 2, "both listeners committed to one project")
+
+            panel.nametowidget("footer.close").invoke()
+            desktop.until(lambda: not panel.winfo_viewable(), "return to history while capture runs")
+            assert app.history.selection() == (existing,)
+            session = app._session
+            with patch.object(session._listeners[-1], "stop", side_effect=OSError("synthetic close failure")):
+                app.start_button.invoke()
+                desktop.until(lambda: session.stop_failed and not app._stopping,
+                              "incomplete stop stays attached and makes retry available")
+            assert app._session is session and session.ports == (0, ports[-1])
+            assert app._capture_state.cget("text") == app.tr("capture_stop_error")
+            assert app._client_button.instate(("disabled",))
+            app.start_button.invoke()
+            desktop.until(lambda: app._session is None, "retry stops the last listener and drains the writer")
+            captured = app._project.history("inventory-check")
+            assert {row.url for row in captured} == {f"{origin}{REQUEST_PATH}" for origin in (first, second)}
+
+        with closing(Desktop()) as restarted:
+            panel = open_settings(restarted)
+            tree = panel.listeners
+            assert [tree.set(row, "origin") for row in tree.get_children()] == [first, second]
+            assert all(tree.set(row, "bound") == "—" for row in tree.get_children())
+    print("The embedded settings recovered both listeners after restart and both live routes reached the same project.")
+
+
+def main() -> None:
+    if len(sys.argv) > 1:
+        run_phase(exercise_settings, Path(sys.argv[1]))
+        return
+    with TemporaryDirectory(prefix="wiresift-listener-settings-gui-") as temporary:
+        project = Path(temporary) / "fixture.wiresift"
+        subprocess.run([sys.executable, "-m", "tests.gui_proxy_settings_smoke", str(project)], check=True, timeout=30)
+
+
+if __name__ == "__main__":
+    main()

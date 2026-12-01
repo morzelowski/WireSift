@@ -17,7 +17,7 @@ from pathlib import Path
 from tkinter import filedialog, font, ttk
 from uuid import uuid4
 
-from .capture import CaptureSession, CaptureStatus
+from .capture import CaptureSession, CaptureStatus, HttpListenerConfig
 from .native_proxy import NativeProxyUnavailable
 from .client_launch import BrowserLaunch, launch_chromium, launch_client
 from .client_launch_ui import ClientLaunchDialog
@@ -51,6 +51,8 @@ from .project_cipher import require_sqlcipher
 from .project_copy import ProjectCopyCancelled, ProjectCopyDurabilityError, create_encrypted_copy
 from .project_unlock_ui import request_passphrase
 from .proxy import TrustAnchorError
+from .proxy_preferences import load_http_listener_settings, save_http_listener_settings
+from .proxy_settings_ui import ProxySettingsPanel
 from .traffic_preview import RestoredPreviewFocus, TrafficPreview
 
 PAGE_SIZE = 200
@@ -58,6 +60,7 @@ PROJECT_SUFFIX = ".wiresift"
 COLUMNS = ("time", "method", "url", "status", "duration", "bookmark")
 RELAY_COLUMNS = ("time", "relay_client_address", "relay_destination_address", "relay_outcome", "duration")
 RELAY_OUTCOMES = ("complete", "cancelled", "timeout", "connect_error", "io_error")
+DEFAULT_HTTP_ORIGIN = "http://127.0.0.1:8000"
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +77,11 @@ class WireSiftApp:
     def __init__(self, root: tk.Tk, project_path: Path | None = None, *, http_engine: str = "python"):
         self._http_engine = http_engine
         self.root = root
-        self.origin = tk.StringVar(root, "http://127.0.0.1:8000")
+        self._proxy_settings_path = configuration_path().with_name("proxy-listeners.json")
+        listeners = load_http_listener_settings(self._proxy_settings_path) or (HttpListenerConfig(DEFAULT_HTTP_ORIGIN),)
+        self.origin = tk.StringVar(root, listeners[0].origin)
+        self._http_port = listeners[0].port
+        self._additional_http_listeners = listeners[1:]
         self.relay_destination = tk.StringVar(root, "127.0.0.1:8001")
         self.search = tk.StringVar(root)
         self.bookmarked_only = tk.BooleanVar(root)
@@ -94,6 +101,8 @@ class WireSiftApp:
         self._session: CaptureSession | None = None
         self._session_is_relay = False
         self._relay_active = False
+        self._settings_active = False
+        self._settings_return_focus: tk.Misc | None = None
         self._queries = {False: "", True: ""}
         self._status = CaptureStatus()
         self._ca_file: Path | None = None
@@ -204,6 +213,7 @@ class WireSiftApp:
         self.root.bind(f"<{modifier}-Shift-B>", self._set_comparison_base)
         self.root.bind(f"<{modifier}-Shift-D>", self._open_comparison)
         self.root.bind(f"<{modifier}-Shift-E>", self._preview_evidence)
+        self.root.bind("<Escape>", self._leave_settings)
         self._shortcut = "⌘" if sys.platform == "darwin" else "Ctrl+"
 
         shell = ttk.Frame(self.root, padding=(16, 12))
@@ -224,15 +234,27 @@ class WireSiftApp:
         self._open_button = ttk.Button(heading, command=self.open_project)
         self._open_button.grid(row=0, column=2)
 
-        controls = ttk.Frame(shell, padding=(12, 8), style="Toolbar.TFrame")
+        controls = self._capture_controls = ttk.Frame(shell, padding=(12, 8), style="Toolbar.TFrame")
         controls.grid(row=1, column=0, sticky="ew")
         controls.columnconfigure(1, weight=1)
-        self._origin_label, self._origin_entry, self.start_button = self._listener_controls(controls, self.origin)
-        self._relay_target_label, self._relay_destination_entry, self.relay_start_button = self._listener_controls(
-            controls, self.relay_destination, relay=True
+        self._origin_label = ttk.Label(controls, style="Toolbar.TLabel")
+        self._origin_label.grid(row=0, column=0, sticky="w", padx=(0, 9))
+        self._origin_summary = ttk.Label(controls, textvariable=self.origin, style="Toolbar.TLabel", width=1)
+        self._origin_summary.grid(row=0, column=1, sticky="ew", padx=(0, 10))
+        self._proxy_settings_button = ttk.Button(controls, command=self._open_proxy_settings)
+        self._proxy_settings_button.grid(row=0, column=2, padx=(0, 7))
+        self.start_button = ttk.Button(controls, command=self._toggle_capture, style="Accent.TButton")
+        self.start_button.grid(row=0, column=3, sticky="ew")
+        self._relay_target_label = ttk.Label(controls, style="Toolbar.TLabel")
+        self._relay_target_label.grid(row=0, column=0, sticky="w", padx=(0, 9))
+        self._relay_destination_entry = ttk.Entry(controls, textvariable=self.relay_destination, width=28)
+        self._relay_destination_entry.grid(row=0, column=1, columnspan=2, sticky="ew", padx=(0, 10))
+        self.relay_start_button = ttk.Button(
+            controls, command=partial(self._toggle_capture, relay=True), style="Accent.TButton",
         )
+        self.relay_start_button.grid(row=0, column=3, sticky="ew")
         self._tls_options = ttk.Frame(controls, style="Toolbar.TFrame")
-        self._tls_options.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        self._tls_options.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(8, 0))
         self._tls_options.columnconfigure(0, weight=1)
         self._tls_trust_label = ttk.Label(self._tls_options, style="Toolbar.TLabel")
         self._tls_trust_label.grid(row=0, column=0, sticky="w")
@@ -241,7 +263,7 @@ class WireSiftApp:
         self._tls_reset_button = ttk.Button(self._tls_options, command=self._reset_ca)
         self._tls_reset_button.grid(row=0, column=2, padx=(5, 0))
         self._client_options = ttk.Frame(controls, style="Toolbar.TFrame")
-        self._client_options.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        self._client_options.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(8, 0))
         self._client_options.columnconfigure(0, weight=1)
         self._client_source_label = ttk.Label(self._client_options, style="Toolbar.TLabel", wraplength=585)
         self._client_source_label.grid(row=0, column=0, sticky="w")
@@ -252,7 +274,7 @@ class WireSiftApp:
         self._notice_label.grid(row=2, column=0, sticky="w", pady=(6, 8))
         self._notice_label.grid_remove()
 
-        search = ttk.Frame(shell)
+        search = self._history_controls = ttk.Frame(shell)
         search.grid(row=3, column=0, sticky="ew", pady=(10, 6))
         search.columnconfigure(2, weight=1)
         self._history_title = ttk.Label(search, style="Section.TLabel")
@@ -291,6 +313,7 @@ class WireSiftApp:
             self.history.bind("<Menu>", self._show_history_actions_at_selection)
         self.history.bind("<Shift-F10>", self._show_history_actions_at_selection)
         tcp_panes, self.relay_history = self._history_surface(RELAY_COLUMNS, (153, 170, 170, 157, 110), relay=True)
+        self._build_settings()
         self._capture_tabs.bind("<<NotebookTabChanged>>", self._change_tab)
 
         self._traffic_previews: dict[str, TrafficPreview] = {}
@@ -322,7 +345,7 @@ class WireSiftApp:
             self._traffic_previews["relay_client"], self._traffic_previews["relay_upstream"],
         )
 
-        paging = ttk.Frame(shell, padding=(0, 4))
+        paging = self._history_paging = ttk.Frame(shell, padding=(0, 4))
         paging.grid(row=5, column=0, sticky="ew")
         paging.columnconfigure(0, weight=1)
         self._empty_label = ttk.Label(paging, style="Muted.TLabel")
@@ -363,16 +386,31 @@ class WireSiftApp:
         self._copy_progress.grid_remove()
         self._new_button.focus_set()
 
-    def _listener_controls(
-        self, parent: ttk.Frame, target: tk.StringVar, *, relay: bool = False
-    ) -> tuple[ttk.Label, ttk.Entry, ttk.Button]:
-        label = ttk.Label(parent, style="Toolbar.TLabel")
-        label.grid(row=0, column=0, sticky="w", padx=(0, 9))
-        entry = ttk.Entry(parent, textvariable=target, width=28)
-        entry.grid(row=0, column=1, sticky="ew", padx=(0, 10))
-        button = ttk.Button(parent, command=lambda: self._toggle_capture(relay=relay), style="Accent.TButton")
-        button.grid(row=0, column=2, sticky="ew")
-        return label, entry, button
+    def _build_settings(self) -> None:
+        style = ttk.Style(self.root)
+        style.configure("Sidebar.TNotebook", tabposition="wn")
+        self._settings_pages = ttk.Notebook(self._capture_tabs, name="settings", style="Sidebar.TNotebook")
+        self._capture_tabs.add(self._settings_pages)
+        self._settings_pages.bind("<Configure>", self._layout_settings)
+        self._proxy_settings = ProxySettingsPanel(
+            self._settings_pages, self.tr, on_save=self._save_proxy_settings, on_close=self._close_proxy_settings,
+        )
+        self._settings_pages.add(self._proxy_settings)
+        appearance = self._appearance_settings = ttk.Frame(self._settings_pages, name="appearance", padding=14)
+        self._settings_pages.add(appearance)
+        self._theme_choices = tuple(
+            ttk.Radiobutton(appearance, value=theme, variable=self._theme, command=self._change_theme)
+            for theme in THEMES
+        )
+        for choice in self._theme_choices:
+            choice.pack(anchor="w", pady=(0, 7))
+        self._appearance_done = ttk.Button(appearance, command=self._close_proxy_settings)
+        self._appearance_done.pack(anchor="w", pady=(8, 0))
+
+    def _layout_settings(self, event: tk.Event) -> None:
+        style = "Sidebar.TNotebook" if event.width >= 865 else "TNotebook"
+        if self._settings_pages.cget("style") != style:
+            self._settings_pages.configure(style=style)
 
     def _history_surface(
         self, columns: tuple[str, ...], widths: tuple[int, ...], *, relay: bool = False
@@ -527,8 +565,16 @@ class WireSiftApp:
             self._project_menu.add_command(label=self.tr(key), accelerator=accelerator, command=action)
         self._capture_tabs.tab(0, text=self.tr("http_tab"), underline=0)
         self._capture_tabs.tab(1, text=self.tr("relay_tab"), underline=0)
+        self._capture_tabs.tab(self._settings_pages, text=self.tr("settings"), underline=0)
+        self._settings_pages.tab(self._proxy_settings, text=self.tr("proxy_settings_section"), underline=0)
+        self._settings_pages.tab(self._appearance_settings, text=self.tr("appearance"), underline=0)
+        for choice, theme in zip(self._theme_choices, THEMES, strict=True):
+            choice.configure(text=self.tr(f"theme_{theme}"))
+        self._appearance_done.configure(text=self.tr("proxy_settings_done"))
+        self._proxy_settings.translate()
         for widget, key in (
-            (self._new_button, "new"), (self._open_button, "open"), (self._origin_label, "origin"),
+            (self._new_button, "new"), (self._open_button, "open"), (self._origin_label, "proxy_listener_primary"),
+            (self._proxy_settings_button, "proxy_settings"),
             (self._relay_target_label, "relay_target"),
             (self.annotation_button, "annotation"), (self._bookmark_filter, "bookmark_filter"),
             (self._status_label, "status"), (self._saved_filters_button, "saved_filters_button"),
@@ -768,8 +814,12 @@ class WireSiftApp:
             self._inspect(relay=True)
             self._render_status()
             self._sync_capture_controls()
-            entry = self._relay_destination_entry if self._relay_active else self._origin_entry
-            entry.focus_set()
+            if self._settings_active:
+                self._load_proxy_settings()
+                self._focus_settings()
+            else:
+                control = self._relay_destination_entry if self._relay_active else self._proxy_settings_button
+                control.focus_set()
 
         self._stop_capture(open_when_ready)
 
@@ -791,12 +841,14 @@ class WireSiftApp:
         elif self._path is not None:
             self._diagnostic_session = str(uuid4())
             self._diagnostic_counts.clear()
+            session = None
             try:
                 target = self.relay_destination.get() if relay else self.origin.get()
                 ca_file = self._ca_file if not relay and self._https_origin else None
                 session = CaptureSession(
                     self._path, target.strip(), relay=relay, ca_file=ca_file, password=self._project_password,
-                    http_engine=self._http_engine,
+                    http_engine=self._http_engine, port=0 if relay else self._http_port,
+                    additional_http_listeners=() if relay else self._additional_http_listeners,
                 )
                 port = session.start()
             except TrustAnchorError:
@@ -815,6 +867,11 @@ class WireSiftApp:
                 self._record_diagnostic(Event.RELAY_BIND_FAILED if relay else Event.PROXY_BIND_FAILED)
                 self._show_notice("proxy_error")
                 return
+            finally:
+                if session is not None and session.stop_failed:
+                    self._session = session
+                    self._session_is_relay = relay
+                    self._handle_stop_failure()
             self._session = session
             self._session_is_relay = relay
             self._client_source = None
@@ -824,6 +881,8 @@ class WireSiftApp:
             self._show_notice(None)
             self._record_diagnostic(Event.RELAY_STARTED if relay else Event.PROXY_STARTED)
             self._sync_capture_controls()
+            if self._settings_active:
+                self._load_proxy_settings()
             self._render_status()
 
     def _open_packets(self) -> PacketWindow | None:
@@ -1012,15 +1071,29 @@ class WireSiftApp:
             self._sync_capture_controls()
             self._render_status()
 
+    def _handle_stop_failure(self) -> None:
+        self._stopping = False
+        self.bound_port = None
+        self.relay_bound_port = None
+        self._sync_capture_controls()
+        if self._settings_active:
+            self._load_proxy_settings()
+        self._render_status()
+
     def _sync_capture_controls(self) -> None:
         importing = self._packet_results is not None
         copying = self._copy_results is not None
+        for frame in (self._capture_controls, self._history_controls, self._history_paging):
+            if self._settings_active:
+                frame.grid_remove()
+            else:
+                frame.grid()
         controls = (
-            (False, self._origin_label, self._origin_entry, self.start_button),
-            (True, self._relay_target_label, self._relay_destination_entry, self.relay_start_button),
+            (False, (self._origin_label, self._origin_summary, self._proxy_settings_button), self.start_button),
+            (True, (self._relay_target_label, self._relay_destination_entry), self.relay_start_button),
         )
-        for relay, label, entry, button in controls:
-            for widget in (label, entry, button):
+        for relay, widgets, button in controls:
+            for widget in (*widgets, button):
                 if relay == self._relay_active:
                     widget.grid()
                 else:
@@ -1031,11 +1104,11 @@ class WireSiftApp:
                 and not self._close_after_copy and (running or self._session is None)
             )
             button.configure(text=self.tr("stop" if running else "start"), state="normal" if enabled else "disabled")
-            entry.configure(state="normal" if self._session is None else "disabled")
+        self._relay_destination_entry.configure(state="normal" if self._session is None else "disabled")
         self._history_title.configure(text=self.tr("relay_history" if self._relay_active else "history"))
         self._search_label.configure(text=self.tr("relay_search" if self._relay_active else "search"))
         self._saved_filters_button.configure(state="normal" if self._project is not None else "disabled")
-        self._view_menu.entryconfigure(1, state="normal" if not self._relay_active and self.history.selection() else "disabled")
+        self._view_menu.entryconfigure(1, state="normal" if self._selected_http_exchange() is not None else "disabled")
         for widget in (self.annotation_button, self._bookmark_filter, self.tls_details_button, self._status_controls):
             if self._relay_active:
                 widget.grid_remove()
@@ -1153,8 +1226,15 @@ class WireSiftApp:
     def _render_status(self) -> None:
         if self._stopping:
             state = self.tr("stopping")
+        elif self._session is not None and self._session.stop_failed:
+            state = self.tr("capture_stop_error")
         elif self.bound_port is not None:
-            state = self.tr("tls_running" if self._https_origin else "running", address=f"127.0.0.1:{self.bound_port}")
+            address = f"127.0.0.1:{self.bound_port}"
+            port_count = len(self._session.ports) if self._session is not None else 0
+            if port_count > 1:
+                state = self.tr("proxy_listeners_running", count=number(self.language, port_count), address=address)
+            else:
+                state = self.tr("tls_running" if self._https_origin else "running", address=address)
         elif self.relay_bound_port is not None:
             state = self.tr("relay_running", address=f"127.0.0.1:{self.relay_bound_port}")
         else:
@@ -1194,6 +1274,8 @@ class WireSiftApp:
                     self._show_notice("relay_capture_error" if self._session_is_relay else "capture_error")
                 self._status = status
                 self._render_status()
+            if self._stopping and self._session.stop_failed:
+                self._handle_stop_failure()
             if stopped:
                 self._record_diagnostic(Event.CAPTURE_STOPPED)
                 self._session = None
@@ -1201,6 +1283,8 @@ class WireSiftApp:
                 self.relay_bound_port = None
                 self._stopping = False
                 self._sync_capture_controls()
+                if self._settings_active:
+                    self._load_proxy_settings()
                 self._render_status()
                 on_done, self._after_stop = self._after_stop, None
                 if on_done is not None:
@@ -1209,21 +1293,96 @@ class WireSiftApp:
         self.root.after(120, self._poll)
 
     def _change_tab(self, _event: tk.Event) -> None:
-        relay = self._capture_tabs.index("current") == 1
-        if relay == self._relay_active:
+        if self._capture_tabs.select() == str(self._settings_pages):
+            if not self._settings_active:
+                self._settings_return_focus = self._settings_return_focus or self.root.focus_get()
+                if window := self.root.children.get("saved_history_filters"):
+                    window.destroy()
+                self._settings_active = True
+                self._load_proxy_settings()
+                self._sync_capture_controls()
+                self._update_exchange_actions()
+                self._focus_settings()
             return
-        self._queries[self._relay_active] = self.search.get()
-        self._relay_active = relay
-        if relay and (window := self.root.children.get("saved_history_filters")):
-            window.destroy()
-        self.search.set(self._queries[relay])
-        self._pages = [None]
+
+        relay = self._capture_tabs.index("current") == 1
+        switched_traffic = relay != self._relay_active
+        was_settings, self._settings_active = self._settings_active, False
+        if not (switched_traffic or was_settings):
+            return
+        if switched_traffic:
+            self._queries[self._relay_active] = self.search.get()
+            self._relay_active = relay
+            if relay and (window := self.root.children.get("saved_history_filters")):
+                window.destroy()
+            self.search.set(self._queries[relay])
+            self._pages = [None]
         self._sync_capture_controls()
-        self._refresh_history()
+        if switched_traffic:
+            self._refresh_history()
         self._update_exchange_actions()
+        if was_settings:
+            focus, self._settings_return_focus = self._settings_return_focus, None
+            if (not switched_traffic and focus is not None and focus not in (self.root, self._capture_tabs)
+                    and focus.winfo_exists() and focus.winfo_viewable() and focus.winfo_toplevel() is self.root):
+                focus.focus_set()
+            else:
+                history = self.relay_history if self._relay_active else self.history
+                (history if history.selection() else self._search_entry).focus_set()
+
+    def _open_proxy_settings(self) -> None:
+        if not self._settings_active:
+            self._settings_return_focus = self.root.focus_get()
+            self._settings_pages.select(self._proxy_settings)
+            self._capture_tabs.select(self._settings_pages)
+
+    def _focus_settings(self) -> None:
+        if self._settings_pages.select() == str(self._proxy_settings):
+            self._proxy_settings.listeners.focus_set()
+        else:
+            self._settings_pages.focus_set()
+
+    def _close_proxy_settings(self) -> None:
+        self._capture_tabs.select(1 if self._relay_active else 0)
+
+    def _leave_settings(self, _event: tk.Event) -> str | None:
+        if self._settings_active:
+            self._close_proxy_settings()
+            return "break"
+        return None
+
+    def _load_proxy_settings(self) -> None:
+        try:
+            primary = HttpListenerConfig(self.origin.get().strip(), self._http_port)
+        except ValueError:
+            primary = HttpListenerConfig(DEFAULT_HTTP_ORIGIN, self._http_port)
+        active = self._session.ports if self._session is not None and not self._session_is_relay else ()
+        self._proxy_settings.load(
+            (primary, *self._additional_http_listeners), active_ports=active, editable=self._session is None,
+        )
+
+    def _save_proxy_settings(self, configs: tuple[HttpListenerConfig, ...]) -> bool:
+        if self._session is not None or not configs:
+            return False
+        try:
+            save_http_listener_settings(self._proxy_settings_path, configs)
+        except (OSError, ValueError):
+            return False
+        primary = configs[0]
+        self._http_port = primary.port
+        self._additional_http_listeners = configs[1:]
+        if primary.origin != self.origin.get().strip():
+            self._ca_file = None
+        self.origin.set(primary.origin)
+        self._close_proxy_settings()
+        return True
 
     def _focus_search(self, _event: tk.Event | None = None) -> str:
-        self._search_entry.focus_set()
+        if self._settings_active:
+            self._settings_return_focus = self._search_entry
+            self._close_proxy_settings()
+        else:
+            self._search_entry.focus_set()
         self._search_entry.selection_range(0, "end")
         return "break"
 
@@ -1247,7 +1406,7 @@ class WireSiftApp:
 
     def _open_saved_history_filters(self) -> None:
         project = self._project
-        if project is None or self._relay_active:
+        if project is None or self._relay_active or self._settings_active:
             return
         if window := self.root.children.get("saved_history_filters"):
             window.lift()
@@ -1399,7 +1558,7 @@ class WireSiftApp:
             self._update_exchange_actions()
             has_exchange = isinstance(record, HttpExchangePreview)
             self._view_menu.entryconfigure(
-                1, state="normal" if has_exchange and not self._relay_active else "disabled",
+                1, state="normal" if has_exchange and not (self._relay_active or self._settings_active) else "disabled",
             )
             self.annotation_button.configure(state="normal" if has_exchange else "disabled")
             has_tls = isinstance(record, HttpExchangePreview) and record.has_tls
@@ -1423,7 +1582,7 @@ class WireSiftApp:
     def _open_message_inspector(self, _event: tk.Event | None = None) -> str:
         selection = self.history.selection()
         project, path = self._project, self._path
-        if self._relay_active or project is None or path is None or not selection:
+        if self._relay_active or self._settings_active or project is None or path is None or not selection:
             return "break"
         row_id = selection[0]
         try:
@@ -1457,7 +1616,9 @@ class WireSiftApp:
 
     def _selected_http_exchange(self) -> int | None:
         selected = self.history.selection()
-        return int(selected[0]) if self._project is not None and not self._relay_active and selected else None
+        if self._project is not None and not (self._relay_active or self._settings_active) and selected:
+            return int(selected[0])
+        return None
 
     def _show_history_actions_at_pointer(self, event: tk.Event) -> str:
         history = self.history

@@ -18,7 +18,7 @@ Open an existing project directly with `python3 -m wiresift path/to/project.wire
 
 1. On a local test machine, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory tests`.
 2. Open WireSift, select **New Project**, and choose a new `.wiresift` file.
-3. Enter `http://127.0.0.1:8000` under **Local HTTP origin** and select **Start Capture**.
+3. Choose **Proxy Settings**, edit the primary listener's origin to `http://127.0.0.1:8000`, and save. Select **Start Capture** in HTTP history.
 4. Use the displayed loopback port in the next command. Replace `PORT` with that number.
 
    ```sh
@@ -28,6 +28,8 @@ Open an existing project directly with `python3 -m wiresift path/to/project.wire
 5. Select the exchange to read the request and response. Close WireSift, restart it, then use **Open Project** and search for `test_l10n.py`.
 
 Use **View → Find in History**, `⌘F` on macOS, or `Ctrl+F` on Windows and Linux to focus search in the active HTTP or TCP view. Press `Enter` to inspect a matching row, then use the arrow keys to browse. `Esc` clears the query while the search field has focus.
+
+Open **Settings → Proxy** in the main window to manage up to eight HTTP listeners. Each listener forwards to its configured local HTTP or HTTPS service and listens on `127.0.0.1`. Port `0` chooses an available port at startup. Use different numbers for fixed ports. The table shows each actual listener address after startup. The primary listener serves the client-launch action. Start and stop apply to the listener group, and all exchanges are saved in the current project.
 
 Right-click an HTTP history row, or Control-click it on macOS, to inspect it, edit its note or bookmark, compare exchanges, preview redacted evidence, or find related TCP traffic. With the history table focused, use `Shift+F10` to open the same menu for the selected row.
 

@@ -1,0 +1,278 @@
+"""Exercise configured loopback listeners and the shared project writer."""
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import socket
+import threading
+import time
+import unittest
+
+from tests.http_fixture import REQUEST_PATH, RESPONSE_BODY, SyntheticOrigin, request_through_proxy, serve_origin
+from tests.tls_fixture import local_tls_material, openssl_path, serve_tls_origin
+from wiresift.capture import CaptureSession, HTTP_LISTENER_LIMIT, HTTP_LISTENER_ORIGIN_LIMIT, HttpListenerConfig
+from wiresift.model import Exchange
+from wiresift.project import Project
+
+try:
+    from wiresift._native_capture import Listener
+except ImportError:
+    Listener = None
+
+
+def reserve_port() -> socket.socket:
+    reserved = socket.socket()
+    try:
+        reserved.bind(("127.0.0.1", 0))
+    except OSError:
+        reserved.close()
+        raise
+    return reserved
+
+
+class ListenerConfigTest(unittest.TestCase):
+    def test_listener_options_follow_loopback_policy_and_bound_the_session(self):
+        origin = "http://127.0.0.1:8000"
+        for invalid in ("http://192.0.2.1:8000", "http://127.0.0.1/path", "file:///tmp/fixture", None):
+            with self.subTest(origin=invalid), self.assertRaises(ValueError):
+                HttpListenerConfig(invalid)
+        for port in (-1, 65536, True, "8080"):
+            with self.subTest(port=port), self.assertRaises(ValueError):
+                HttpListenerConfig(origin, port)
+        extra = HttpListenerConfig(origin)
+        with self.assertRaises(ValueError):
+            CaptureSession(Path("unused"), origin, additional_http_listeners=(extra,) * HTTP_LISTENER_LIMIT)
+        with self.assertRaises(ValueError):
+            CaptureSession(Path("unused"), origin, port=8001, additional_http_listeners=(HttpListenerConfig(origin, 8001),))
+        with self.assertRaises(ValueError):
+            CaptureSession(Path("unused"), "127.0.0.1:8000", relay=True, additional_http_listeners=(extra,))
+
+    def test_listener_origin_length_is_bounded_even_for_equivalent_ports(self):
+        prefix, port = "http://127.0.0.1:", "8000"
+        padding = "0" * (HTTP_LISTENER_ORIGIN_LIMIT - len(prefix) - len(port))
+        self.assertEqual(HttpListenerConfig(prefix + padding + port).origin, prefix + padding + port)
+        with self.assertRaises(ValueError):
+            HttpListenerConfig(prefix + padding + "0" + port)
+
+
+class CaptureSessionTest(unittest.TestCase):
+    engine = "python"
+
+    def setUp(self):
+        work = TemporaryDirectory(prefix="wiresift-listeners-")
+        self.addCleanup(work.cleanup)
+        self.directory = Path(work.name)
+        self.path = self.directory / "capture.wiresift"
+        Project(self.path).close()
+
+    def session(self, origin: str, **options) -> CaptureSession:
+        return CaptureSession(self.path, origin, http_engine=self.engine, **options)
+
+    def wait_for(self, condition, message: str) -> None:
+        deadline = time.monotonic() + 5
+        while not condition() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(condition(), message)
+
+    def stop(self, session: CaptureSession) -> None:
+        session.stop()
+        self.wait_for(lambda: session.stopped, "All listeners and the writer must stop")
+        self.assertEqual(session.ports, ())
+
+    @contextmanager
+    def start(self, session: CaptureSession):
+        try:
+            yield session.start()
+        finally:
+            self.stop(session)
+
+    def test_two_listeners_capture_to_one_writer_and_stop_drains_both(self):
+        with serve_origin() as first, serve_origin() as second:
+            with closing(reserve_port()) as reserved:
+                fixed = reserved.getsockname()[1]
+            session = self.session(first, additional_http_listeners=(HttpListenerConfig(second, fixed),))
+            self.assertEqual(session.ports, ())
+            bind_order = []
+
+            def observe_start(listener):
+                start = listener.start
+
+                def tracked():
+                    port = start()
+                    bind_order.append(port)
+                    return port
+
+                return patch.object(listener, "start", side_effect=tracked)
+
+            with (
+                observe_start(session._listeners[0]), observe_start(session._listeners[1]),
+                patch("wiresift.capture.Project", wraps=Project) as writer, self.start(session) as primary,
+            ):
+                self.assertEqual(session.start(), primary)
+                first_port, second_port = active = session.ports
+                self.assertEqual(first_port, primary)
+                self.assertEqual(second_port, fixed)
+                self.assertNotEqual(primary, fixed)
+                self.assertEqual(bind_order, [fixed, primary])
+                with ThreadPoolExecutor(max_workers=2) as clients:
+                    responses = [clients.submit(request_through_proxy, port, origin)
+                                 for port, origin in ((first_port, first), (second_port, second))]
+                    self.assertEqual([response.result(timeout=5) for response in responses], [(201, RESPONSE_BODY)] * 2)
+            writer.assert_called_once()
+        self.assertEqual((session.status.saved, session.status.failed, session.status.skipped), (2, 0, 0))
+        with closing(Project(self.path, create=False)) as reopened:
+            exchanges = {row.url: reopened.get(row.id) for row in reopened.history()}
+            self.assertEqual(set(exchanges), {first + REQUEST_PATH, second + REQUEST_PATH})
+            for origin, port in zip((first, second), active, strict=True):
+                self.assertEqual(exchanges[origin + REQUEST_PATH].client_socket.listener_endpoint, f"127.0.0.1:{port}")
+
+    def test_second_bind_failure_releases_primary_and_can_retry(self):
+        with closing(reserve_port()) as primary, closing(reserve_port()) as occupied:
+            first, second = primary.getsockname()[1], occupied.getsockname()[1]
+            occupied.listen()
+            primary.close()
+            origin = "http://127.0.0.1:8000"
+            session = self.session(origin, port=first, additional_http_listeners=(HttpListenerConfig(origin, second),))
+            secondary_start = session._listeners[1].start
+
+            def start_with_pending_record():
+                session._record(Exchange(1, 0, "GET", origin + "/synthetic/startup", 200, (), (), b"", b"", 0, 0))
+                return secondary_start()
+
+            with (
+                patch.object(session._listeners[0], "start", wraps=session._listeners[0].start) as primary_start,
+                patch.object(session._listeners[1], "start", side_effect=start_with_pending_record),
+            ):
+                with self.assertRaises(OSError):
+                    session.start()
+                primary_start.assert_called_once()
+            self.assertEqual(session.ports, ())
+            with closing(socket.socket()) as released:
+                released.bind(("127.0.0.1", first))
+            occupied.close()
+            with self.start(session) as port:
+                self.assertEqual(port, first)
+                self.assertEqual(session.ports, (first, second))
+        with closing(Project(self.path, create=False)) as reopened:
+            self.assertEqual(reopened.history(), [])
+
+    def test_writer_start_failure_releases_both_sockets(self):
+        with closing(reserve_port()) as primary, closing(reserve_port()) as extra:
+            ports = (primary.getsockname()[1], extra.getsockname()[1])
+        origin = "http://127.0.0.1:8000"
+        session = self.session(origin, port=ports[0], additional_http_listeners=(HttpListenerConfig(origin, ports[1]),))
+        start = threading.Thread.start
+        launched_writers = []
+
+        def fail_writer(thread):
+            if thread.name == "project-writer":
+                launched_writers.append(thread)
+                start(thread)
+                raise RuntimeError("synthetic writer startup error after scheduling")
+            return start(thread)
+
+        try:
+            with (
+                patch.object(threading.Thread, "start", fail_writer),
+                patch("wiresift.capture.Project", wraps=Project) as writer,
+            ):
+                with self.assertRaisesRegex(OSError, "project writer"):
+                    session.start()
+                for thread in launched_writers:
+                    thread.join(timeout=5)
+                    self.assertFalse(thread.is_alive(), "A writer from a failed start must exit")
+                writer.assert_not_called()
+            self.assertEqual(session.ports, ())
+            for port in ports:
+                with closing(socket.socket()) as released:
+                    released.bind(("127.0.0.1", port))
+        finally:
+            self.stop(session)
+
+    def test_failed_stop_keeps_open_slot_and_retries_only_that_listener(self):
+        origin = "http://127.0.0.1:8000"
+        session = self.session(origin, additional_http_listeners=(HttpListenerConfig(origin),))
+        primary, secondary = session._listeners
+        primary_stop = primary.stop
+        retry_started, retry_done = threading.Event(), threading.Event()
+        attempts = 0
+
+        def stop_primary():
+            nonlocal attempts
+            attempts += 1
+            if attempts <= 2:
+                raise OSError("synthetic close error")
+            retry_started.set()
+            if not retry_done.wait(5):
+                raise OSError("synthetic close retry timed out")
+            primary_stop()
+
+        with self.start(session) as primary_port:
+            try:
+                with patch.object(primary, "stop", side_effect=stop_primary), patch.object(
+                    secondary, "stop", wraps=secondary.stop,
+                ) as secondary_stop:
+                    session.stop()
+                    self.wait_for(lambda: session.stop_failed, "Retain the listener which could not be closed")
+                    self.assertFalse(session.stopped)
+                    self.assertEqual(session.ports, (primary_port, 0))
+                    self.assertEqual(session.status.failed, 2)
+                    with closing(socket.socket()) as occupied, self.assertRaises(OSError):
+                        occupied.bind(("127.0.0.1", primary_port))
+                    session._record(Exchange(1, 0, "GET", origin + "/synthetic/stopping", 200, (), (), b"", b"", 0, 0))
+                    session.stop()
+                    self.assertTrue(retry_started.wait(5), "An explicit stop must retry the remaining port")
+                    self.assertFalse(session.stop_failed)
+                    self.assertFalse(session.stopped)
+                    retry_done.set()
+                    self.wait_for(lambda: session.stopped, "Active listener released and writer drained")
+                    secondary_stop.assert_called_once()
+            finally:
+                retry_done.set()
+        self.assertEqual(attempts, 3)
+        self.assertEqual(session.status.saved, 0)
+        with closing(socket.socket()) as released:
+            released.bind(("127.0.0.1", primary_port))
+
+    def test_failed_start_retains_unclosed_port_without_recording_and_allows_stop_retry(self):
+        with closing(reserve_port()) as primary, closing(reserve_port()) as occupied:
+            first, second = primary.getsockname()[1], occupied.getsockname()[1]
+            occupied.listen()
+            primary.close()
+            origin = "http://127.0.0.1:8000"
+            session = self.session(origin, port=first, additional_http_listeners=(HttpListenerConfig(origin, second),))
+            try:
+                with patch.object(session._listeners[0], "stop", side_effect=OSError("synthetic close error")) as stop:
+                    with self.assertRaises(OSError):
+                        session.start()
+                    self.assertEqual(stop.call_count, 2)
+                    self.assertTrue(session.stop_failed)
+                    self.assertFalse(session.stopped)
+                    self.assertEqual(session.ports, (first, 0))
+                    session._record(Exchange(1, 0, "GET", origin + "/synthetic/startup", 200, (), (), b"", b"", 0, 0))
+                    self.assertTrue(session._pending.empty())
+                    with self.assertRaises(OSError):
+                        session.start()
+            finally:
+                self.stop(session)
+            with closing(socket.socket()) as released:
+                released.bind(("127.0.0.1", first))
+        with closing(Project(self.path, create=False)) as reopened:
+            self.assertEqual(reopened.history(), [])
+
+    @unittest.skipUnless(openssl_path(), "OpenSSL is required for the synthetic TLS fixture")
+    def test_secondary_tls_failure_is_counted_without_inheriting_primary_ca(self):
+        material = local_tls_material(self.directory / "tls")
+        with serve_tls_origin(material, SyntheticOrigin) as origin:
+            session = self.session(origin, ca_file=material.ca_pem, additional_http_listeners=(HttpListenerConfig(origin),))
+            with self.start(session) as primary:
+                self.assertEqual(request_through_proxy(primary, origin), (201, RESPONSE_BODY))
+                self.assertEqual(request_through_proxy(session.ports[1], origin), (502, b""))
+        self.assertEqual((session.status.saved, session.status.failed, session.status.tls_failed), (1, 1, 1))
+
+
+@unittest.skipUnless(Listener is not None, "Optional Rust capture engine unavailable")
+class NativeCaptureSessionTest(CaptureSessionTest):
+    engine = "rust"
