@@ -127,3 +127,17 @@ The same harness and `baseline` profile ran on an Apple Silicon workstation at `
 At 250 requests/s the app retained all 6,000 completed exchanges with zero client errors. Added paired p50 ranged from +0.101 to +0.365 ms, p95 from −2.250 to +0.490 ms and p99 from −9.801 to +0.547 ms. At 32 clients it retained all 18,321 completed exchanges, with 9,721 client errors and 4.2–52.7% of matched direct throughput. Generic `OSError` accounts for most proxy-path failures and 3,820 failures in two direct trials. The run cannot isolate the cause. The short 100 requests/s trial retained all 2,000 exchanges. The harness records no process RSS samples on this host.
 
 This is a WireSift development baseline. The large spread and error count leave the commercial throughput target open. The result made no comparison against Burp Suite Professional.
+
+## First Python and Rust comparison
+
+The same Apple Silicon workstation ran the fresh-connection `baseline` profile once per engine at application commit `dbc8a61`. Both runs used CPython 3.12.10, the same harness and writer, and three alternating direct/proxy pairs per workload. Python ran first, followed by Rust after a 30-second pause. Both reports record the exact input settings. The Rust report also records the native extension digest. [Python JSON](../benchmarks/macos-arm64-python-v1.json), [Rust JSON](../benchmarks/macos-arm64-rust-v1.json)
+
+| Measure | Python | Rust |
+| --- | ---: | ---: |
+| Added p50 at 250 requests/s | 0.347–0.370 ms | 0.141–0.156 ms |
+| Added p95 at 250 requests/s | 0.477–0.487 ms | 0.102–0.127 ms |
+| Added p99 at 250 requests/s | 0.501–0.567 ms | −0.029–0.118 ms |
+| Persisted successful exchanges at 250 requests/s | 6,000 / 6,000 | 6,000 / 6,000 |
+| Capture process RSS p95 over 20 seconds | 34.81 MiB | 34.66 MiB |
+
+At 32 clients, Python retained all 19,169 completed exchanges and Rust retained all 27,493. Both configurations had thousands of `EADDRNOTAVAIL` errors in direct and proxied trials. The unstable direct denominators make the saturated ratios unsuitable for ranking the engines. The short fixed-rate trials observed lower added latency for Rust under this fixture. Longer counterbalanced trials, connection reuse, the eight-hour soak, and the direct Burp Suite Professional comparison remain open.
