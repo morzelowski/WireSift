@@ -35,7 +35,9 @@ In HTTP history, combine the status class with your search and bookmarks. Select
 
 While you inspect a selected HTTP exchange or TCP connection, WireSift saves new records and keeps the current page visible. Choose **Show New Entries** to load the latest matching results.
 
-Select an HTTP exchange and press `Enter` in the history table, or choose **View → Inspect HTTP Exchange…**. Switch between the request and response with `Ctrl+Tab`. Each tab shows recorded headers and a body preview in Text or Hex. The preview reports missing or truncated data. `Esc` closes the inspector and returns focus to history.
+Select an HTTP exchange and press `Enter` in the history table, or choose **View → Inspect HTTP Exchange…**. Switch between the request and response with `Ctrl+Tab`. Each tab shows recorded headers and a body preview in Text or Hex. The preview reports missing or truncated data. Drag the divider to adjust the headers and body. With the divider focused, use the Up and Down arrow keys to resize. `Esc` closes the inspector and returns focus to history.
+
+To compare two saved exchanges in one project, select the baseline and choose **View → Set HTTP Comparison Baseline**. Select the second exchange and choose **View → Compare with Exchange #…**. The Request and Response tabs show the two exchanges side by side with their IDs. The comparison works offline, labels missing or truncated previews, and reports when the available evidence is insufficient to determine a match.
 
 The listener forwards to exactly one configured loopback origin. The HTTP view records forwarded headers and bounded body previews. A project may contain sensitive local traffic. Store it in a private location and copy it only after closing the application.
 
