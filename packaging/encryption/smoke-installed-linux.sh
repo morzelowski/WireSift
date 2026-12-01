@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 2 || $# -gt 3 ]]; then
-    echo "Usage: $0 WIRESIFT_DEB ENCRYPTION_RUNTIME_DEB [PREVIOUS_ENCRYPTION_RUNTIME_DEB]" >&2
+if [[ $# -lt 2 || $# -gt 4 ]]; then
+    echo "Usage: $0 WIRESIFT_DEB ENCRYPTION_RUNTIME_DEB [PREVIOUS_ENCRYPTION_RUNTIME_DEB [NATIVE_CAPTURE_DEB]]" >&2
     exit 2
 fi
 
-base_package=$(realpath "$1")
-runtime_package=$(realpath "$2")
+base_package=$(realpath -- "$1")
+runtime_package=$(realpath -- "$2")
 [[ $(dpkg-deb --field "$base_package" Package) == wiresift ]]
 [[ $(dpkg-deb --field "$runtime_package" Package) == wiresift-encryption-runtime ]]
 base_version=$(dpkg-deb --field "$base_package" Version)
 runtime_version=$(dpkg-deb --field "$runtime_package" Version)
 initial_package=$runtime_package
 initial_version=$runtime_version
-if [[ $# -eq 3 ]]; then
-    initial_package=$(realpath "$3")
+if [[ $# -ge 3 ]]; then
+    initial_package=$(realpath -- "$3")
     [[ $(dpkg-deb --field "$initial_package" Package) == wiresift-encryption-runtime ]]
     initial_version=$(dpkg-deb --field "$initial_package" Version)
     if ! dpkg --compare-versions "$initial_version" lt "$runtime_version"; then
@@ -23,7 +23,19 @@ if [[ $# -eq 3 ]]; then
         exit 2
     fi
 fi
-for package in wiresift wiresift-encryption-runtime; do
+packages=(wiresift-encryption-runtime wiresift)
+native_package=
+if [[ $# -eq 4 ]]; then
+    native_name=wiresift-native-capture
+    native_package=$(realpath -- "$4")
+    native_extension=/usr/lib/wiresift/wiresift/_native_capture.abi3.so
+    native_notices="/usr/share/doc/$native_name"
+    [[ $(dpkg-deb --field "$native_package" Package) == "$native_name" ]]
+    [[ ! -e $native_extension && ! -L $native_extension ]]
+    native_version=$(dpkg-deb --field "$native_package" Version)
+    packages=("$native_name" "${packages[@]}")
+fi
+for package in "${packages[@]}"; do
     installed_status=$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true)
     if [[ -n $installed_status && $installed_status != not-installed ]]; then
         echo "Run the install smoke on a disposable host without existing WireSift package state" >&2
@@ -41,7 +53,7 @@ run_as_nobody() {
 }
 cleanup() {
     local status=0
-    "${root_command[@]}" apt-get purge -y wiresift-encryption-runtime wiresift || status=$?
+    "${root_command[@]}" apt-get purge -y "${packages[@]}" || status=$?
     if [[ -n $project_dir ]]; then
         run_as_nobody rm -rf -- "$project_dir" || status=$?
     fi
@@ -86,7 +98,7 @@ cd /tmp
 trap cleanup EXIT
 "${root_command[@]}" apt-get install -y --no-install-recommends "$base_package" "$initial_package"
 verify_installed_runtime "$initial_version"
-if [[ $# -eq 3 ]]; then
+if [[ $# -ge 3 ]]; then
     project_dir=$(run_as_nobody mktemp -d /tmp/wiresift-encryption-upgrade.XXXXXXXX)
     probe_upgrade_project create
     "${root_command[@]}" apt-get install -y --only-upgrade --no-install-recommends "$runtime_package"
@@ -94,6 +106,22 @@ if [[ $# -eq 3 ]]; then
     probe_upgrade_project reopen
     printf 'Reopened the synthetic encrypted project after upgrading the runtime from %s to %s\n' \
         "$initial_version" "$runtime_version"
+fi
+if [[ -n $native_package ]]; then
+    "${root_command[@]}" apt-get -o "DPkg::Options::=--path-include=$native_notices/*" \
+        install -y --no-install-recommends "$native_package"
+    [[ $(dpkg-query -W -f='${Version}' "$native_name") == "$native_version" ]]
+    [[ $(dpkg-query -S "$native_extension") == "$native_name: $native_extension" && -s $native_extension ]]
+    [[ -s $native_notices/dependencies.json ]]
+    verify_installed_runtime "$runtime_version"
+    run_as_nobody env -i PATH=/usr/bin:/bin LANG=C.UTF-8 TMPDIR="$project_dir" \
+        PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
+        timeout --kill-after=5s 30s /usr/bin/wiresift --check-native-encrypted-capture
+    printf 'Verified installed Rust capture %s with SQLCipher runtime %s\n' "$native_version" "$runtime_version"
+    "${root_command[@]}" apt-get purge -y "$native_name"
+    [[ ! -e $native_extension && ! -L $native_extension && ! -e $native_notices && -x /usr/bin/wiresift ]]
+fi
+if [[ -n $project_dir ]]; then
     run_as_nobody rm -rf -- "$project_dir"
     project_dir=
 fi
