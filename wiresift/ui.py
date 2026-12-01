@@ -34,6 +34,7 @@ from .project import (
     ProjectUnlockError,
 )
 from .project_cipher import require_sqlcipher
+from .project_copy import ProjectCopyCancelled, ProjectCopyDurabilityError, create_encrypted_copy
 from .project_unlock_ui import request_passphrase
 from .proxy import TrustAnchorError
 
@@ -61,6 +62,9 @@ class WireSiftApp:
         self._project: Project | None = None
         self._path: Path | None = None
         self._project_password: str | None = None
+        self._copy_results: queue.Queue[str] | None = None
+        self._copy_cancel = threading.Event()
+        self._close_after_copy = False
         self._packet_window: PacketWindow | None = None
         self._packet_results: queue.Queue[tuple[ImportSummary | None, str | None]] | None = None
         self._packet_cancel = threading.Event()
@@ -257,6 +261,14 @@ class WireSiftApp:
         self._tls_counts = ttk.Label(footer, style="Muted.TLabel")
         self._tls_counts.grid(row=0, column=1, sticky="e")
         self._tls_counts.grid_remove()
+        self._copy_progress = ttk.Frame(footer)
+        self._copy_progress.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        self._copy_progress.columnconfigure(0, weight=1)
+        self._copy_message = ttk.Label(self._copy_progress, style="Muted.TLabel", wraplength=500)
+        self._copy_message.grid(row=0, column=0, sticky="w", padx=(0, 9))
+        self._copy_cancel_button = ttk.Button(self._copy_progress, command=self._cancel_project_copy)
+        self._copy_cancel_button.grid(row=0, column=1, sticky="e")
+        self._copy_progress.grid_remove()
         self._new_button.focus_set()
 
     def _listener_controls(
@@ -325,7 +337,8 @@ class WireSiftApp:
         for key, suffix, action in (
             ("new", "N", self.new_project), ("open", "O", self.open_project),
             ("encrypted_new", "", lambda: self.new_project(encrypted=True)),
-            ("packets_window", "", self._open_packets), ("close", "W", self.close),
+            ("packets_window", "", self._open_packets),
+            ("encrypted_copy", "", self._create_encrypted_copy), ("close", "W", self.close),
         ):
             accelerator = self._shortcut + suffix if suffix else ""
             self._project_menu.add_command(label=self.tr(key), accelerator=accelerator, command=action)
@@ -341,6 +354,7 @@ class WireSiftApp:
             (self.tls_details_button, "tls_details"),
             (self._client_button, "client_launch"),
             (self._newer_button, "newer"), (self._older_button, "older"),
+            (self._copy_cancel_button, "cancel"),
         ):
             widget.configure(text=self.tr(key))
         for column in COLUMNS:
@@ -369,7 +383,8 @@ class WireSiftApp:
         if key is None:
             self._notice_label.grid_remove()
         else:
-            self._notice_label.configure(text=self.tr(key))
+            style = "Muted.TLabel" if key in ("encrypted_copy_done", "encrypted_copy_cancelled") else "Notice.TLabel"
+            self._notice_label.configure(text=self.tr(key), style=style)
             self._notice_label.grid()
 
     def _file_types(self) -> list[tuple[str, str]]:
@@ -379,8 +394,14 @@ class WireSiftApp:
             (self.tr("all_files"), "*"),
         ]
 
+    def _project_change_blocked(self) -> bool:
+        return (
+            self._stopping or self._packet_results is not None or self._copy_results is not None
+            or self._close_after_copy
+        )
+
     def new_project(self, *, encrypted: bool = False) -> None:
-        if self._stopping or self._packet_results is not None:
+        if self._project_change_blocked():
             return
         if encrypted:
             try:
@@ -403,11 +424,97 @@ class WireSiftApp:
             self._open_path(filename, create=True)
 
     def open_project(self) -> None:
-        if self._stopping or self._packet_results is not None:
+        if self._project_change_blocked():
             return
         path = filedialog.askopenfilename(parent=self.root, title=self.tr("project_open"), filetypes=self._file_types())
         if path:
             self._open_path(Path(path))
+
+    def _create_encrypted_copy(self) -> None:
+        source, project = self._path, self._project
+        if source is None or self._project_change_blocked():
+            return
+        try:
+            require_sqlcipher()
+        except ProjectEncryptionUnavailable:
+            self._show_notice("encrypted_unavailable")
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self.root, title=self.tr("encrypted_copy"), initialdir=source.parent,
+            defaultextension=ENCRYPTED_PROJECT_SUFFIX, confirmoverwrite=False,
+            filetypes=[(self.tr("encrypted_type"), f"*{ENCRYPTED_PROJECT_SUFFIX}")],
+        )
+        if not path:
+            return
+        destination = Path(path)
+        if destination.suffix.casefold() != ENCRYPTED_PROJECT_SUFFIX:
+            destination = destination.with_name(destination.name + ENCRYPTED_PROJECT_SUFFIX)
+        try:
+            exists = destination.exists() or destination.is_symlink()
+        except OSError:
+            self._show_notice("encrypted_copy_error")
+            return
+        if exists:
+            self._show_notice("project_exists")
+            return
+        destination_password = request_passphrase(
+            self.root, self.tr, create=True, title=self.tr("encrypted_copy_passphrase"),
+        )
+        if destination_password is None or project is not self._project or self._project_change_blocked():
+            return
+
+        source_password = self._project_password
+        results: queue.Queue[str] = queue.Queue(maxsize=1)
+        self._copy_cancel.clear()
+
+        def copy_project() -> None:
+            try:
+                create_encrypted_copy(
+                    source, destination, source_password=source_password,
+                    destination_password=destination_password, cancelled=self._copy_cancel.is_set,
+                )
+            except ProjectCopyCancelled:
+                message = "encrypted_copy_cancelled"
+            except ProjectCopyDurabilityError:
+                message = "encrypted_copy_durability"
+            except ProjectEncryptionUnavailable:
+                message = "encrypted_unavailable"
+            except FileExistsError:
+                message = "project_exists"
+            except Exception:
+                # The worker reports a localized result without exception details.
+                message = "encrypted_copy_error"
+            else:
+                message = "encrypted_copy_done"
+            results.put(message)
+
+        worker = threading.Thread(target=copy_project, name="WireSift encrypted copy")
+        try:
+            worker.start()
+        except RuntimeError:
+            self._show_notice("encrypted_copy_error")
+            return
+        self._copy_results = results
+        self._show_notice(None)
+        self._sync_capture_controls()
+
+    def _cancel_project_copy(self) -> None:
+        if self._copy_results is not None:
+            self._copy_cancel.set()
+            self._sync_capture_controls()
+
+    def _poll_project_copy(self) -> None:
+        if self._copy_results is None:
+            return
+        try:
+            message = self._copy_results.get_nowait()
+        except queue.Empty:
+            return
+        self._copy_results = None
+        self._show_notice(message)
+        self._sync_capture_controls()
+        if self._close_after_copy:
+            self.root.after_idle(self.close)
 
     def _open_path(self, path: Path, *, create: bool = False) -> None:
         def open_when_ready() -> None:
@@ -516,7 +623,7 @@ class WireSiftApp:
             self._render_status()
 
     def _open_packets(self) -> None:
-        if self._project is None:
+        if self._project is None or self._close_after_copy:
             return
         current = self._packet_window
         if current is not None and current.window.winfo_exists():
@@ -526,13 +633,17 @@ class WireSiftApp:
             self.root, self._project.packet_archive, self._start_packet_import, self.tr,
             number=lambda value: number(self.language, value), database_errors=PROJECT_ERRORS,
         )
-        if self._packet_results is not None:
-            self._packet_window.set_importing(True)
+        importing = self._packet_results is not None
+        self._packet_window.set_importing(importing or self._copy_results is not None)
+        if importing:
             self._packet_window.show_notice("packets_importing")
 
     def _start_packet_import(self, source: Path) -> None:
         window, path = self._packet_window, self._path
-        if window is None or path is None or self._packet_results is not None:
+        if (
+            window is None or path is None or self._packet_results is not None
+            or self._copy_results is not None or self._close_after_copy
+        ):
             return
         if self._session is not None or self._stopping:
             window.show_notice("packets_stop_first")
@@ -560,7 +671,6 @@ class WireSiftApp:
             return
         self._packet_results = results
         self._sync_capture_controls()
-        window.set_importing(True)
         window.show_notice("packets_importing")
 
     def _poll_packet_import(self) -> None:
@@ -574,7 +684,6 @@ class WireSiftApp:
         self._sync_capture_controls()
         current = self._packet_window
         if current is not None and current.window.winfo_exists():
-            current.set_importing(False)
             if summary is not None:
                 current.refresh(source_id=summary.source_id)
             current.show_notice(message)
@@ -639,6 +748,7 @@ class WireSiftApp:
 
     def _sync_capture_controls(self) -> None:
         importing = self._packet_results is not None
+        copying = self._copy_results is not None
         controls = (
             (False, self._origin_label, self._origin_entry, self.start_button),
             (True, self._relay_target_label, self._relay_destination_entry, self.relay_start_button),
@@ -650,7 +760,10 @@ class WireSiftApp:
                 else:
                     widget.grid_remove()
             running = self._session is not None and self._session_is_relay == relay
-            enabled = self._project is not None and not self._stopping and not importing and (running or self._session is None)
+            enabled = (
+                self._project is not None and not self._stopping and not importing
+                and not self._close_after_copy and (running or self._session is None)
+            )
             button.configure(text=self.tr("stop" if running else "start"), state="normal" if enabled else "disabled")
             entry.configure(state="normal" if self._session is None else "disabled")
         self._history_title.configure(text=self.tr("relay_history" if self._relay_active else "history"))
@@ -660,12 +773,25 @@ class WireSiftApp:
                 widget.grid_remove()
             else:
                 widget.grid()
+        state = "disabled" if self._project_change_blocked() else "normal"
         for index, button in enumerate((self._new_button, self._open_button)):
-            state = "disabled" if self._stopping or importing else "normal"
             button.configure(state=state)
             self._project_menu.entryconfigure(index, state=state)
-        self._project_menu.entryconfigure(2, state="disabled" if self._stopping or importing else "normal")
-        self._project_menu.entryconfigure(3, state="normal" if self._project is not None else "disabled")
+        self._project_menu.entryconfigure(2, state=state)
+        self._project_menu.entryconfigure(
+            3, state="normal" if self._project is not None and not self._close_after_copy else "disabled",
+        )
+        self._project_menu.entryconfigure(4, state=state if self._project is not None else "disabled")
+        if copying:
+            cancelling = self._copy_cancel.is_set()
+            text = self.tr("encrypted_copy_cancelling" if cancelling else "encrypted_copy_running")
+            self._copy_message.configure(text=text)
+            self._copy_cancel_button.configure(state="disabled" if cancelling else "normal")
+            self._copy_progress.grid()
+        else:
+            self._copy_progress.grid_remove()
+        if self._packet_window is not None:
+            self._packet_window.set_importing(importing or copying or self._close_after_copy)
         self._refresh_tls_controls()
         self._refresh_client_controls()
 
@@ -808,6 +934,7 @@ class WireSiftApp:
                 on_done, self._after_stop = self._after_stop, None
                 if on_done is not None:
                     self.root.after(0, on_done)
+        self._poll_project_copy()
         self.root.after(120, self._poll)
 
     def _change_tab(self, _event: tk.Event) -> None:
@@ -1067,6 +1194,11 @@ class WireSiftApp:
         widget.configure(state="disabled")
 
     def close(self) -> None:
+        if self._copy_results is not None:
+            self._close_after_copy = True
+            self._cancel_project_copy()
+            self._stop_capture()
+            return
         if self._packet_results is not None:
             self._close_after_import = True
             self._packet_cancel.set()
