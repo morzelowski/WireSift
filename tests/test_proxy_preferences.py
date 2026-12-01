@@ -72,6 +72,15 @@ class ProxyPreferencesTest(unittest.TestCase):
         self.assertEqual(rows[1]["bind_host"], "::1")
         self.assertEqual(load_http_listener_settings(self.path), configs)
 
+    def test_request_selected_route_round_trips_alongside_a_fixed_route(self):
+        fixed = _LISTENERS[0]
+        automatic = HttpListenerConfig(port=0, bind_host="::1")
+        save_http_listener_settings(self.path, (fixed, automatic))
+        rows = json.loads(self.path.read_text(encoding="utf-8"))["http_listeners"]
+        self.assertIsNone(rows[1]["origin"])
+        self.assertEqual(rows[1]["bind_host"], "::1")
+        self.assertEqual(load_http_listener_settings(self.path), (fixed, automatic))
+
     @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO creation is unavailable")
     def test_nonregular_settings_file_returns_without_waiting_for_a_writer(self):
         os.mkfifo(self.path)

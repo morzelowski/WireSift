@@ -61,7 +61,6 @@ PROJECT_SUFFIX = ".wiresift"
 COLUMNS = ("time", "method", "url", "status", "duration", "bookmark")
 RELAY_COLUMNS = ("time", "relay_client_address", "relay_destination_address", "relay_outcome", "duration")
 RELAY_OUTCOMES = ("complete", "cancelled", "timeout", "connect_error", "io_error")
-DEFAULT_HTTP_ORIGIN = "http://127.0.0.1:8000"
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,8 +78,8 @@ class WireSiftApp:
         self._http_engine = http_engine
         self.root = root
         self._proxy_settings_path = configuration_path().with_name("proxy-listeners.json")
-        listeners = load_http_listener_settings(self._proxy_settings_path) or (HttpListenerConfig(DEFAULT_HTTP_ORIGIN),)
-        self.origin = tk.StringVar(root, listeners[0].origin)
+        listeners = load_http_listener_settings(self._proxy_settings_path) or (HttpListenerConfig(),)
+        self.origin = tk.StringVar(root, listeners[0].origin or "")
         self._http_port = listeners[0].port
         self._http_bind_host = listeners[0].bind_host
         self._additional_http_listeners = listeners[1:]
@@ -255,7 +254,7 @@ class WireSiftApp:
         controls.columnconfigure(1, weight=1)
         self._origin_label = ttk.Label(controls, style="Toolbar.TLabel")
         self._origin_label.grid(row=0, column=0, sticky="w", padx=(0, 9))
-        self._origin_summary = ttk.Label(controls, textvariable=self.origin, style="Toolbar.TLabel", width=1)
+        self._origin_summary = ttk.Label(controls, style="Toolbar.TLabel", width=1)
         self._origin_summary.grid(row=0, column=1, sticky="ew", padx=(0, 10))
         self._proxy_settings_button = ttk.Button(controls, command=self._open_proxy_settings)
         self._proxy_settings_button.grid(row=0, column=2, padx=(0, 7))
@@ -625,7 +624,7 @@ class WireSiftApp:
         self._http_details.retranslate()
         for widget, key in (
             (self._new_button, "new"), (self._open_button, "open"),
-            (self._origin_label, "proxy_listener_primary_origin"),
+            (self._origin_label, "proxy_listener_route"),
             (self._proxy_settings_button, "proxy_settings"),
             (self._relay_target_label, "relay_target"),
             (self.annotation_button, "annotation"), (self._bookmark_filter, "bookmark_filter"),
@@ -896,10 +895,10 @@ class WireSiftApp:
             self._diagnostic_counts.clear()
             session = None
             try:
-                target = self.relay_destination.get() if relay else self.origin.get()
+                target = self.relay_destination.get().strip() if relay else self.origin.get().strip() or None
                 ca_file = self._ca_file if not relay and self._https_origin else None
                 session = CaptureSession(
-                    self._path, target.strip(), relay=relay, ca_file=ca_file, password=self._project_password,
+                    self._path, target, relay=relay, ca_file=ca_file, password=self._project_password,
                     http_engine=self._http_engine, port=0 if relay else self._http_port,
                     bind_host=DEFAULT_HTTP_BIND_HOST if relay else self._http_bind_host,
                     additional_http_listeners=() if relay else self._additional_http_listeners,
@@ -1194,6 +1193,7 @@ class WireSiftApp:
         self._refresh_client_controls()
 
     def _refresh_client_controls(self) -> None:
+        self._origin_summary.configure(text=self.origin.get().strip() or self.tr("proxy_listener_from_request"))
         if self._relay_active or self._https_origin:
             self._client_options.grid_remove()
             return
@@ -1205,7 +1205,7 @@ class WireSiftApp:
     def _choose_client(self) -> None:
         if self.bound_port is None or self._stopping or self._https_origin:
             return
-        route = self.origin.get().strip()
+        route = self.origin.get().strip() or self.tr("proxy_listener_from_request")
         ClientLaunchDialog(self.root, self.tr, route, self._start_client)
 
     def _start_client(self, executable: Path, arguments: list[str], browser: bool) -> str | None:
@@ -1215,7 +1215,7 @@ class WireSiftApp:
         try:
             if browser:
                 self._browser_processes.append(
-                    launch_chromium(executable, self.origin.get().strip(), port, bind_host=self._http_bind_host),
+                    launch_chromium(executable, self.origin.get().strip() or None, port, bind_host=self._http_bind_host),
                 )
             else:
                 self._client_processes.append(launch_client(executable, arguments, port, bind_host=self._http_bind_host))
@@ -1414,9 +1414,9 @@ class WireSiftApp:
 
     def _load_proxy_settings(self) -> None:
         try:
-            primary = HttpListenerConfig(self.origin.get().strip(), self._http_port, self._http_bind_host)
+            primary = HttpListenerConfig(self.origin.get().strip() or None, self._http_port, self._http_bind_host)
         except ValueError:
-            primary = HttpListenerConfig(DEFAULT_HTTP_ORIGIN, self._http_port, self._http_bind_host)
+            primary = HttpListenerConfig()
         active = self._session.ports if self._session is not None and not self._session_is_relay else ()
         self._proxy_settings.load(
             (primary, *self._additional_http_listeners), active_ports=active, editable=self._session is None,
@@ -1434,9 +1434,10 @@ class WireSiftApp:
         self._http_port = primary.port
         self._http_bind_host = primary.bind_host
         self._additional_http_listeners = configs[1:]
-        if primary.origin != self.origin.get().strip():
+        origin = primary.origin or ""
+        if origin != self.origin.get().strip():
             self._ca_file = None
-        self.origin.set(primary.origin)
+        self.origin.set(origin)
         self._close_proxy_settings()
         return True
 

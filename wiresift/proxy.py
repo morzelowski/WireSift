@@ -99,6 +99,10 @@ def _origin_from_url(url: str) -> _Origin:
     if (parts.scheme not in _DEFAULT_PORTS or not parts.hostname or parts.username is not None
             or parts.netloc.endswith(":") or "%" in parts.hostname or parts.port == 0):
         raise ValueError
+    if parts.netloc.startswith("["):
+        suffix = parts.netloc.partition("]")[2]
+        if suffix and not (suffix.startswith(":") and suffix[1:].isascii() and suffix[1:].isdecimal()):
+            raise ValueError
     host = parts.hostname
     if host != "localhost":
         address = ipaddress.ip_address(host)
@@ -117,6 +121,14 @@ def _parse_origin(url: str) -> _Origin:
         return _origin_from_url(url)
     except ValueError:
         raise ValueError("Enter an HTTP or HTTPS URL for a loopback origin.") from None
+
+
+def _parse_listener_origin(origin: str | None, bind_host: str) -> _Origin | None:
+    if origin is not None:
+        return _parse_origin(origin)
+    if not ipaddress.ip_address(bind_host).is_loopback:
+        raise ValueError("Request-selected routing requires a loopback listener.")
+    return None
 
 
 def _client_context(ca_file: str | os.PathLike[str] | None) -> ssl.SSLContext:
@@ -285,7 +297,7 @@ class _Server(HTTPServer):
     server_name = "localhost"
 
     def __init__(
-        self, bind_host: str, port: int, origin: _Origin, tls_context: ssl.SSLContext | None,
+        self, bind_host: str, port: int, origin: _Origin | None, tls_context: ssl.SSLContext | None,
         on_exchange: Callable[[Exchange], None],
     ):
         self.address_family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
@@ -475,7 +487,7 @@ class _Handler(BaseHTTPRequestHandler):
     def do_CONNECT(self) -> None:
         self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
 
-    def _target(self, headers: Headers) -> str:
+    def _route(self, headers: Headers) -> tuple[_Origin, str]:
         target = self.path
         if (not target.isascii() or "#" in target
                 or any(ord(char) <= 32 or ord(char) == 127 for char in target)):
@@ -489,32 +501,36 @@ class _Handler(BaseHTTPRequestHandler):
                 raise ValueError
             if target.startswith("/"):
                 origin = self.server.origin
+                if origin is None:
+                    raise ValueError
             else:
                 origin = _origin_from_url(target)
                 parts = urlsplit(target)
+                if self.server.origin is None:
+                    if origin.scheme != "http":
+                        raise _Problem(HTTPStatus.METHOD_NOT_ALLOWED)
+                    if (origin.dial_host, origin.port) == self.server.server_address[:2]:
+                        raise _Problem(HTTPStatus.FORBIDDEN)
                 target = parts.path or "/"
                 if "?" in self.path:
                     target += f"?{parts.query}"
             host = _parse_origin(f"{origin.scheme}://{host_header}")
         except ValueError:
             raise _Problem(HTTPStatus.BAD_REQUEST) from None
-        if origin != self.server.origin or host != origin:
+        if host != origin or (self.server.origin is not None and origin != self.server.origin):
             raise _Problem(HTTPStatus.FORBIDDEN)
-        return target
+        return origin, target
 
     def _relay(self) -> None:
         self.close_connection = True
         response_started = False
         started_ns, start = time.time_ns(), time.perf_counter_ns()
-        origin = self.server.origin
-        upstream = _Upstream(
-            origin, self.server.tls_context, lambda sock: self.server.track_upstream(self.connection, sock),
-        )
+        upstream = None
         try:
             if self.request_version != "HTTP/1.1":
                 raise _Problem(HTTPStatus.HTTP_VERSION_NOT_SUPPORTED)
             request_headers = _checked_headers(self.headers, HTTPStatus.BAD_REQUEST)
-            target = self._target(request_headers)
+            origin, target = self._route(request_headers)
             if _header_values(request_headers, "upgrade") or _header_values(request_headers, "transfer-encoding"):
                 raise _Problem(HTTPStatus.NOT_IMPLEMENTED)
             if _header_values(request_headers, "expect"):
@@ -525,6 +541,9 @@ class _Handler(BaseHTTPRequestHandler):
             if length is not None:
                 request_headers += (("Content-Length", str(length)),)
 
+            upstream = _Upstream(
+                origin, self.server.tls_context, lambda sock: self.server.track_upstream(self.connection, sock),
+            )
             upstream.connect()
             upstream.putrequest(self.command, target, skip_host=True, skip_accept_encoding=True)
             for name, value in request_headers:
@@ -571,7 +590,8 @@ class _Handler(BaseHTTPRequestHandler):
         except (OSError, HTTPException):
             self._report_problem(HTTPStatus.BAD_GATEWAY, response_started)
         finally:
-            upstream.close()
+            if upstream is not None:
+                upstream.close()
 
     def _report_problem(self, status: HTTPStatus, response_started: bool) -> None:
         if response_started:
@@ -651,16 +671,17 @@ class Proxy:
     """
 
     def __init__(
-        self, origin: str, on_exchange: Callable[[Exchange], None], *, port: int = 0,
+        self, origin: str | None, on_exchange: Callable[[Exchange], None], *, port: int = 0,
         ca_file: str | os.PathLike[str] | None = None, bind_host: str = DEFAULT_HTTP_BIND_HOST,
     ):
-        self._origin = _parse_origin(origin)
         self._bind_host = normalize_bind_host(bind_host)
+        self._origin = _parse_listener_origin(origin, self._bind_host)
         if not isinstance(port, int) or not 0 <= port <= 65535:
             raise ValueError("Enter a port between 0 and 65535.")
-        if ca_file is not None and self._origin.scheme != "https":
+        tls = self._origin is not None and self._origin.scheme == "https"
+        if ca_file is not None and not tls:
             raise TrustAnchorError("A PEM trust anchor requires an HTTPS origin.")
-        self._tls_context = _client_context(ca_file) if self._origin.scheme == "https" else None
+        self._tls_context = _client_context(ca_file) if tls else None
         self._port = port
         self._record = on_exchange
         self._lifecycle = threading.Lock()

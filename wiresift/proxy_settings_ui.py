@@ -69,6 +69,7 @@ class ProxySettingsPanel(ttk.Frame):
 
         self._editor = ttk.Frame(self, name="editor")
         self._editor.columnconfigure(0, weight=1)
+        self._use_fixed = tk.BooleanVar(self)
         self._label(self._editor, "proxy_listener_bind_host").grid(row=0, column=0, sticky="w", padx=(0, 8))
         self._label(self._editor, "proxy_listener_port").grid(row=0, column=1, padx=(0, 8), sticky="w")
         self._label(self._editor, "proxy_listener_protocol").grid(row=0, column=2, sticky="w")
@@ -79,7 +80,11 @@ class ProxySettingsPanel(ttk.Frame):
         self._port = ttk.Entry(self._editor, name="port", width=12)
         self._port.grid(row=1, column=1, sticky="ew", padx=(0, 8), pady=(4, 0))
         ttk.Label(self._editor, text="HTTP/1.1").grid(row=1, column=2, sticky="w", pady=(4, 0))
-        self._label(self._editor, "proxy_listener_destination").grid(row=2, column=0, columnspan=3, sticky="w", pady=(9, 0))
+        fixed = ttk.Checkbutton(
+            self._editor, name="fixed", variable=self._use_fixed, command=self._show_route_fields,
+        )
+        self._labels.append((fixed, "proxy_listener_destination"))
+        fixed.grid(row=2, column=0, columnspan=3, sticky="w", pady=(9, 0))
         self._origin = ttk.Entry(self._editor, name="origin")
         self._origin.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(4, 0))
         edit_cancel = self._button(self._editor, "cancel", "cancel", self._cancel_draft)
@@ -89,7 +94,7 @@ class ProxySettingsPanel(ttk.Frame):
         for widget in (self._bind_host, self._origin, self._port):
             widget.bind("<Return>", self._save_row)
             widget.bind("<KP_Enter>", self._save_row)
-        for widget in (self._bind_host, self._origin, self._port, edit_cancel, edit_save):
+        for widget in (self._bind_host, self._origin, self._port, fixed, edit_cancel, edit_save):
             widget.bind("<Escape>", self._cancel_draft)
 
         self._confirmation = ttk.Frame(self, name="confirmation")
@@ -160,7 +165,8 @@ class ProxySettingsPanel(ttk.Frame):
             role = self._tr("proxy_listener_primary" if row == 0 else "proxy_listener_additional")
             configured = config.port or self._tr("proxy_listener_automatic")
             bound = self._bound_address(row) or "—"
-            self.listeners.insert("", "end", iid=str(row), values=(role, config.bind_host, configured, bound, config.origin))
+            destination = config.origin or self._tr("proxy_listener_from_request")
+            self.listeners.insert("", "end", iid=str(row), values=(role, config.bind_host, configured, bound, destination))
         if index is not None and self._configs:
             row = str(min(index, len(self._configs) - 1))
             self.listeners.selection_set(row)
@@ -213,7 +219,7 @@ class ProxySettingsPanel(ttk.Frame):
 
     def _request_add(self) -> None:
         if self._can_edit() and len(self._configs) < HTTP_LISTENER_LIMIT:
-            self._show_editor(len(self._configs), "", 0, DEFAULT_HTTP_BIND_HOST)
+            self._show_editor(len(self._configs), None, 0, DEFAULT_HTTP_BIND_HOST)
 
     def _request_edit(self, _event: tk.Event | None = None) -> str:
         index = self._selection()
@@ -228,11 +234,19 @@ class ProxySettingsPanel(ttk.Frame):
             return self._request_edit()
         return "break"
 
-    def _show_editor(self, index: int, origin: str, port: int, bind_host: str) -> None:
+    def _show_route_fields(self) -> None:
+        if self._use_fixed.get():
+            self._origin.grid()
+        else:
+            self._origin.grid_remove()
+
+    def _show_editor(self, index: int, origin: str | None, port: int, bind_host: str) -> None:
         self._editing = index
-        for field, value in ((self._bind_host, bind_host), (self._port, str(port)), (self._origin, origin)):
+        for field, value in ((self._bind_host, bind_host), (self._port, str(port)), (self._origin, origin or "")):
             field.delete(0, "end")
             field.insert(0, value)
+        self._use_fixed.set(origin is not None)
+        self._show_route_fields()
         self._editor.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         self._sync_controls()
         self._show_notice(None)
@@ -256,11 +270,16 @@ class ProxySettingsPanel(ttk.Frame):
             self._show_notice("proxy_listener_invalid_port")
             self._port.focus_set()
             return "break"
+        origin = self._origin.get().strip() if self._use_fixed.get() else None
         try:
-            config = HttpListenerConfig(self._origin.get().strip(), port, bind_host)
+            config = HttpListenerConfig(origin, port, bind_host)
         except ValueError:
-            self._show_notice("proxy_listener_invalid_origin")
-            self._origin.focus_set()
+            if origin is None:
+                self._show_notice("proxy_listener_forward_loopback")
+                self._bind_host.focus_set()
+            else:
+                self._show_notice("proxy_listener_invalid_origin")
+                self._origin.focus_set()
             return "break"
         if port and any(other.port == port for row, other in enumerate(self._configs) if row != index):
             self._show_notice("proxy_listener_duplicate_port")
@@ -289,7 +308,8 @@ class ProxySettingsPanel(ttk.Frame):
         assert index is not None
         config = self._configs[index]
         port = config.port or self._tr("proxy_listener_automatic")
-        self._confirm_text.configure(text=self._tr("proxy_listener_remove_confirm", origin=config.origin, port=port))
+        route = config.origin or self._tr("proxy_listener_from_request")
+        self._confirm_text.configure(text=self._tr("proxy_listener_remove_confirm", origin=route, port=port))
 
     def _remove_row(self) -> None:
         if self._editable and (index := self._removing) is not None:

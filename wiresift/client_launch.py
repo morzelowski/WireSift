@@ -84,13 +84,16 @@ class BrowserLaunch:
 
 
 def launch_chromium(
-    executable: Path, origin: str, proxy_port: int, *, bind_host: str = DEFAULT_HTTP_BIND_HOST,
+    executable: Path, origin: str | None, proxy_port: int, *, bind_host: str = DEFAULT_HTTP_BIND_HOST,
 ) -> BrowserLaunch:
-    """Open a new Chromium profile at the configured loopback HTTP origin."""
+    """Open a new Chromium profile using the selected HTTP proxy address."""
     path = _executable_path(executable)
-    local = _parse_origin(origin)
-    if local.scheme != "http":
-        raise ValueError("The Chromium launcher requires a local HTTP origin.")
+    start_url = "about:blank"
+    if origin is not None:
+        local = _parse_origin(origin)
+        if local.scheme != "http":
+            raise ValueError("The Chromium launcher requires a local HTTP origin.")
+        start_url = f"http://{local.authority}/"
     address = format_proxy_address(proxy_port, bind_host)
     # Keep a live browser's profile when the WireSift desktop closes first.
     profile = tempfile.TemporaryDirectory(prefix="wiresift-chromium-", delete=False)
@@ -104,7 +107,7 @@ def launch_chromium(
              "--no-default-browser-check",
              "--disable-background-networking",
              "--new-window",
-             f"http://{local.authority}/"],
+             start_url],
             env=_client_environment(address), shell=False, close_fds=True,
         )
     except BaseException:

@@ -7,7 +7,7 @@ from collections.abc import Callable
 from os import PathLike
 
 from .model import Exchange, HttpClientSocket, TlsMetadata
-from .proxy import DEFAULT_HTTP_BIND_HOST, TrustAnchorError, _parse_origin, normalize_bind_host
+from .proxy import DEFAULT_HTTP_BIND_HOST, TrustAnchorError, _parse_listener_origin, normalize_bind_host
 
 
 class NativeProxyUnavailable(OSError):
@@ -16,20 +16,23 @@ class NativeProxyUnavailable(OSError):
 
 class NativeProxy:
     def __init__(
-        self, origin: str, on_exchange: Callable[[Exchange], None], *, port: int = 0,
+        self, origin: str | None, on_exchange: Callable[[Exchange], None], *, port: int = 0,
         ca_file: str | PathLike[str] | None = None, bind_host: str = DEFAULT_HTTP_BIND_HOST,
     ):
-        self._origin = _parse_origin(origin)
         self._bind_host = normalize_bind_host(bind_host)
+        self._origin = _parse_listener_origin(origin, self._bind_host)
         if not isinstance(port, int) or not 0 <= port <= 65535:
             raise ValueError("Enter a port between 0 and 65535.")
-        if ca_file is not None and self._origin.scheme != "https":
+        if ca_file is not None and (self._origin is None or self._origin.scheme != "https"):
             raise TrustAnchorError("A PEM trust anchor requires an HTTPS origin.")
         try:
             from ._native_capture import Listener
         except ImportError:
             raise NativeProxyUnavailable("The Rust HTTP capture engine is unavailable.") from None
-        if self._bind_host != DEFAULT_HTTP_BIND_HOST and not getattr(Listener, "SUPPORTS_BIND_HOST", False):
+        if self._origin is None:
+            if not callable(getattr(Listener, "from_request", None)):
+                raise NativeProxyUnavailable("The installed Rust engine does not support request-selected routing.")
+        elif self._bind_host != DEFAULT_HTTP_BIND_HOST and not getattr(Listener, "SUPPORTS_BIND_HOST", False):
             raise NativeProxyUnavailable("The installed Rust engine does not support a custom listener address.")
 
         self._listener_type = Listener
@@ -50,13 +53,7 @@ class NativeProxy:
         with self._lock:
             if self._listener is not None:
                 return self._listener.port
-            options = {} if self._bind_host == DEFAULT_HTTP_BIND_HOST else {"bind_host": self._bind_host}
-            try:
-                listener = self._listener_type(
-                    self._origin.scheme, self._origin.host, self._origin.port, self._port, self._ca_file, **options,
-                )
-            except ValueError:
-                raise TrustAnchorError("Unable to load the PEM trust anchor.") from None
+            listener = self._start_listener()
             reader = threading.Thread(target=self._receive, args=(listener,), name="WireSift native records")
             try:
                 reader.start()
@@ -65,6 +62,16 @@ class NativeProxy:
                 raise OSError("Unable to start the native capture reader.") from error
             self._listener, self._reader = listener, reader
             return listener.port
+
+    def _start_listener(self):
+        origin = self._origin
+        if origin is None:
+            return self._listener_type.from_request(self._port, self._bind_host)
+        options = {} if self._bind_host == DEFAULT_HTTP_BIND_HOST else {"bind_host": self._bind_host}
+        try:
+            return self._listener_type(origin.scheme, origin.host, origin.port, self._port, self._ca_file, **options)
+        except ValueError:
+            raise TrustAnchorError("Unable to load the PEM trust anchor.") from None
 
     def stop(self) -> None:
         with self._lock:

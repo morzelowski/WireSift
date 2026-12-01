@@ -158,6 +158,14 @@ class ClientLaunchTests(TestCase):
                         launch_chromium(Path(sys.executable), origin, 43210)
             spawn.assert_not_called()
 
+    def test_browser_without_fixed_route_starts_at_a_blank_page(self):
+        with patch("wiresift.client_launch.subprocess.Popen") as spawn:
+            spawn.return_value.poll.return_value = 0
+            browser = launch_chromium(Path(sys.executable), None, 43210)
+            self.addCleanup(browser.clean_up)
+            self.assertEqual(spawn.call_args.args[0][-2:], ["--new-window", "about:blank"])
+            self.assertEqual(spawn.call_args.kwargs["env"]["HTTP_PROXY"], "http://127.0.0.1:43210")
+
     def test_selected_listen_ip_is_used_by_both_launchers(self):
         with patch("wiresift.client_launch.subprocess.Popen") as spawn:
             launch_client(Path(sys.executable), [], 8080, bind_host="::1")

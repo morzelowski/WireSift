@@ -12,7 +12,7 @@ from pathlib import Path
 from .model import Exchange, RelayConnection
 from .native_proxy import NativeProxy
 from .project import PROJECT_ERRORS, Project
-from .proxy import DEFAULT_HTTP_BIND_HOST, Proxy, _parse_origin, normalize_bind_host
+from .proxy import DEFAULT_HTTP_BIND_HOST, Proxy, _parse_listener_origin, normalize_bind_host
 from .relay import Relay
 
 HTTP_BATCH_LIMIT = 32
@@ -28,16 +28,17 @@ def _validate_port(port: int) -> None:
 
 @dataclass(frozen=True, slots=True)
 class HttpListenerConfig:
-    origin: str
+    origin: str | None = None
     port: int = 0
     bind_host: str = DEFAULT_HTTP_BIND_HOST
 
     def __post_init__(self) -> None:
         _validate_port(self.port)
-        if not isinstance(self.origin, str) or len(self.origin) > HTTP_LISTENER_ORIGIN_LIMIT:
+        if self.origin is not None and (not isinstance(self.origin, str) or len(self.origin) > HTTP_LISTENER_ORIGIN_LIMIT):
             raise ValueError("Enter an HTTP or HTTPS URL for a loopback origin.")
-        _parse_origin(self.origin)
-        object.__setattr__(self, "bind_host", normalize_bind_host(self.bind_host))
+        host = normalize_bind_host(self.bind_host)
+        _parse_listener_origin(self.origin, host)
+        object.__setattr__(self, "bind_host", host)
 
 
 @dataclass(frozen=True)
@@ -54,7 +55,7 @@ class CaptureStatus:
 
 class CaptureSession:
     def __init__(
-        self, path: Path, target: str, *, relay: bool = False,
+        self, path: Path, target: str | None, *, relay: bool = False,
         ca_file: Path | None = None, password: str | None = None, http_engine: str = "python",
         port: int = 0, bind_host: str = DEFAULT_HTTP_BIND_HOST,
         additional_http_listeners: Sequence[HttpListenerConfig] = (),
@@ -63,6 +64,8 @@ class CaptureSession:
         self._password = password
         self._pending: queue.Queue[Exchange | RelayConnection] = queue.Queue(maxsize=128)
         if relay:
+            if target is None:
+                raise ValueError("TCP relay requires a destination.")
             if additional_http_listeners:
                 raise ValueError("TCP relay supports one listener.")
             if bind_host != DEFAULT_HTTP_BIND_HOST:

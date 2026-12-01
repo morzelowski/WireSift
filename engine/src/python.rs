@@ -48,24 +48,23 @@ impl Listener {
         ca_file: Option<PathBuf>,
         bind_host: Option<String>,
     ) -> PyResult<Self> {
-        let bind_host = match bind_host {
-            Some(host) => host.parse::<IpAddr>().map_err(|_| {
-                PyValueError::new_err("The HTTP listener needs a numeric unicast address")
-            })?,
-            None => IpAddr::V4(Ipv4Addr::LOCALHOST),
-        };
+        let address = bind_address(bind_host.as_deref(), listen_port)?;
         let (capture, records) = py
             .detach(|| {
                 let origin = Origin::new(&scheme, &host, port, ca_file.as_deref())?;
-                Capture::start(Arc::new(origin), SocketAddr::new(bind_host, listen_port))
+                Capture::start(Some(Arc::new(origin)), address)
             })
             .map_err(config_error)?;
-        Ok(Self {
-            port: capture.port,
-            counts: capture.counters.clone(),
-            capture: Mutex::new(capture),
-            records: Mutex::new(records),
-        })
+        Ok(Self::with_capture(capture, records))
+    }
+
+    #[staticmethod]
+    fn from_request(py: Python<'_>, port: u16, bind_host: &str) -> PyResult<Self> {
+        let address = bind_address(Some(bind_host), port)?;
+        let (capture, records) = py
+            .detach(|| Capture::start(None, address))
+            .map_err(config_error)?;
+        Ok(Self::with_capture(capture, records))
     }
 
     fn receive<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyTuple>>> {
@@ -97,6 +96,15 @@ impl Listener {
 }
 
 impl Listener {
+    fn with_capture(capture: Capture, records: mpsc::Receiver<Exchange>) -> Self {
+        Self {
+            port: capture.port,
+            counts: capture.counters.clone(),
+            capture: Mutex::new(capture),
+            records: Mutex::new(records),
+        }
+    }
+
     fn receive_record<'py>(
         &self,
         py: Python<'py>,
@@ -114,6 +122,16 @@ impl Listener {
             .map(|exchange| exchange_tuple(py, exchange, with_socket))
             .transpose()
     }
+}
+
+fn bind_address(host: Option<&str>, port: u16) -> PyResult<SocketAddr> {
+    let host = match host {
+        Some(host) => host.parse::<IpAddr>().map_err(|_| {
+            PyValueError::new_err("The HTTP listener needs a numeric unicast address")
+        })?,
+        None => IpAddr::V4(Ipv4Addr::LOCALHOST),
+    };
+    Ok(SocketAddr::new(host, port))
 }
 
 fn config_error(error: io::Error) -> PyErr {

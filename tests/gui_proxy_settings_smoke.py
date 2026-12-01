@@ -26,6 +26,9 @@ def open_settings(desktop: Desktop):
 
 
 def edit_listener(panel, origin: str, port: str = "0", bind_host: str = "127.0.0.1") -> None:
+    fixed = panel.nametowidget("editor.fixed")
+    if not fixed.instate(("selected",)):
+        fixed.invoke()
     for name, value in (("origin", origin), ("port", port), ("bind_host", bind_host)):
         entry = panel.nametowidget(f"editor.{name}")
         entry.delete(0, "end")
@@ -48,6 +51,34 @@ def available_loopback() -> str:
     return "::1"
 
 
+def exercise_request_routing(desktop: Desktop, clients, origins: tuple[str, str]) -> None:
+    app = desktop.app
+    panel = open_settings(desktop)
+    assert panel.listeners.set("0", "origin") == app.tr("proxy_listener_from_request")
+    panel.nametowidget("actions.edit").invoke()
+    desktop.until(panel.nametowidget("editor").winfo_viewable, "listener editor is visible")
+    assert not panel.nametowidget("editor.fixed").instate(("selected",))
+    assert not panel.nametowidget("editor.origin").winfo_viewable()
+    panel.nametowidget("editor.save").invoke()
+    panel.nametowidget("footer.save").invoke()
+    desktop.until(lambda: not panel.winfo_viewable(), "save a browser listener with just address and port")
+    assert app.origin.get() == ""
+
+    app.start_button.invoke()
+    desktop.until(lambda: app.bound_port is not None, "browser listener is running")
+    port = app.bound_port
+    requests = [clients.submit(request_through_proxy, port, origin, fixture="request-routed") for origin in origins]
+    desktop.until(lambda: all(request.done() for request in requests), "both services respond through that listener")
+    assert all(request.result() == (201, RESPONSE_BODY) for request in requests)
+    desktop.until(lambda: app._status.saved == 2, "both requested destinations are recorded")
+    exchanges = app._project.history("inventory-check")
+    assert [row.status for row in exchanges] == [201, 201]
+    assert {row.url for row in exchanges} == {f"{origin}{REQUEST_PATH}" for origin in origins}
+
+    app.start_button.invoke()
+    desktop.until(lambda: app._session is None, "browser listener stopped")
+
+
 def exercise_settings(path: Path) -> None:
     primary_host = available_loopback()
     with closing(Project(path)) as project:
@@ -59,6 +90,7 @@ def exercise_settings(path: Path) -> None:
             app, root = desktop.app, desktop.root
             open_project(desktop, path)
             desktop.search_with_keyboard("synthetic-existing", app.history, matches=True)
+            exercise_request_routing(desktop, clients, (first, second))
             panel = open_settings(desktop)
             tree = panel.listeners
             assert tree.get_children() == ("0",)
@@ -93,7 +125,7 @@ def exercise_settings(path: Path) -> None:
             assert [panel.listeners.set(row, "bind_host") for row in panel.listeners.get_children()] == [
                 primary_host, "127.0.0.1",
             ]
-            assert app._origin_label.cget("text") == app.tr("proxy_listener_primary_origin")
+            assert app._origin_label.cget("text") == app.tr("proxy_listener_route")
             assert panel.nametowidget("actions.add").instate(("disabled",))
             assert panel.nametowidget("actions.edit").instate(("disabled",))
             for row, address in zip(panel.listeners.get_children(), addresses, strict=True):

@@ -56,8 +56,6 @@ def load_http_listener_settings(path: Path) -> tuple[HttpListenerConfig, ...] | 
 def save_http_listener_settings(path: Path, configs: tuple[HttpListenerConfig, ...]) -> None:
     """Replace the settings file atomically with a complete listener list."""
     _validate_settings(configs)
-    if any(len(config.origin) > _MAX_SETTINGS_BYTES for config in configs):
-        raise ValueError("HTTP listener settings are too large.")
     rows = []
     for config in configs:
         row = {"origin": config.origin, "port": config.port}

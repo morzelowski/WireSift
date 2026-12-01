@@ -1,4 +1,4 @@
-//! Bounded HTTP capture for one explicitly configured loopback origin.
+//! Bounded HTTP capture for fixed or request-selected loopback origins.
 
 mod http;
 #[cfg(feature = "python")]
@@ -77,53 +77,19 @@ impl Origin {
     }
 
     fn check_authority(&self, authority: &str) -> Result<(), u16> {
-        let (host, suffix) = if let Some(bracketed) = authority.strip_prefix('[') {
-            bracketed.split_once(']').ok_or(400u16)?
-        } else {
-            let end = authority.find(':').unwrap_or(authority.len());
-            authority.split_at(end)
-        };
-        if authority.starts_with('[') && !matches!(host.parse::<IpAddr>(), Ok(IpAddr::V6(_))) {
-            return Err(400);
-        }
-        let (host, _) = loopback_host(host).ok_or(400u16)?;
-        let port = if suffix.is_empty() {
-            self.default_port()
-        } else {
-            suffix
-                .strip_prefix(':')
-                .filter(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
-                .and_then(|port| port.parse::<u16>().ok())
-                .filter(|port| *port != 0)
-                .ok_or(400u16)?
-        };
-        if host != self.host || port != self.address.port() {
+        let (host, address) = parse_authority(authority, self.default_port())?;
+        if host != self.host || address != self.address {
             return Err(403);
         }
         Ok(())
     }
 
     fn target(&self, request: &http::RequestHead) -> Result<String, u16> {
-        let mut hosts = request.headers.iter().filter(|header| header.named("host"));
-        let host = hosts
-            .next()
-            .and_then(|header| std::str::from_utf8(&header.value).ok())
-            .ok_or(400u16)?;
-        if hosts.next().is_some() {
-            return Err(400);
-        }
-        if !request
-            .target
-            .bytes()
-            .all(|byte| (33..127).contains(&byte) && byte != b'#')
-        {
-            return Err(400);
-        }
-        self.check_authority(host.trim_matches([' ', '\t']))?;
+        self.check_authority(request_host(request)?)?;
         if request.target.starts_with('/') {
             return Ok(format!("/{}", request.target.trim_start_matches('/')));
         }
-        let (scheme, rest) = request.target.split_once("://").ok_or(400u16)?;
+        let (scheme, authority, path) = absolute_target(&request.target)?;
         if !scheme.eq_ignore_ascii_case(self.scheme) {
             return if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") {
                 Err(403)
@@ -131,14 +97,95 @@ impl Origin {
                 Err(400)
             };
         }
-        let end = rest.find(['/', '?']).unwrap_or(rest.len());
-        let (authority, path) = rest.split_at(end);
         self.check_authority(authority)?;
-        Ok(if path.starts_with('/') {
-            path.to_owned()
-        } else {
-            format!("/{path}")
-        })
+        Ok(origin_form(path))
+    }
+
+    fn from_request(
+        request: &http::RequestHead,
+        listener: SocketAddr,
+    ) -> Result<(Self, String), u16> {
+        let host_header = request_host(request)?;
+        let (scheme, authority, path) = absolute_target(&request.target)?;
+        if scheme.eq_ignore_ascii_case("https") {
+            parse_authority(authority, 443)?;
+            return Err(405);
+        }
+        if !scheme.eq_ignore_ascii_case("http") {
+            return Err(400);
+        }
+        let (host, address) = parse_authority(authority, 80)?;
+        if address == listener {
+            return Err(403);
+        }
+        let origin = Self {
+            scheme: "http",
+            host,
+            address,
+            tls: None,
+        };
+        origin.check_authority(host_header)?;
+        Ok((origin, origin_form(path)))
+    }
+}
+
+fn parse_authority(authority: &str, default_port: u16) -> Result<(String, SocketAddr), u16> {
+    let (host, suffix) = if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split_once(']').ok_or(400u16)?
+    } else {
+        let end = authority.find(':').unwrap_or(authority.len());
+        authority.split_at(end)
+    };
+    let (host, address) = loopback_host(host).ok_or(400u16)?;
+    if authority.starts_with('[') && !address.is_ipv6() {
+        return Err(400);
+    }
+    let port = if suffix.is_empty() {
+        default_port
+    } else {
+        suffix
+            .strip_prefix(':')
+            .filter(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|port| port.parse::<u16>().ok())
+            .filter(|port| *port != 0)
+            .ok_or(400u16)?
+    };
+    Ok((host, SocketAddr::new(address, port)))
+}
+
+fn request_host(request: &http::RequestHead) -> Result<&str, u16> {
+    let mut hosts = request.headers.iter().filter(|header| header.named("host"));
+    let host = hosts
+        .next()
+        .and_then(|header| std::str::from_utf8(&header.value).ok())
+        .ok_or(400u16)?;
+    if hosts.next().is_some()
+        || !request
+            .target
+            .bytes()
+            .all(|byte| (33..127).contains(&byte) && byte != b'#')
+    {
+        return Err(400);
+    }
+    let host = host.trim_matches([' ', '\t']);
+    if host.contains(['/', '?', '#']) {
+        return Err(400);
+    }
+    Ok(host)
+}
+
+fn absolute_target(target: &str) -> Result<(&str, &str, &str), u16> {
+    let (scheme, rest) = target.split_once("://").ok_or(400u16)?;
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
+    Ok((scheme, authority, path))
+}
+
+fn origin_form(path: &str) -> String {
+    if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("/{path}")
     }
 }
 
@@ -193,7 +240,7 @@ pub(crate) struct Capture {
 
 impl Capture {
     pub fn start(
-        origin: Arc<Origin>,
+        origin: Option<Arc<Origin>>,
         bind_address: SocketAddr,
     ) -> io::Result<(Self, mpsc::Receiver<Exchange>)> {
         let host = bind_address.ip();
@@ -205,6 +252,12 @@ impl Capture {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "The HTTP listener needs a numeric unicast address",
+            ));
+        }
+        if origin.is_none() && !host.is_loopback() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Request-selected routing requires a loopback listener",
             ));
         }
         let listener = std::net::TcpListener::bind(bind_address)?;
@@ -266,7 +319,7 @@ impl Drop for Capture {
 async fn accept(
     listener: TcpListener,
     listener_endpoint: SocketAddr,
-    origin: Arc<Origin>,
+    origin: Option<Arc<Origin>>,
     send: mpsc::Sender<Exchange>,
     mut stop: oneshot::Receiver<()>,
     counters: Arc<Counters>,
@@ -302,7 +355,7 @@ async fn accept(
                         counters.dropped.fetch_add(1, Relaxed);
                         return;
                     };
-                    let exchange = handle(client, client_socket, &origin, &send, &counters);
+                    let exchange = handle(client, client_socket, listener_endpoint, origin.as_deref(), &send, &counters);
                     if timeout(LIFETIME, exchange).await.is_err() {
                         counters.failed.fetch_add(1, Relaxed);
                     }
@@ -316,7 +369,8 @@ async fn accept(
 async fn handle(
     client: TcpStream,
     client_socket: Option<HttpClientSocket>,
-    origin: &Origin,
+    listener_endpoint: SocketAddr,
+    origin: Option<&Origin>,
     send: &mpsc::Sender<Exchange>,
     counters: &Counters,
 ) {
@@ -337,10 +391,22 @@ async fn handle(
     ) {
         return reject(&mut writer, counters, 501).await;
     }
-    request.target = match origin.target(&request) {
-        Ok(target) => target,
+    let request_origin;
+    let route = match origin {
+        Some(origin) => origin.target(&request).map(|target| (origin, target)),
+        None => match Origin::from_request(&request, listener_endpoint) {
+            Ok((origin, target)) => {
+                request_origin = origin;
+                Ok((&request_origin, target))
+            }
+            Err(status) => Err(status),
+        },
+    };
+    let (origin, target) = match route {
+        Ok(route) => route,
         Err(status) => return reject(&mut writer, counters, status).await,
     };
+    request.target = target;
     let started = Instant::now();
     let started_ns = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -625,6 +691,67 @@ fn checked_epoch_nanos(time: SystemTime) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn request(target: &str, host: &str) -> http::RequestHead {
+        http::RequestHead {
+            method: "GET".into(),
+            target: target.into(),
+            headers: vec![header("Host", host.as_bytes())],
+            framing: Framing::Empty,
+        }
+    }
+
+    #[test]
+    fn request_routing_uses_numeric_loopback_and_preserves_paths() {
+        let listener = "127.0.0.1:8000".parse().unwrap();
+        let (origin, path) = Origin::from_request(
+            &request("HTTP://LOCALHOST:8080/a//%2F?", "localhost:8080"),
+            listener,
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(origin.address, "127.0.0.1:8080".parse().unwrap());
+        assert_eq!(origin.authority(), "localhost:8080");
+        assert_eq!(path, "/a//%2F?");
+
+        let (origin, path) = Origin::from_request(
+            &request("http://[0:0:0:0:0:0:0:1]?x=1", "[::1]:80"),
+            listener,
+        )
+        .ok()
+        .unwrap();
+        assert_eq!(origin.address, "[::1]:80".parse().unwrap());
+        assert_eq!(origin.authority(), "[::1]");
+        assert_eq!(path, "/?x=1");
+    }
+
+    #[test]
+    fn request_routing_rejects_unavailable_destinations_without_dialing() {
+        let listener = "127.0.0.1:8000".parse().unwrap();
+        for (target, host, status) in [
+            ("/owned", "127.0.0.1:8080", 400),
+            ("http://outside.test/owned", "outside.test", 400),
+            ("http://192.0.2.1/owned", "192.0.2.1", 400),
+            (
+                "http://127.0.0.1:8080/owned#fragment",
+                "127.0.0.1:8080",
+                400,
+            ),
+            ("https://127.0.0.1/owned", "127.0.0.1", 405),
+            ("http://localhost:8000/owned", "localhost:8000", 403),
+            ("http://127.0.0.1:8080/owned", "localhost:8080", 403),
+            ("http://127.0.0.1:8080/owned", "127.0.0.1:8081", 403),
+            ("http://[::1]extra:8080/owned", "[::1]:8080", 400),
+        ] {
+            assert_eq!(
+                Origin::from_request(&request(target, host), listener).err(),
+                Some(status)
+            );
+        }
+        let mut duplicate = request("http://localhost:8080/owned", "localhost:8080");
+        duplicate.headers.push(header("Host", b"localhost:8080"));
+        assert_eq!(Origin::from_request(&duplicate, listener).err(), Some(400));
+    }
 
     #[test]
     fn accepted_timestamp_requires_representable_epoch_nanoseconds() {

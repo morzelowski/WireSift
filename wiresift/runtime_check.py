@@ -7,7 +7,7 @@ import sqlite3
 import tempfile
 import threading
 import time
-from contextlib import closing
+from contextlib import ExitStack, closing
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -57,64 +57,96 @@ def _verify_encrypted_file(path: Path, marker: bytes) -> None:
 
 def verify_native_capture(*, encrypted: bool = False) -> None:
     marker = b"WireSift synthetic native capture check"
-    probe_path = "/native-capture-check"
+    fixed_path = "/native-capture-check/fixed"
+    selected_path = "/native-capture-check/selected"
     password = secrets.token_urlsafe(32) if encrypted else None
     suffix = ENCRYPTED_PROJECT_SUFFIX if encrypted else ".wiresift"
+
+    def body(port: int, path: str) -> bytes:
+        return marker + f" {port} {path}".encode("ascii")
 
     class Origin(BaseHTTPRequestHandler):
         timeout = 3
 
         def do_GET(self):
-            if self.path != probe_path:
+            if self.path not in (fixed_path, selected_path):
                 self.send_error(404)
                 return
+            reply = body(self.server.server_address[1], self.path)
             self.send_response(200)
-            self.send_header("Content-Length", str(len(marker)))
+            self.send_header("Content-Length", str(len(reply)))
             self.end_headers()
-            self.wfile.write(marker)
+            self.wfile.write(reply)
 
         def log_message(self, *_):
             pass
 
     with (
         tempfile.TemporaryDirectory(prefix="wiresift-native-capture-check-") as temporary,
-        TCPServer(("127.0.0.1", 0), Origin) as origin,
+        TCPServer(("127.0.0.1", 0), Origin) as first,
+        TCPServer(("127.0.0.1", 0), Origin) as second,
+        ExitStack() as running,
     ):
         path = Path(temporary) / f"fixture{suffix}"
         Project(path, password=password).close()
-        authority = f"127.0.0.1:{origin.server_address[1]}"
-        target = f"http://{authority}"
-        session = CaptureSession(path, target, password=password, http_engine="rust")
-        origin.timeout = 3
-        service = threading.Thread(target=origin.handle_request, name="WireSift capture check origin", daemon=True)
-        service.start()
-        try:
-            listener_port = session.start()
-            try:
-                with closing(HTTPConnection("127.0.0.1", listener_port, timeout=3)) as client:
-                    client.request("GET", probe_path, headers={"Host": authority})
-                    with client.getresponse() as response:
-                        if response.status != 200 or response.read(len(marker) + 1) != marker:
-                            raise RuntimeError("Native capture did not forward the synthetic response")
-                deadline = time.monotonic() + 5
-                while session.status.saved == 0 and time.monotonic() < deadline:
-                    time.sleep(0.01)
-            finally:
-                session.stop()
-                deadline = time.monotonic() + 5
-                while not session.stopped and time.monotonic() < deadline:
-                    time.sleep(0.01)
-            status = session.status
-            if not session.stopped or status.saved != 1 or status.skipped or status.failed or status.writer_failed:
-                raise RuntimeError("Native capture did not save the synthetic exchange")
-            with closing(Project(path, create=False, password=password)) as reopened:
-                rows = reopened.history("native-capture-check")
-                record = reopened.get(rows[0].id) if len(rows) == 1 else None
-                if record is None or (record.method, record.url, record.status, record.response_preview) != (
-                    "GET", target + probe_path, 200, marker,
+        for origin in (first, second):
+            worker = threading.Thread(
+                target=origin.serve_forever, kwargs={"poll_interval": 0.05},
+                name="WireSift capture check origin", daemon=True,
+            )
+            worker.start()
+            running.callback(worker.join)
+            running.callback(origin.shutdown)
+
+        first_port, second_port = first.server_address[1], second.server_address[1]
+        first_authority = f"127.0.0.1:{first_port}"
+        second_authority = f"127.0.0.1:{second_port}"
+        first_origin = f"http://{first_authority}"
+        fixed_reply = body(first_port, fixed_path)
+        fixed = CaptureSession(path, first_origin, password=password, http_engine="rust")
+        _probe_capture(fixed, ((fixed_path, first_authority, fixed_reply),))
+
+        selected = tuple(
+            (f"http://{authority}{selected_path}", authority, body(port, selected_path))
+            for authority, port in ((first_authority, first_port), (second_authority, second_port))
+        )
+        request_selected = CaptureSession(path, None, password=password, http_engine="rust")
+        _probe_capture(request_selected, selected)
+
+        expected = {first_origin + fixed_path: fixed_reply}
+        expected.update((target, reply) for target, _, reply in selected)
+        with closing(Project(path, create=False, password=password)) as reopened:
+            rows = reopened.history(limit=len(expected) + 1)
+            if len(rows) != len(expected):
+                raise RuntimeError("Native capture history could not be reopened")
+            for row in rows:
+                record = reopened.get(row.id)
+                reply = expected.pop(row.url, None)
+                if record is None or reply is None or (record.method, record.status, record.response_preview) != (
+                    "GET", 200, reply,
                 ):
                     raise RuntimeError("Native capture history could not be reopened")
-            if encrypted:
-                _verify_encrypted_file(path, marker)
-        finally:
-            service.join()
+        if encrypted:
+            _verify_encrypted_file(path, marker)
+
+
+def _probe_capture(session: CaptureSession, requests: tuple[tuple[str, str, bytes], ...]) -> None:
+    try:
+        port = session.start()
+        for target, authority, reply in requests:
+            with closing(HTTPConnection("127.0.0.1", port, timeout=3)) as client:
+                client.request("GET", target, headers={"Host": authority})
+                with client.getresponse() as response:
+                    if response.status != 200 or response.read(len(reply) + 1) != reply:
+                        raise RuntimeError("Native capture did not forward the synthetic response")
+        deadline = time.monotonic() + 5
+        while session.status.saved < len(requests) and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        session.stop()
+        deadline = time.monotonic() + 5
+        while not session.stopped and time.monotonic() < deadline:
+            time.sleep(0.01)
+    status = session.status
+    if not session.stopped or status.saved != len(requests) or status.skipped or status.failed or status.writer_failed:
+        raise RuntimeError("Native capture did not save the synthetic exchanges")

@@ -74,6 +74,8 @@ class NativeCaptureBridgeTests(unittest.TestCase):
                 proxy.stop()
             with self.assertRaisesRegex(NativeProxyUnavailable, "does not support a custom listener address"):
                 NativeProxy(origin, lambda _: None, bind_host="::1")
+            with self.assertRaisesRegex(NativeProxyUnavailable, "does not support request-selected routing"):
+                NativeProxy(None, lambda _: None)
         self.assertEqual(calls, [("http", "127.0.0.1", 8080, 4321, None)])
 
 
@@ -133,6 +135,33 @@ class NativeCaptureProjectTests(unittest.TestCase):
             self.assertEqual(earlier.id, record.id)
             self.assertEqual(reopened.get(earlier.id), original)
             self.assert_exchange(reopened.get(latest.id), origin)
+
+    def test_request_selected_native_capture_routes_two_owned_services(self):
+        from wiresift._native_capture import Listener
+
+        with self.assertRaisesRegex(OSError, "requires a loopback listener"):
+            Listener.from_request(0, "192.0.2.1")
+        with serve_origin() as first, serve_origin() as other, self.capture(None, http_engine="rust") as (session, port):
+            second = other.replace("127.0.0.1", "localhost")
+            for origin in (first, second):
+                self.assertEqual(request_through_proxy(port, origin), (201, RESPONSE_BODY))
+            for method, target, status in (
+                ("GET", f"http://localhost:{port}/owned", 403),
+                ("GET", "/owned", 400),
+                ("CONNECT", "localhost:443", 405),
+                ("GET", "https://localhost/owned", 405),
+            ):
+                with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+                    client.request(method, target)
+                    with client.getresponse() as response:
+                        self.assertEqual(response.status, status)
+            self.wait_for(lambda: session.status.saved == 2, "Both local origins were not saved")
+        self.assertEqual((session.status.saved, session.status.failed), (2, 4))
+        with closing(Project(self.path, create=False)) as reopened:
+            records = {row.url: row.id for row in reopened.history()}
+            self.assertEqual(set(records), {first + REQUEST_PATH, second + REQUEST_PATH})
+            for origin in (first, second):
+                self.assert_exchange(reopened.get(records[origin + REQUEST_PATH]), origin)
 
     def test_stop_drains_completed_exchange_while_another_connection_is_idle(self):
         with serve_origin() as origin, closing(socket.socket()) as idle:

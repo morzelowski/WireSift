@@ -37,9 +37,12 @@ def reserve_port() -> socket.socket:
 class ListenerConfigTest(unittest.TestCase):
     def test_listener_options_follow_loopback_policy_and_bound_the_session(self):
         origin = "http://127.0.0.1:8000"
-        for invalid in ("http://192.0.2.1:8000", "http://127.0.0.1/path", "file:///tmp/fixture", None):
+        for invalid in ("http://192.0.2.1:8000", "http://127.0.0.1/path", "file:///tmp/fixture", ""):
             with self.subTest(origin=invalid), self.assertRaises(ValueError):
                 HttpListenerConfig(invalid)
+        self.assertIsNone(HttpListenerConfig().origin)
+        with self.assertRaises(ValueError):
+            HttpListenerConfig(bind_host="192.0.2.1")
         for port in (-1, 65536, True, "8080"):
             with self.subTest(port=port), self.assertRaises(ValueError):
                 HttpListenerConfig(origin, port)
@@ -144,6 +147,30 @@ class CaptureSessionTest(unittest.TestCase):
             self.assertEqual(set(exchanges), {first + REQUEST_PATH, second + REQUEST_PATH})
             for origin, port in zip((first, second), active, strict=True):
                 self.assertEqual(exchanges[origin + REQUEST_PATH].client_socket.listener_endpoint, f"127.0.0.1:{port}")
+
+    def test_request_selected_listener_uses_two_routes_and_checks_authority(self):
+        with serve_origin() as first, serve_origin() as second:
+            session = self.session(None)
+            with self.start(session) as port:
+                for origin in (first, second.replace("127.0.0.1", "localhost")):
+                    self.assertEqual(request_through_proxy(port, origin), (201, RESPONSE_BODY))
+                cases = (
+                    ("GET", f"{first}/", {"Host": second.removeprefix("http://")}, 403),
+                    ("GET", f"http://127.0.0.1:{port}/", {}, 403),
+                    ("GET", "http://outside.example.invalid/", {}, 400),
+                    ("GET", "http://[::1]wrong/", {"Host": "[::1]"}, 400),
+                    ("GET", "/", {}, 400),
+                    ("CONNECT", "127.0.0.1:443", {"Host": "127.0.0.1:443"}, 405),
+                )
+                for method, target, headers, expected in cases:
+                    with self.subTest(target=target), closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+                        client.request(method, target, headers=headers)
+                        with client.getresponse() as response:
+                            self.assertEqual(response.status, expected)
+        self.assertEqual(session.status.saved, 2)
+        with closing(Project(self.path, create=False)) as reopened:
+            expected = {first + REQUEST_PATH, second.replace("127.0.0.1", "localhost") + REQUEST_PATH}
+            self.assertEqual({row.url for row in reopened.history()}, expected)
 
     def check_explicit_bind_host(self, host, family, *, primary):
         with closing(socket.socket(family)) as probe:

@@ -18,7 +18,7 @@ Open an existing project directly with `python3 -m wiresift path/to/project.wire
 
 1. On a local test machine, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory tests`.
 2. Open WireSift, select **New Project**, and choose a new `.wiresift` file.
-3. Choose **Proxy Settings**, edit the primary listener's origin to `http://127.0.0.1:8000`, and save. Select **Start Capture** in HTTP history.
+3. Select **Start Capture** in HTTP history. A new listener takes its destination from the local HTTP request. If you have a saved fixed route, open **Proxy Settings** and clear **Fixed destination** for this example.
 4. Use the displayed loopback port in the next command. Replace `PORT` with that number.
 
    ```sh
@@ -29,7 +29,7 @@ Open an existing project directly with `python3 -m wiresift path/to/project.wire
 
 Use **View → Find in History**, `⌘F` on macOS, or `Ctrl+F` on Windows and Linux to focus search in the active HTTP or TCP view. Press `Enter` to inspect a matching row, then use the arrow keys to browse. `Esc` clears the query while the search field has focus.
 
-Open **Settings → Proxy** in the main window to manage up to eight HTTP listeners. Choose a listen IP and a port for each listener. The default IP is `127.0.0.1`. Each listener forwards to its configured local HTTP or HTTPS service. Port `0` chooses an available port at startup. Use different numbers for fixed ports. The table shows each actual listener address after startup. The primary listener serves the client-launch action. Start and stop apply to the listener group, and all exchanges are saved in the current project.
+Open **Settings → Proxy** in the main window to manage up to eight HTTP listeners. Choose a listen IP and a port for each listener. The default IP is `127.0.0.1`. With **Fixed destination** cleared, the listener obtains the address of a loopback HTTP service from each request. Enable **Fixed destination** to keep a listener on one configured local HTTP or HTTPS service. Port `0` chooses an available port at startup. Use different numbers for fixed ports. The table shows each actual listener address after startup. The primary listener serves the client-launch action. Start and stop apply to the listener group, and all exchanges are saved in the current project.
 
 Right-click an HTTP history row, or Control-click it on macOS, to inspect it, edit its note or bookmark, compare exchanges, preview redacted evidence, or find related TCP traffic. With the history table focused, use `Shift+F10` to open the same menu for the selected row.
 
@@ -57,7 +57,7 @@ For an exchange with saved client socket information, choose **View → Find Cli
 
 In the HTTP inspector, select Request or Response and choose **Base64…** to encode or decode its complete stored body. The window shows the source exchange, original body and result. Use Text or Hex to inspect the result. The decoder accepts standard Base64 with its required padding. Operations stay local to the inspector.
 
-The listener forwards to exactly one configured loopback origin. The HTTP view records forwarded headers and bounded body previews. A project may contain sensitive local traffic. Store it in a private location and copy it only after closing the application.
+The HTTP view records forwarded headers and bounded body previews. A project may contain sensitive local traffic. Store it in a private location and copy it only after closing the application.
 
 ## Connect a local AI client
 
@@ -73,23 +73,23 @@ With a project open, choose **Project → Create Encrypted Copy** and set a pass
 
 ## Capture from a chosen program
 
-Start capture for a local HTTP origin, then select **Launch client**. Choose **Program**, browse to the executable and enter any arguments with one argument per line. The selected client must support HTTP proxy settings from its environment. This launch uses the displayed proxy address.
+Start capture, then select **Launch client**. Choose **Program**, browse to the executable and enter any arguments with one argument per line. The selected client must support HTTP proxy settings from its environment. This launch uses the displayed proxy address.
 
-Choose **New Chromium window** to launch a Chromium-family executable with a separate temporary profile at the configured HTTP origin. On macOS, the browser executable is in the app bundle's `Contents/MacOS` directory. Close the diagnostic browser while WireSift is open to allow the app to remove the temporary profile. The launcher shows which executable started. The project still records traffic that reached the local listener, with process and window attribution tracked separately.
+Choose **New Chromium window** to launch a Chromium-family executable with a separate temporary profile. The window opens at the configured fixed HTTP destination if one is set. Otherwise enter a local HTTP URL in the new window. On macOS, the browser executable is in the app bundle's `Contents/MacOS` directory. Close the diagnostic browser while WireSift is open to allow the app to remove the temporary profile. The launcher shows which executable started. The project still records traffic that reached the local listener, with process and window attribution tracked separately.
 
 ### Configure FoxyProxy for a local HTTP service
 
-In **Settings → Proxy**, choose a listener IP, a port, and its fixed destination. The preset addresses `127.0.0.1` and `::1` are local to the computer. You can enter a specific IP assigned to another interface. That makes the listener reachable on that interface. The browser-to-listener protocol is HTTP/1.1.
+In **Settings → Proxy**, choose a loopback listener IP and a port. Use `127.0.0.1` or `::1` and keep **Fixed destination** cleared. The browser-to-listener protocol is HTTP/1.1. A fixed route can use a specific IP assigned to another interface, which makes the listener reachable on that interface.
 
 Start capture, select the running listener and choose **Copy Proxy Address**. In FoxyProxy, choose the **HTTP** proxy type and enter the listener's IP and copied port in separate fields. For example, on the default listener use host `127.0.0.1`. With an automatic listener, check the port after each start. To keep the address stable, stop capture and set a free fixed port in WireSift.
 
-Use a separate browser profile and a FoxyProxy include pattern for the HTTP origin configured on that listener, such as `http://127.0.0.1:8000/*`. Select **Proxy by Patterns** from the FoxyProxy toolbar. Firefox normally bypasses loopback URLs. In the test profile, remove the selected host from **No proxy for** and FoxyProxy's **Global Exclude** if present. Set `network.proxy.allow_hijacking_localhost` to `true` in that test profile. Then open the service's own HTTP URL. A row in WireSift confirms that the request went through the listener. [FoxyProxy help](https://foxyproxy.github.io/browser-extension/src/content/help.html#global-exclude) · [Firefox loopback configuration](https://learn.microsoft.com/en-us/microsoft-cloud/dev/dev-proxy/how-to/intercept-localhost-requests#mozilla-firefox)
+Use a separate browser profile and a FoxyProxy include pattern for each local HTTP service, such as `http://127.0.0.1:8000/*`. Select **Proxy by Patterns** from the FoxyProxy toolbar. Firefox normally bypasses loopback URLs. In the test profile, remove the selected host from **No proxy for** and FoxyProxy's **Global Exclude** if present. Set `network.proxy.allow_hijacking_localhost` to `true` in that test profile. Then open the service's own HTTP URL. A row in WireSift confirms that the request went through the listener. [FoxyProxy help](https://foxyproxy.github.io/browser-extension/src/content/help.html#global-exclude) · [Firefox loopback configuration](https://learn.microsoft.com/en-us/microsoft-cloud/dev/dev-proxy/how-to/intercept-localhost-requests#mozilla-firefox)
 
-The listener is specific to its configured origin. Browser HTTPS sends an HTTP CONNECT request, which the current listener rejects. Use [the local HTTPS origin workflow](#inspect-a-local-https-origin) to inspect a configured TLS service.
+Request-selected routing covers loopback HTTP. Browser HTTPS sends an HTTP CONNECT request, which the listener rejects. Use [the local HTTPS origin workflow](#inspect-a-local-https-origin) to inspect a configured TLS service.
 
 ## Inspect a local HTTPS origin
 
-Enter the address of a loopback service you operate, such as `https://localhost:8443`. WireSift checks the origin's certificate chain and the hostname or IP in that address. For a service using a private CA, select its public PEM CA certificate with **Choose CA certificate**. The choice applies to the current workspace session. Select **Use runtime roots only** to remove it.
+Enable **Fixed destination** and enter the address of a loopback service you operate, such as `https://localhost:8443`. WireSift checks the origin's certificate chain and the hostname or IP in that address. For a service using a private CA, select its public PEM CA certificate with **Choose CA certificate**. The choice applies to the current workspace session. Select **Use runtime roots only** to remove it.
 
 The WireSift listener still accepts HTTP/1.1 and defaults to loopback. Configure your test client to send requests to this listener with the chosen HTTPS origin authority. Here is an origin-form request for a default listener on port `PORT`:
 
