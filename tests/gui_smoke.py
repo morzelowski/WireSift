@@ -175,6 +175,7 @@ def check_live_history(desktop: Desktop, capture):
     second, _ = history.get_children()
     history.selection_set(second)
     desktop.root.update()
+    check_history_actions(desktop, first, second)
     body.tag_add("sel", "1.0", "1.4")
     body.focus_set()
     check_traffic_resize(desktop, history, body, app.request_text)
@@ -209,6 +210,80 @@ def check_live_history(desktop: Desktop, capture):
     desktop.until(lambda: "history-entry-3" in app.request_text.get("1.0", "end"), "next HTTP request in inspector")
     app._older_button.invoke()
     assert history.get_children() == (second, first)
+
+
+def check_history_actions(desktop: Desktop, first: str, second: str) -> None:
+    root, app = desktop.root, desktop.app
+    history, menu = app.history, app._http_history_menu
+    aqua = root.tk.call("tk", "windowingsystem") == "aqua"
+    pointer = "<Button-2>" if aqua else "<Button-3>"
+    root.focus_force()
+    history.focus_set()
+    desktop.until(lambda: root.focus_get() == history, "history keyboard focus for row actions")
+    x, y, _, height = history.bbox(first)
+    with patch.object(menu, "tk_popup") as popup:
+        history.event_generate(pointer, x=x + 5, y=2)
+        history.event_generate(pointer, x=x + 5, y=y + height + 5)
+        popup.assert_not_called()
+        assert history.selection() == (second,)
+        history.event_generate(pointer, x=x + 5, y=y + height // 2, rootx=100, rooty=120)
+        popup.assert_called_once_with(100, 120)
+        assert history.selection() == (first,) and history.focus() == first
+        assert menu.entrycget(4, "state") == "disabled"
+        menu.invoke(3)
+        assert app._comparison_base == int(first)
+
+        if aqua:
+            popup.reset_mock()
+            second_x, second_y, _, second_height = history.bbox(second)
+            history.event_generate("<Control-Button-1>", x=second_x + 5, y=second_y + second_height // 2)
+            popup.assert_called_once()
+            assert history.selection() == (second,) and history.focus() == second
+
+        history.selection_set(second)
+        history.focus(second)
+        popup.reset_mock()
+        history.event_generate("<Shift-F10>")
+        popup.assert_called_once()
+        assert history.selection() == (second,) and history.focus() == second
+        assert menu.entrycget(4, "state") == "normal"
+        assert menu.entrycget(4, "label") == app.tr("compare_with_id", id=first)
+        history.selection_set(first)
+        menu.invoke(0)
+        assert "message_inspector" not in root.children, "A posted action followed a different selection"
+
+        history.selection_set(second)
+        history.focus(second)
+        popup.reset_mock()
+        history.event_generate("<Menu>")
+        popup.assert_called_once()
+        extra_rows = [history.insert("", "end") for _ in range(25)]
+        try:
+            history.yview_moveto(1)
+            root.update()
+            assert not history.bbox(second)
+            popup.reset_mock()
+            history.event_generate("<Shift-F10>")
+            desktop.until(lambda: popup.call_count == 1, "keyboard row menu after scrolling selection into view")
+            assert history.bbox(second) and history.selection() == (second,) and history.focus() == second
+        finally:
+            history.delete(*extra_rows)
+            history.yview_moveto(0)
+            root.update()
+
+        language = app.language
+        for tag in LANGUAGES:
+            app._language.set(tag)
+            history.event_generate("<Shift-F10>")
+            labels = {menu.entrycget(index, "label") for index in (0, 1, 3, 5, 6)}
+            assert labels == {app.tr(key) for key in (
+                "inspect_exchange", "annotation", "compare_set_baseline", "evidence_preview", "http_tcp_open",
+            )}
+        app._language.set(language)
+
+        window, tabs, _, _ = open_inspector(desktop, lambda: menu.invoke(0))
+        tabs.event_generate("<Escape>")
+        check_inspector_close(desktop, window, second)
 
 
 def open_detached_preview(desktop: Desktop, key: str, inline: tk.Text) -> tuple[tk.Toplevel, tk.Text]:
@@ -999,11 +1074,17 @@ def check_saved_comparison(desktop: Desktop, path: Path):
     with closing(Project(other_path)) as other:
         for exchange_id in range(1, int(selected) + 1):
             assert other.append(original) == exchange_id
+    actions = app._http_history_menu
+    with patch.object(actions, "tk_popup") as popup:
+        app._show_history_actions(0, 0)
+        popup.assert_called_once()
     with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(other_path)):
         app._open_button.invoke()
     desktop.until(lambda: not window.winfo_exists(), "old comparison closed on project switch")
     history.selection_set(selected)
     desktop.root.update()
+    actions.invoke(3)
+    assert app._comparison_base is None, "A posted action followed the same row ID into another project"
     assert menu.entrycget(5, "state") == "disabled"
     assert menu.entrycget(5, "label") == app.tr("compare_with_baseline")
 

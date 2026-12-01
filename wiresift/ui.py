@@ -275,6 +275,14 @@ class WireSiftApp:
         http_panes, self.history = self._history_surface(COLUMNS, (153, 76, 350, 74, 106, 105))
         self.history.bind("<Return>", self._open_message_inspector)
         self.history.bind("<KP_Enter>", self._open_message_inspector)
+        self._http_history_menu = tk.Menu(self.history, name="exchange_actions", tearoff=False)
+        if self.root.tk.call("tk", "windowingsystem") == "aqua":
+            self.history.bind("<Button-2>", self._show_history_actions_at_pointer)
+            self.history.bind("<Control-Button-1>", self._show_history_actions_at_pointer)
+        else:
+            self.history.bind("<Button-3>", self._show_history_actions_at_pointer)
+        self.history.bind("<Menu>", self._show_history_actions_at_selection)
+        self.history.bind("<Shift-F10>", self._show_history_actions_at_selection)
         tcp_panes, self.relay_history = self._history_surface(RELAY_COLUMNS, (153, 170, 170, 157, 110), relay=True)
         self._capture_tabs.bind("<<NotebookTabChanged>>", self._change_tab)
 
@@ -1394,12 +1402,69 @@ class WireSiftApp:
         selected = self.history.selection()
         return int(selected[0]) if self._project is not None and not self._relay_active and selected else None
 
+    def _show_history_actions_at_pointer(self, event: tk.Event) -> str:
+        history = self.history
+        if self._project is not None and not self._relay_active and history.identify_region(event.x, event.y) == "cell":
+            if row := history.identify_row(event.y):
+                history.selection_set(row)
+                history.focus(row)
+                history.focus_set()
+                self._show_history_actions(event.x_root, event.y_root)
+        return "break"
+
+    def _show_history_actions_at_selection(self, _event: tk.Event) -> str:
+        history, project = self.history, self._project
+        selected = self._selected_http_exchange()
+        if selected is None:
+            return "break"
+        row = str(selected)
+        history.see(row)
+
+        def post_at_row(*, retry: bool = False) -> None:
+            if self._project is not project or self._selected_http_exchange() != selected or self.root.focus_get() != history:
+                return
+            if bounds := history.bbox(row):
+                x, y, _, height = bounds
+                self._show_history_actions(history.winfo_rootx() + x, history.winfo_rooty() + y + height)
+            elif retry:
+                history.after_idle(post_at_row)
+
+        post_at_row(retry=True)
+        return "break"
+
+    def _show_history_actions(self, x: int, y: int) -> None:
+        project, selected = self._project, self._selected_http_exchange()
+        if project is None or selected is None:
+            return
+
+        def invoke(action: Callable[[], object]) -> None:
+            if self._project is project and self._selected_http_exchange() == selected:
+                action()
+
+        menu = self._http_history_menu
+        menu.delete(0, tk.END)
+        menu.add_command(label=self.tr("inspect_exchange"), command=partial(invoke, self._open_message_inspector))
+        menu.add_command(label=self.tr("annotation"), command=partial(invoke, self._edit_annotation))
+        menu.add_separator()
+        menu.add_command(label=self.tr("compare_set_baseline"), command=partial(invoke, self._set_comparison_base))
+        compare_label, can_compare = self._comparison_action(selected)
+        menu.add_command(
+            label=compare_label, state="normal" if can_compare else "disabled",
+            command=partial(invoke, self._open_comparison),
+        )
+        menu.add_command(label=self.tr("evidence_preview"), command=partial(invoke, self._preview_evidence))
+        menu.add_command(label=self.tr("http_tcp_open"), command=partial(invoke, self._open_http_tcp))
+        menu.tk_popup(x, y)
+
+    def _comparison_action(self, selected: int | None) -> tuple[str, bool]:
+        base = self._comparison_base
+        label = self.tr("compare_with_baseline") if base is None else self.tr("compare_with_id", id=str(base))
+        return label, selected is not None and base is not None and base != selected
+
     def _update_exchange_actions(self) -> None:
         selected = self._selected_http_exchange()
-        base = self._comparison_base
-        can_compare = selected is not None and base is not None and base != selected
+        label, can_compare = self._comparison_action(selected)
         self._view_menu.entryconfigure(4, state="normal" if selected is not None else "disabled")
-        label = self.tr("compare_with_baseline") if base is None else self.tr("compare_with_id", id=str(base))
         self._view_menu.entryconfigure(5, label=label, state="normal" if can_compare else "disabled")
         self._view_menu.entryconfigure(self._evidence_menu_index, state="normal" if selected is not None else "disabled")
         self._view_menu.entryconfigure(self._http_tcp_menu_index, state="normal" if selected is not None else "disabled")
