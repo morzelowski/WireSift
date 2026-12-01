@@ -244,13 +244,31 @@ class Project:
             ) WHERE {_HTTP_OPENING_CANDIDATE_ROWS}
         """)
 
+    def _validate_history_filter_table(self) -> None:
+        invalid = "The project does not have a supported saved history filter table"
+        table = self._db.execute("PRAGMA main.table_list('history_filters')").fetchone()
+        if table is None or table["schema"] != "main" or table["type"] != "table" or table["wr"] != 0:
+            raise ProjectFormatError(invalid)
+        columns = self._db.execute("PRAGMA main.table_xinfo('history_filters')").fetchall()
+        stored = {column["name"]: column["type"] for column in columns if column["hidden"] == 0}
+        primary_key = {column["name"]: column["pk"] for column in columns if column["pk"]}
+        required = {
+            "id": "INTEGER", "name": "TEXT", "name_key": "TEXT", "query": "TEXT",
+            "status_class": "INTEGER", "bookmarked_only": "INTEGER",
+        }
+        # A separate PK index means id does not alias rowid, including the INTEGER PRIMARY KEY DESC case.
+        indexes = self._db.execute("PRAGMA main.index_list('history_filters')")
+        separate_key = any(index["origin"] == "pk" for index in indexes)
+        if primary_key != {"id": 1} or separate_key or any(stored.get(name) != kind for name, kind in required.items()):
+            raise ProjectFormatError(invalid)
+
     def _open_existing(self) -> None:
         if _project_version(self._db) < SCHEMA_VERSION:
             self._migrate()
         self._db.execute(f"SELECT id, {_EXCHANGE_COLUMNS} FROM exchanges LIMIT 0")
         self._db.execute(f"SELECT id, {_RELAY_COLUMNS} FROM relay_connections LIMIT 0")
         self._db.execute("SELECT exchange_id, note, bookmarked FROM exchange_annotations LIMIT 0")
-        self._db.execute("SELECT id, name, name_key, query, status_class, bookmarked_only FROM history_filters LIMIT 0")
+        self._validate_history_filter_table()
         self.packet_archive.validate()
 
     def _migrate(self) -> None:
@@ -362,11 +380,20 @@ class Project:
             )
             return SavedHistoryFilter(cursor.lastrowid, name, query, status_class, bookmarked_only)
 
-    def delete_history_filter(self, filter_id: int) -> bool:
-        if type(filter_id) is not int or not 1 <= filter_id <= SQLITE_INT_MAX:
+    def delete_history_filter(self, preset: SavedHistoryFilter) -> bool:
+        """Delete the filter only if it still matches the specified saved snapshot."""
+        if (not isinstance(preset, SavedHistoryFilter) or type(preset.id) is not int
+                or not 1 <= preset.id <= SQLITE_INT_MAX):
             raise ValueError("A saved filter requires a valid positive identifier")
         with self._db:
-            cursor = self._db.execute("DELETE FROM history_filters WHERE id = ?", (filter_id,))
+            cursor = self._db.execute(
+                """
+                DELETE FROM history_filters WHERE id = ?
+                    AND name COLLATE BINARY = ? AND query COLLATE BINARY = ?
+                    AND status_class IS ? AND bookmarked_only = ?
+                """,
+                (preset.id, preset.name, preset.query, preset.status_class, preset.bookmarked_only),
+            )
             return cursor.rowcount == 1
 
     def history(

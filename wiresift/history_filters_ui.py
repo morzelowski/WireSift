@@ -27,7 +27,7 @@ class SavedHistoryFiltersDialog:
         window = self.window = tk.Toplevel(parent, name="saved_history_filters")
         window.title(tr("saved_filters_title"))
         window.transient(parent)
-        window.minsize(480, 340)
+        window.minsize(480, 370)
         content = ttk.Frame(window, name="content", padding=14)
         content.pack(fill="both", expand=True)
         content.columnconfigure(0, weight=1)
@@ -43,8 +43,15 @@ class SavedHistoryFiltersDialog:
         self._list.bind("<Return>", self._apply_selected)
         self._list.bind("<KP_Enter>", self._apply_selected)
 
-        self._details = ttk.Label(content, name="details", style="Muted.TLabel", wraplength=430)
-        self._details.grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 8))
+        details = ttk.Frame(content, name="details")
+        details.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(6, 8))
+        details.columnconfigure(1, weight=1)
+        ttk.Label(details, text=tr("search"), style="Muted.TLabel").grid(row=0, column=0, padx=(0, 7), sticky="w")
+        self._query = tk.StringVar(window)
+        self._query_entry = ttk.Entry(details, name="query", textvariable=self._query, width=18, state="readonly")
+        self._query_entry.grid(row=0, column=1, sticky="ew")
+        self._criteria = ttk.Label(details, style="Muted.TLabel", wraplength=430)
+        self._criteria.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
         self._remove_button = ttk.Button(content, name="remove", text=tr("saved_filters_remove"), command=self._remove)
         self._remove_button.grid(row=2, column=1, padx=(0, 7), sticky="ew")
         self._apply_button = ttk.Button(
@@ -68,14 +75,23 @@ class SavedHistoryFiltersDialog:
         )
         window.protocol("WM_DELETE_WINDOW", self._close)
         window.bind("<Escape>", self._close)
-        try:
-            for preset in project.history_filters():
-                self._add(preset)
-        except PROJECT_ERRORS:
-            self._show_notice("history_error")
-        self._select_first()
+        if not self._load_presets():
+            self._show_selection()
         window.grab_set()
         (self._list if self._presets else self._name).focus_set()
+
+    def _load_presets(self) -> bool:
+        try:
+            presets = self._project.history_filters()
+        except PROJECT_ERRORS:
+            self._show_notice("history_error")
+            return False
+        self._list.delete(*self._list.get_children())
+        self._presets.clear()
+        for preset in presets:
+            self._add(preset)
+        self._select_first()
+        return True
 
     def _add(self, preset: SavedHistoryFilter) -> str:
         row = str(preset.id)
@@ -97,14 +113,16 @@ class SavedHistoryFiltersDialog:
         preset = self._selected()
         if preset is None:
             details = self._tr("saved_filters_empty")
+            self._query.set("")
         else:
-            query = preset.query if len(preset.query) <= 144 else preset.query[:143] + "…"
-            query = query.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+            self._query.set(preset.query or self._tr("saved_filters_any_text"))
             status = f"{preset.status_class}xx" if preset.status_class is not None else self._tr("status_all")
-            details = self._tr("saved_filters_details", query=query or self._tr("saved_filters_any_text"), status=status)
+            details = self._tr("status") + " · " + status
             if preset.bookmarked_only:
-                details += "\n" + self._tr("bookmark_filter")
-        self._details.configure(text=details)
+                details += " · " + self._tr("bookmark_filter")
+        self._query_entry.configure(state="readonly" if preset is not None else "disabled")
+        self._query_entry.xview_moveto(0)
+        self._criteria.configure(text=details)
         for button in (self._apply_button, self._remove_button):
             button.configure(state="normal" if preset is not None else "disabled")
 
@@ -141,23 +159,28 @@ class SavedHistoryFiltersDialog:
 
     def _remove(self) -> None:
         preset = self._selected()
+        window = self.window
+        name = window.winfo_name()
         if preset is None or not messagebox.askyesno(
             self._tr("saved_filters_remove"), self._tr("saved_filters_remove_confirm", name=preset.name),
-            default=messagebox.NO, parent=self.window,
+            default=messagebox.NO, parent=window,
         ):
             return
-        if not self.window.winfo_exists():
+        if window.master.children.get(name) is not window:
             return
         try:
-            self._project.delete_history_filter(preset.id)
+            removed = self._project.delete_history_filter(preset)
         except PROJECT_ERRORS:
             self._show_notice("saved_filters_write_error")
             return
-        row = str(preset.id)
-        del self._presets[row]
-        self._list.delete(row)
-        self._select_first()
-        self._show_notice(None)
+        if removed:
+            row = str(preset.id)
+            del self._presets[row]
+            self._list.delete(row)
+            self._select_first()
+            self._show_notice(None)
+        elif self._load_presets():
+            self._show_notice("saved_filters_changed")
         (self._list if self._presets else self._name).focus_set()
 
     def _apply_selected(self, _event: tk.Event | None = None) -> str:

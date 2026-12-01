@@ -126,7 +126,7 @@ class ProjectCopyTests(unittest.TestCase):
             writer.save_annotation(record_id, note)
             saved = writer.save_history_filter("Synthetic copy filter", "synthetic", status_class=2, bookmarked_only=True)
             deleted = writer.save_history_filter("Synthetic deleted filter", "")
-            writer.delete_history_filter(deleted.id)
+            writer.delete_history_filter(deleted)
             packet_import = writer.packet_archive.import_capture(capture)
             self.assertGreater(Path(f"{self.source}-wal").stat().st_size, 32)
             writer._db.execute("BEGIN IMMEDIATE")

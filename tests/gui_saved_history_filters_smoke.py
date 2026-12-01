@@ -20,7 +20,7 @@ STATUS_CLASS = 5
 MATCH_URL = "http://127.0.0.1/synthetic/incidents/findme"
 NEWER_MATCH_URL = "http://127.0.0.1/synthetic/incidents/later"
 EMPTY_NAME = "À examiner"
-EMPTY_QUERY = "no-such-saved-filter-fixture"
+EMPTY_QUERY = "寬" * 1000 + " — revisão"
 
 
 def seed_project(path: Path) -> None:
@@ -148,12 +148,34 @@ def check_chooser_layout(desktop: Desktop) -> None:
             window.geometry(f"{width}x{height}")
             desktop.until(lambda: (window.winfo_width(), window.winfo_height()) == (width, height),
                           f"minimum saved filters chooser size in {tag}")
-            for name in ("filters", "details", "name", "save", "apply", "remove", "close"):
+            tree = window.nametowidget("content.filters")
+            select_named_filter(tree, EMPTY_NAME)
+            query = window.nametowidget("content.details.query")
+            desktop.until(lambda: query.get() == EMPTY_QUERY, f"full saved search preview in {tag}")
+            assert query.instate(("readonly",)), tag
+            window.nametowidget("content.name").insert(0, EMPTY_NAME)
+            window.nametowidget("content.save").invoke()
+            notice = window.nametowidget("content.notice")
+            desktop.until(lambda: notice.cget("text") == app.tr("saved_filters_duplicate"),
+                          f"duplicate name notice in {tag}")
+            tree.yview_moveto(0)
+            root.update_idletasks()
+            assert query.get() == EMPTY_QUERY and query.winfo_width() >= 80, tag
+            rows = tree.get_children()
+            assert len(rows) == 2, tag
+            for row in rows:
+                bounds = tree.bbox(row)
+                assert bounds and 0 <= bounds[1] <= tree.winfo_height() - bounds[3], f"{tag}: filter row clipped"
+            for name in ("filters", "details", "details.query", "name", "save", "apply", "remove", "notice", "close"):
                 widget = window.nametowidget(f"content.{name}")
                 x, y = widget.winfo_rootx() - window.winfo_rootx(), widget.winfo_rooty() - window.winfo_rooty()
                 assert 0 <= x and x + widget.winfo_width() <= width, f"{tag}: {name} extends past chooser width"
                 assert 0 <= y and y + widget.winfo_height() <= height, f"{tag}: {name} extends past chooser height"
                 assert widget.winfo_viewable(), f"{tag}: {name} is hidden"
+                if name != "filters":
+                    assert widget.winfo_height() >= widget.winfo_reqheight(), f"{tag}: {name} is vertically clipped"
+                if name in ("save", "apply", "remove", "close"):
+                    assert widget.winfo_width() >= widget.winfo_reqwidth(), f"{tag}: {name} is horizontally clipped"
             window.nametowidget("content.close").invoke()
     finally:
         app._language.set(language)
@@ -250,6 +272,17 @@ def reopen_filters(path: Path) -> None:
             assert (FILTER_NAME in names(tree)) is not accepted
             assert check_applied_filter(desktop, NEWER_MATCH_URL) == matching
 
+        select_named_filter(tree, EMPTY_NAME)
+        with closing(Project(path, create=False)) as other_editor:
+            (outdated,) = other_editor.history_filters()
+            assert other_editor.delete_history_filter(outdated)
+            replacement = other_editor.save_history_filter("Synthetic replacement", QUERY)
+        with patch("wiresift.history_filters_ui.messagebox.askyesno", return_value=True):
+            remove.invoke()
+        assert names(tree) == [replacement.name]
+        assert window.nametowidget("content.notice").cget("text") == app.tr("saved_filters_changed")
+        assert check_applied_filter(desktop, NEWER_MATCH_URL) == matching
+
         open_project(desktop, another)
         desktop.until(lambda: not window.winfo_exists(), "project switch closes the previous filter chooser")
         other_window, other_tree = open_filters(desktop)
@@ -259,7 +292,7 @@ def reopen_filters(path: Path) -> None:
 
         open_project(desktop, path)
         final_window, final_tree = open_filters(desktop)
-        assert names(final_tree) == [EMPTY_NAME]
+        assert names(final_tree) == [replacement.name]
         final_window.nametowidget("content.close").invoke()
     print("Reopened, applied and removed a named project filter, preserving the live controls and project boundaries.")
 

@@ -699,11 +699,40 @@ class ProjectTest(unittest.TestCase):
                 selected.query, status_class=selected.status_class, bookmarked_only=selected.bookmarked_only,
             )
             self.assertEqual([row.id for row in rows], [chosen])
-            self.assertTrue(reopened.delete_history_filter(bookmarks.id))
+            self.assertTrue(reopened.delete_history_filter(bookmarks))
             replacement = reopened.save_history_filter(bookmarks.name, "")
             self.assertGreater(replacement.id, bookmarks.id)
-            self.assertFalse(reopened.delete_history_filter(bookmarks.id))
+            self.assertFalse(reopened.delete_history_filter(bookmarks))
             self.assertEqual(reopened.history_filters(), [selected, replacement])
+
+    def test_saved_history_filter_delete_rejects_replaced_snapshot_on_another_connection(self) -> None:
+        Project(self.path).close()
+        with closing(sqlite3.connect(self.path)) as database, database:
+            database.execute("DROP TABLE history_filters")
+            database.execute("""
+                CREATE TABLE history_filters (
+                    id INTEGER PRIMARY KEY, name TEXT COLLATE NOCASE, name_key TEXT UNIQUE, query TEXT COLLATE NOCASE,
+                    status_class INTEGER, bookmarked_only INTEGER
+                )
+            """)
+
+        with closing(Project(self.path, create=False)) as view, closing(Project(self.path, create=False)) as writer:
+            original = view.save_history_filter("Synthetic", "Query")
+            for fields in (
+                {"name": "synthetic"}, {"query": "query"}, {"status_class": 2}, {"bookmarked_only": True},
+            ):
+                with self.subTest(fields=fields):
+                    self.assertTrue(writer.delete_history_filter(original))
+                    changed = replace(original, **fields)
+                    replacement = writer.save_history_filter(
+                        changed.name, changed.query,
+                        status_class=changed.status_class, bookmarked_only=changed.bookmarked_only,
+                    )
+                    self.assertEqual(replacement, changed)
+                    self.assertFalse(view.delete_history_filter(original))
+                    self.assertEqual(view.history_filters(), [replacement])
+                    self.assertTrue(writer.delete_history_filter(replacement))
+                    self.assertEqual(writer.save_history_filter(original.name, original.query), original)
 
     def test_saved_history_filter_validates_fields_without_partial_writes(self) -> None:
         with closing(Project(self.path)) as project:
@@ -747,6 +776,24 @@ class ProjectTest(unittest.TestCase):
             )
             with self.assertRaises(ProjectFormatError):
                 project.history_filters()
+
+    def test_project_rejects_duplicate_saved_filter_ids_without_writing(self) -> None:
+        Project(self.path).close()
+        with closing(sqlite3.connect(self.path)) as database, database:
+            database.execute("PRAGMA journal_mode = DELETE")
+            database.execute("DROP TABLE history_filters")
+            database.execute("""
+                CREATE TABLE history_filters (
+                    id INTEGER, name TEXT, name_key TEXT, query TEXT, status_class INTEGER, bookmarked_only INTEGER
+                )
+            """)
+            database.executemany("INSERT INTO history_filters VALUES (1, ?, ?, '', NULL, 0)", (
+                ("Synthetic first", "synthetic first"), ("Synthetic second", "synthetic second"),
+            ))
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ProjectFormatError, "saved history filter table"):
+            Project(self.path, create=False)
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_saved_history_filter_writers_share_name_and_capacity_limits(self) -> None:
         Project(self.path).close()
