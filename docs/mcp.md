@@ -1,0 +1,40 @@
+# Connect a local MCP client
+
+WireSift implements MCP revision `2026-07-28` over standard input and output. Choose a client that supports this revision and configure its local server command and arguments. [MCP stdio specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)
+
+| Installation | Command | Arguments |
+| --- | --- | --- |
+| macOS | `/Applications/WireSift.app/Contents/MacOS/WireSift` | `--mcp-stdio` |
+| Ubuntu or Debian | `/usr/bin/wiresift` | `--mcp-stdio` |
+| Windows | `WireSiftMCP.exe` in the installed WireSift folder, normally under `%LOCALAPPDATA%\Programs\WireSift` | `--mcp-stdio` |
+| Source checkout | A Python 3.12 or later executable that includes Tk, with the checkout as the working directory | `-m wiresift --mcp-stdio` |
+
+1. Connect the client from your graphical desktop session. The client can discover `search_http_history` before you authorize project access.
+2. Ask the client to search your HTTP history. In WireSift, select a `.wiresift` or `.wiresiftx` project and choose **Allow Read-Only Access**. Enter any project passphrase in the WireSift dialog. The displayed client name is self-reported.
+3. Keep the sharing window open while the client needs access. Select **Stop sharing** or close that window to end access. Disconnecting the client ends the same approval.
+
+## Tool contract
+
+`search_http_history` accepts optional `method`, `status`, `limit`, and `before_id`. The first successful call returns a `scope` tied to the approved project and client process. Include `scope` on later calls. For pagination, pass the previous result's `next_before_id` as `before_id`. A null cursor marks the final page. Approve access again for a new client process or project.
+
+The result contains the exchange ID, standard HTTP method, status, duration, and request and response sizes. The filters operate on this same metadata. WireSift shares up to 25 rows per request from the 10,000 most recent ID positions at approval, with a query deadline and an eight-call-per-second limit. The project reader uses SQLite or the supported SQLCipher runtime in read-only mode. Existing captures can continue writing while the client reads eligible committed records.
+
+## Verify client interoperability
+
+Use the official MCP Python SDK in a separate test environment. The full source smoke drives the real Tk consent window and substitutes the file picker result with a disposable project. Run it from a graphical session or prefix the command with `xvfb-run -a` on Linux. Add `--encrypted` when the test environment contains the supported SQLCipher runtime. [Python SDK 2.3.0](https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.3.0)
+
+```sh
+mcp_test=$(mktemp -d)
+python3 -m venv "$mcp_test"
+"$mcp_test/bin/python" -m pip install 'mcp==2.3.0'
+"$mcp_test/bin/python" -m tests.mcp_sdk_smoke
+```
+
+To verify discovery from an installed build, pass `--launcher` followed by the absolute path to the command in the platform table. The hosted Windows package smoke also drives the native file chooser and approves access from the installed console launcher with the official SDK.
+
+## Development verification
+
+- Ubuntu 24.04 and Debian 13 ran the matching base, Rust, and SQLCipher packages from `00d4e8c` in disposable network-disabled amd64 environments. The official SDK verified native denial and approval, scoped redaction and pagination, EOF, and revocation as an unprivileged user. On both distributions, the installed app rejected an incorrect passphrase, opened a synthetic encrypted project with the correct passphrase, and left both project types byte-identical. [Ubuntu archive](https://github.com/morzelowski/WireSift/actions/runs/46640246208/artifacts/15484946471) · [Debian archive](https://github.com/morzelowski/WireSift/actions/runs/46640246208/artifacts/15485521309)
+- The checksum-verified Apple Silicon DMG from `9364542` passed installed SDK discovery, native file selection, approval, pagination, and redaction for synthetic plaintext and encrypted projects. The SDK observed the plaintext session close after explicit revocation. Both project files stayed byte-identical. The copied app from `00d4e8c` passed a fresh discovery check. [Full consent artifact](https://github.com/morzelowski/WireSift/actions/runs/46636178743/artifacts/15480029932) · [Integrated artifact](https://github.com/morzelowski/WireSift/actions/runs/46640246419/artifacts/15484338684)
+- The Windows package smoke at `00d4e8c` verified discovery and exit on EOF and confirmed that uninstall removed the console launcher. The official SDK exercised the native file chooser, separate approval, scoped and redacted results, pagination, and revocation without changing the synthetic project. [Windows installer job](https://github.com/morzelowski/WireSift/actions/runs/46640246419/job/142617205519) · [Installer](https://github.com/morzelowski/WireSift/actions/runs/46640246419/artifacts/15486202652)
+- The official SDK source workflow at `00d4e8c` passed on Ubuntu, macOS, and Windows. [SDK checks](https://github.com/morzelowski/WireSift/actions/runs/46640246228)

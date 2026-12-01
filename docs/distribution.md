@@ -1,5 +1,18 @@
 # Prototype packages and distribution
 
+## Development builds with MCP and the WireSift license
+
+These artifacts were verified at [`00d4e8c`](https://github.com/morzelowski/WireSift/commit/00d4e8caf0f1783551986035d98f9d8f8a5fa253). Each includes the project license and the platform's local MCP launcher. The Linux archives contain the base, Rust, and SQLCipher packages plus SHA-256 checksums. The macOS image is ad-hoc signed. The Windows development installer is unsigned.
+
+| Platform | Download |
+| --- | --- |
+| Ubuntu 24.04 x64 | [Base, Rust and SQLCipher](https://github.com/morzelowski/WireSift/actions/runs/46640246208/artifacts/15484946471) |
+| Debian 13 x64 | [Base, Rust and SQLCipher](https://github.com/morzelowski/WireSift/actions/runs/46640246208/artifacts/15485521309) |
+| macOS 15 Apple Silicon | [DMG](https://github.com/morzelowski/WireSift/actions/runs/46640246419/artifacts/15484338684) |
+| Windows Server 2025 x64 | [Setup executable](https://github.com/morzelowski/WireSift/actions/runs/46640246419/artifacts/15486202652) |
+
+The Windows portability job reopened a synthetic encrypted project created on macOS and verified its exchange, Unicode note, and bookmark. [Portability job](https://github.com/morzelowski/WireSift/actions/runs/46640246419/job/142623659975) · [MCP verification](mcp.md#development-verification)
+
 ## Development builds with optional Rust capture
 
 These artifacts come from [`a14d5fd`](https://github.com/morzelowski/WireSift/commit/a14d5fd924a4eaae13eea08e2fd58beaed9ce329). The default launcher uses Python. The [engine guide](../engine/README.md#installed-development-builds) shows how to select Rust and run the installed capture check.
@@ -19,7 +32,7 @@ Run the installed launcher with `--check-native-encrypted-capture` when both nat
 
 - Apple Silicon macOS with CPython 3.12.10 built and verified the development image at `d627140`. The mounted and copied apps passed all three probes, displayed their own Tk window, and closed. The DMG checksum passed.
 - Ubuntu 24.04 with CPython 3.12.3 and Debian 13 with CPython 3.13.5 passed the installed package script at `4f1659e` in disposable emulated amd64 containers. Each ran the app package from that source tree with previously published, checksum-verified Rust and SQLCipher add-ons. The script reopened a project after upgrading the encryption add-on, ran the combined probe as `nobody`, and purged the three packages.
-- The updated hosted workflows build the Linux add-ons alongside the matching base and publish a three-package archive with checksums for each distribution. The Windows installer smoke invokes the combined probe when both runtimes are present. Hosted builds and a Windows run of the combined probe remain pending.
+- Hosted development builds at `a58e74b` passed the combined probe on Ubuntu, Debian, macOS and Windows. The two Linux archives each contain the matched base, Rust and SQLCipher DEBs and their SHA-256 checksums. A separate Windows job reopened the encrypted copy from macOS. [Ubuntu archive](https://github.com/morzelowski/WireSift/actions/runs/46634085270/artifacts/15480382480) · [Debian archive](https://github.com/morzelowski/WireSift/actions/runs/46634085270/artifacts/15479978074) · [macOS DMG](https://github.com/morzelowski/WireSift/actions/runs/46634085230/artifacts/15481915436) · [Windows setup](https://github.com/morzelowski/WireSift/actions/runs/46634085230/artifacts/15481462994) · [Portability job](https://github.com/morzelowski/WireSift/actions/runs/46634085230/job/142600735572)
 
 ## Encrypted development builds
 

@@ -33,6 +33,10 @@ In HTTP history, combine the status class with your search and bookmarks. Select
 
 The listener forwards to exactly one configured loopback origin. The HTTP view records forwarded headers and bounded body previews. A project may contain sensitive local traffic. Store it in a private location and copy it only after closing the application.
 
+## Connect a local AI client
+
+WireSift exposes redacted HTTP history to a local MCP client after you choose a project and approve access in the desktop window. Follow the [MCP configuration and verification guide](docs/mcp.md) for your operating system.
+
 ## Store an encrypted project
 
 In a build with the supported SQLCipher runtime, choose **Project → New Encrypted Project**, use the `.wiresiftx` suffix, and set a passphrase. Capture, search, note, bookmark and reopen work inside the encrypted project. Keep the passphrase in a private place and use **Open Project** to unlock the file. Close the project before copying it. The application stores the project and its transactional data as authenticated ciphertext.

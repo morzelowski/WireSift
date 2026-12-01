@@ -2,6 +2,8 @@
 
 WireSift's own code is covered by the [WireSift Free Use License 1.0](../LICENSE). The license grants free private, noncommercial use and free business use up to 10 people, including B2B workers. The components below retain their respective licenses and notices. The prototype jobs build development artifacts from the working branch.
 
+Current package builds include the checkout's exact `LICENSE` file. The base DEB installs it at `/usr/share/doc/wiresift/LICENSE`, the macOS DMG contains it at `WireSift.app/Contents/Resources/LICENSE`, and the Windows installer places it at `LICENSE.txt` beside `WireSift.exe`. Use the source checkout that built the package when running its license comparison.
+
 | Component | Where it is used | Terms and distribution evidence |
 | --- | --- | --- |
 | CPython | System dependency for Debian. Bundled by the macOS and Windows builders. | Python Software Foundation license and upstream notices. The macOS collector retrieves the notice for the selected runtime tag. The Windows builder copies the installed runtime license and the CPython notice for the Microsoft Windows CRT. [Python license](https://docs.python.org/3.13/license.html), [Windows CRT notice](../packaging/windows/licenses/CPython-Windows-CRT.txt) |

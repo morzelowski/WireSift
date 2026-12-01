@@ -7,10 +7,13 @@ on:
       - 'work/**'
     paths:
       - '.github/workflows/prototype-packages.yml'
+      - 'LICENSE'
       - 'engine/**'
       - 'packaging/**'
       - 'wiresift/**'
       - 'tests/gui_encryption_smoke.py'
+      - 'tests/mcp_sdk_smoke.py'
+      - 'tests/mcp_windows_installed_smoke.py'
       - 'tests/project_copy_fixture.py'
       - 'tests/test_project_copy.py'
       - 'tests/test_project_encryption.py'
@@ -121,10 +124,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./packaging/windows/build.ps1 -IncludeNativeCapture -NativeCaptureNotices $notices `
             -SqlcipherWheel dist/windows-sqlcipher/sqlcipher3-0.6.5-cp313-cp313-win_amd64.whl
-      - name: Install, check encryption and capture, open and remove Windows prototype
+      - name: Install, check encryption, capture and MCP consent, and remove Windows prototype
         shell: pwsh
         run: |
+          $mcpVenv = Join-Path $env:RUNNER_TEMP 'wiresift-mcp-windows-sdk'
+          python -m venv $mcpVenv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $mcpClient = Join-Path $mcpVenv 'Scripts/python.exe'
+          & $mcpClient -m pip install --only-binary=:all: 'mcp==2.3.0'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./packaging/windows/smoke.ps1 -RequireEncryptedProjects -RequireNativeCapture `
+            -McpSdkPython $mcpClient `
             -Installer dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
       - uses: actions/upload-artifact@v4
         with:

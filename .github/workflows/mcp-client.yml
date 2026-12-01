@@ -1,0 +1,63 @@
+name: MCP client interoperability
+
+on:
+  push:
+    paths:
+      - '.github/workflows/mcp-client.yml'
+      - 'wiresift/**'
+      - 'tests/mcp_sdk_smoke.py'
+  pull_request:
+    paths:
+      - '.github/workflows/mcp-client.yml'
+      - 'wiresift/**'
+      - 'tests/mcp_sdk_smoke.py'
+
+permissions:
+  contents: read
+
+jobs:
+  client:
+    name: MCP stdio and desktop approval (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        if: runner.os != 'Linux'
+        with:
+          python-version: '3.12'
+      - name: Install Linux desktop test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-tk python3-venv xvfb xauth xfonts-base
+      - name: Verify the SDK and desktop approval on Linux or macOS
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          client_base=python3
+          if [[ $RUNNER_OS == Linux ]]; then client_base=/usr/bin/python3; fi
+          "$client_base" -m venv "$RUNNER_TEMP/wiresift-mcp-client"
+          client="$RUNNER_TEMP/wiresift-mcp-client/bin/python"
+          "$client" -m pip install --only-binary=:all: 'mcp==2.3.0'
+          if [[ $RUNNER_OS == Linux ]]; then
+            xvfb-run -a "$client" -m tests.mcp_sdk_smoke
+          else
+            "$client" -m tests.mcp_sdk_smoke
+          fi
+      - name: Verify the SDK and desktop approval on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $clientEnvironment = Join-Path $env:RUNNER_TEMP 'wiresift-mcp-client'
+          python -m venv $clientEnvironment
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $client = Join-Path $clientEnvironment 'Scripts\python.exe'
+          & $client -m pip install --only-binary=:all: 'mcp==2.3.0'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $client -m tests.mcp_sdk_smoke
+          exit $LASTEXITCODE

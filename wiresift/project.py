@@ -48,19 +48,43 @@ class ProjectFormatError(ValueError):
     """The file does not use a supported WireSift project format."""
 
 
+def _project_backend(path: Path, password: str | None):
+    if path.suffix.casefold() == ENCRYPTED_PROJECT_SUFFIX:
+        phrase = project_cipher.key_phrase(password)
+        return project_cipher.require_sqlcipher(), phrase
+    if password is not None:
+        raise ProjectFormatError("An encrypted project requires the encrypted project file extension")
+    return sqlite3, None
+
+
+def _configure_project_encryption(db, backend, phrase: str, *, created: bool) -> None:
+    try:
+        project_cipher.configure_encryption(db, phrase)
+        if not created and db.execute("PRAGMA application_id").fetchone() != (APPLICATION_ID,):
+            raise ProjectUnlockError("The encrypted project could not be unlocked")
+    except backend.DatabaseError:
+        if not created:
+            raise ProjectUnlockError("The encrypted project could not be unlocked") from None
+        raise
+
+
+def _project_version(db) -> int:
+    application_id = db.execute("PRAGMA application_id").fetchone()[0]
+    if application_id != APPLICATION_ID:
+        raise ProjectFormatError("The selected file is not a WireSift project")
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if not 1 <= version <= SCHEMA_VERSION:
+        raise ProjectFormatError(f"Unsupported WireSift project version {version}")
+    return version
+
+
 class Project:
     """A thread-owned connection to a persistent capture project."""
 
     def __init__(self, path: Path, *, create: bool = True, password: str | None = None) -> None:
         path = Path(path).absolute()
-        self.encrypted = path.suffix.casefold() == ENCRYPTED_PROJECT_SUFFIX
-        backend = sqlite3
-        phrase = None
-        if self.encrypted:
-            phrase = project_cipher.key_phrase(password)
-            backend = project_cipher.require_sqlcipher()
-        elif password is not None:
-            raise ProjectFormatError("An encrypted project requires the encrypted project file extension")
+        backend, phrase = _project_backend(path, password)
+        self.encrypted = phrase is not None
 
         created = False
         if create:
@@ -76,14 +100,7 @@ class Project:
         self.packet_archive = PacketArchive(self._db)
         try:
             if phrase is not None:
-                try:
-                    project_cipher.configure_encryption(self._db, phrase)
-                    if not created and self._db.execute("PRAGMA application_id").fetchone() != (APPLICATION_ID,):
-                        raise ProjectUnlockError("The encrypted project could not be unlocked")
-                except backend.DatabaseError:
-                    if not created:
-                        raise ProjectUnlockError("The encrypted project could not be unlocked") from None
-                    raise
+                _configure_project_encryption(self._db, backend, phrase, created=created)
             self._db.row_factory = backend.Row
             self._db.execute("PRAGMA trusted_schema = OFF")
             self._db.execute("PRAGMA foreign_keys = ON")
@@ -160,17 +177,8 @@ class Project:
         for column, declared_type in _TLS_EXCHANGE_COLUMNS.items():
             self._db.execute(f"ALTER TABLE exchanges ADD COLUMN {column} {declared_type}")
 
-    def _project_version(self) -> int:
-        application_id = self._db.execute("PRAGMA application_id").fetchone()[0]
-        if application_id != APPLICATION_ID:
-            raise ProjectFormatError("The selected file is not a WireSift project")
-        version = self._db.execute("PRAGMA user_version").fetchone()[0]
-        if not 1 <= version <= SCHEMA_VERSION:
-            raise ProjectFormatError(f"Unsupported WireSift project version {version}")
-        return version
-
     def _open_existing(self) -> None:
-        if self._project_version() < SCHEMA_VERSION:
+        if _project_version(self._db) < SCHEMA_VERSION:
             self._migrate()
         self._db.execute(f"SELECT id, {_EXCHANGE_COLUMNS} FROM exchanges LIMIT 0")
         self._db.execute(f"SELECT id, {_RELAY_COLUMNS} FROM relay_connections LIMIT 0")
@@ -180,7 +188,7 @@ class Project:
     def _migrate(self) -> None:
         with self._db:
             self._db.execute("BEGIN IMMEDIATE")
-            version = self._project_version()
+            version = _project_version(self._db)
             if version == SCHEMA_VERSION:
                 return
             base_columns = ", ".join(_BASE_EXCHANGE_COLUMNS)
