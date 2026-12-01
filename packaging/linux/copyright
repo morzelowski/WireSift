@@ -1,6 +1,6 @@
-WireSift is a development prototype. The repository has no declared
-WireSift source license. Distribution terms require the project owner's
-approval.
+WireSift is a development prototype. The WireSift Free Use License 1.0
+governs the WireSift code in this package.
+https://github.com/morzelowski/WireSift/blob/main/LICENSE
 
 This package contains WireSift source and launch metadata. It depends on
 separately installed distribution packages for Python and Tcl/Tk, and on
