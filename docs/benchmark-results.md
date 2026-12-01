@@ -51,7 +51,7 @@ The separate 100 requests/s run used 2 seconds of warm-up and 20 measured second
 | --- | --- |
 | Added request latency p50 ≤ 1 ms, p95 ≤ 3 ms, p99 ≤ 8 ms at 250 requests/s | Open. This run used short, fresh-connection trials. The registered fixture requires 60 seconds of warm-up and five minutes of measurement with connection reuse. |
 | Sustained throughput ≥ 80% of direct, at 32 clients with comparable capture | Open. See the measured ratios and missing records above. The prototype can forward exchanges without persisting all of them at this load. |
-| Eight-hour soak at 100 transactions/s, p95 total RSS ≤ 384 MiB and ≤ 32 MiB growth between hours two and eight | Pending. The sample covers 20 seconds of engine RSS. |
+| Eight-hour soak at 100 transactions/s, p95 total RSS ≤ 384 MiB and ≤ 32 MiB growth between hours two and eight | Pending. The [full desktop pilot](#full-desktop-stability-pilot) exercised sampling and reconciliation. |
 | Zero missing exchanges in the normal soak and accounted loss under overload | Pending. The baseline uses matched fixture IDs for loss measurement, with combined skip counters. |
 | Million-row search and timed UI workflows | Pending. |
 | External comparison, TCP throughput, macOS and Windows | Pending matched comparative and platform runs. |
@@ -158,3 +158,15 @@ Application commit [`9b6fd68`](https://github.com/morzelowski/WireSift/commit/9b
 | Direct client errors at 32 clients | 6,302 | 14,464 |
 
 Both engines retained all completed exchanges at either load. In one saturated Python trial the project contained two rows for requests without recorded client success. The direct and proxied fresh-connection trials reported thousands of `EADDRNOTAVAIL` errors, consistent with ephemeral port pressure. Saturated throughput varied sharply with the direct denominator, so these runs leave the release throughput criterion open. The 20-second RSS sample covers the capture subprocess. The registered eight-hour run still needs total app and engine RSS. The registered latency trial also needs connection reuse.
+
+## Full desktop stability pilot
+
+Harness commit [`0422d9a`](https://github.com/morzelowski/WireSift/commit/0422d9a72aef0b836573279eb7d92f041134c704) opened the regular desktop and drove its capture controls. Each 10-second pilot offered 1,000 loopback exchanges. Each platform and engine combination below completed and persisted every offered exchange, with zero client errors, missing exchanges or duplicate rows. [Harness and reproduction commands](../benchmarks/README.md#desktop-memory-and-capture-soak)
+
+| Desktop runtime | Capture engine | RSS samples | Desktop RSS p95 |
+| --- | --- | ---: | ---: |
+| macOS arm64 with Aqua Tk | Python | 10/10 | 212.95 MiB |
+| macOS arm64 with Aqua Tk | Rust | 10/10 | 212.88 MiB |
+| Ubuntu 24.04 amd64 with Xvfb in Docker on Apple Silicon | Rust | 10/10 | 71.11 MiB |
+
+The pilots validate the measurement path. The full eight-hour Rust trial started on December 1, 2026 in an Ubuntu 24.04 container with Xvfb and amd64 translation. The container uses its own loopback network and the source tree from `0422d9a`. The Rust extension comes from the matching engine tree in the parent commit's package. The harness reached its first RSS checkpoint. The full result, normal loss and separate overload trial remain open. [Native package and checksums](https://github.com/morzelowski/WireSift/actions/runs/46724084171/artifacts/15529156041)
