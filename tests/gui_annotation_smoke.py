@@ -34,6 +34,7 @@ def check_locales(desktop: Desktop, selected: str):
         menu.invoke(entries[tag])
         assert app.language == tag
         assert app._new_button.cget("text") == MESSAGES[tag]["new"]
+        assert app._view_menu.entrycget(0, "label") == MESSAGES[tag]["find_history"]
         assert app._bookmark_filter.cget("text") == MESSAGES[tag]["bookmark_filter"]
         assert app.annotation_button.cget("text") == MESSAGES[tag]["annotation"]
         assert app.history.heading("bookmark", "text") == MESSAGES[tag]["bookmark"]

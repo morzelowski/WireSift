@@ -47,7 +47,7 @@ def select_relay_tab(desktop: Desktop):
     desktop.root.update()
 
 
-def inspect_flow(desktop: Desktop, upstream: str | None = None):
+def inspect_flow(desktop: Desktop, upstream: str | None = None, *, select=True):
     history = desktop.app.relay_history
     desktop.until(history.get_children, "completed TCP connection in history")
     (row,) = history.get_children()
@@ -57,7 +57,10 @@ def inspect_flow(desktop: Desktop, upstream: str | None = None):
     if upstream is not None:
         assert upstream_address == upstream
     assert outcome == desktop.app.tr("relay_complete"), outcome
-    history.selection_set(row)
+    if select:
+        history.selection_set(row)
+    else:
+        assert history.selection() == (row,)
     for panel, size_label, payload in (
         (desktop.app.relay_client_text, desktop.app._relay_client_size, CLIENT_BYTES),
         (desktop.app.relay_upstream_text, desktop.app._relay_upstream_size, UPSTREAM_BYTES),
@@ -93,10 +96,9 @@ def reopen_project(path: Path):
             desktop.app._open_button.invoke()
         select_relay_tab(desktop)
         desktop.until(desktop.app.relay_history.get_children, "saved TCP connection")
-        desktop.app.search.set("no-such-endpoint")
-        desktop.until(lambda: not desktop.app.relay_history.get_children(), "nonmatching TCP search")
-        desktop.app.search.set("127.0.0.1")
-        inspect_flow(desktop)
+        desktop.search_with_keyboard("no-such-endpoint", desktop.app.relay_history, matches=False)
+        desktop.search_with_keyboard("127.0.0.1", desktop.app.relay_history, matches=True)
+        inspect_flow(desktop, select=False)
     print("Reopened the project in a fresh process, found the TCP connection, and inspected both directions.")
 
 
