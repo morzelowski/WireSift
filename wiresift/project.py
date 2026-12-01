@@ -9,7 +9,8 @@ from pathlib import Path
 from . import project_cipher
 from .model import (
     HTTP_METHODS, Annotation, Exchange, HistoryRow, HttpClientSocket, HttpExchangeMetrics,
-    HttpExchangePreview, HttpMessagePreview, HttpOpeningCandidate, RelayConnection, RelayRow, TlsMetadata,
+    HttpExchangePreview, HttpMessagePreview, HttpOpeningCandidate, HttpTimelineTiming,
+    RelayConnection, RelayRow, TlsMetadata,
 )
 from .packet_archive import (
     HTTP_SYN_AFTER_ACCEPT_NS, HTTP_SYN_BEFORE_ACCEPT_NS, SQLITE_INT_MAX, PacketArchive, is_http_opening_timestamp,
@@ -65,6 +66,7 @@ _HTTP_CLIENT_SOCKET_PROJECTION = f"""
 _HTTP_OPENING_CANDIDATE_ROWS = f"""
     {_CLIENT_ENDPOINT_ELIGIBLE} AND {_LISTENER_ENDPOINT_ELIGIBLE} AND {_HTTP_ACCEPT_ELIGIBLE}
 """
+_HTTP_OPENING_ENDPOINT_MATCH = "client_endpoint COLLATE BINARY = ? AND listener_endpoint COLLATE BINARY = ?"
 
 _RELAY_METADATA_COLUMNS = """
     started_ns, duration_ns, client_endpoint, upstream_endpoint,
@@ -359,6 +361,27 @@ class Project:
         ).fetchone()
         return _http_client_socket(row, self._text_encoding) if row is not None else None
 
+    def get_http_timeline_timing(self, exchange_id: int, expected_socket: HttpClientSocket) -> HttpTimelineTiming | None:
+        """Read timing only while the recorded socket still matches the expected opening."""
+        client, listener, accepted = (
+            expected_socket.client_endpoint, expected_socket.listener_endpoint, expected_socket.accepted_ns,
+        )
+        if not is_http_opening_timestamp(accepted) or accepted < 0:
+            return None
+        if not (_is_canonical_endpoint(client) and _is_canonical_endpoint(listener)):
+            return None
+        row = self._db.execute(
+            f"""
+            SELECT accepted_ns,
+                   CASE WHEN typeof(started_ns) = 'integer' AND started_ns > 0 THEN started_ns END,
+                   CASE WHEN typeof(duration_ns) = 'integer' AND duration_ns >= 0 THEN duration_ns END
+            FROM exchanges WHERE id = ? AND {_HTTP_OPENING_ENDPOINT_MATCH}
+                AND {_HTTP_OPENING_CANDIDATE_ROWS} AND accepted_ns = ?
+            """,
+            (exchange_id, client, listener, accepted),
+        ).fetchone()
+        return HttpTimelineTiming(*row) if row is not None else None
+
     def http_opening_candidates(
         self, client_endpoint: str, listener_endpoint: str, syn_ns: int,
     ) -> list[HttpOpeningCandidate]:
@@ -372,8 +395,7 @@ class Project:
         rows = self._db.execute(
             f"""
             SELECT id, accepted_ns FROM exchanges INDEXED BY exchanges_http_opening
-            WHERE client_endpoint COLLATE BINARY = ? AND listener_endpoint COLLATE BINARY = ?
-                AND {_HTTP_OPENING_CANDIDATE_ROWS} AND accepted_ns BETWEEN ? AND ?
+            WHERE {_HTTP_OPENING_ENDPOINT_MATCH} AND {_HTTP_OPENING_CANDIDATE_ROWS} AND accepted_ns BETWEEN ? AND ?
             ORDER BY accepted_ns, id LIMIT ?
             """,
             (client_endpoint, listener_endpoint, first, last, HTTP_OPENING_CANDIDATE_LIMIT),

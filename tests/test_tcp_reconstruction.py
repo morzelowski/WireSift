@@ -9,12 +9,12 @@ from types import ModuleType
 import unittest
 from unittest.mock import Mock, patch
 
-from tests.test_pcap import ipv4, pcap_header, pcap_record, tcp_segment
+from tests.test_pcap import block, interface, ipv4, padded, pcap_header, pcap_record, section_header, tcp_segment
 from wiresift.packet_archive import PacketImportCancelled, TcpEndpointPair
 from wiresift.project import Project
 from wiresift.tcp_reconstruction import (
     TcpDirectionRejected, TcpEpochAmbiguous, TcpFrameNotInPair, TcpReconstructionUnavailable,
-    TcpSpan, reconstruct_tcp_pair, reconstruction_available,
+    TcpSpan, TcpTimelineObservation, reconstruct_tcp_pair, reconstruction_available,
 )
 
 
@@ -85,6 +85,13 @@ class TcpEpochTest(FixtureCase):
         ))
         self.assertEqual(result.forward.spans, (TcpSpan(0, 6, "known", 7, None, b"server"),))
         self.assertEqual(result.reverse.spans, (TcpSpan(0, 6, "known", 6, None, b"client"),))
+        self.assertEqual(result.observations, tuple(
+            TcpTimelineObservation(number, 1_001_234_000, forward, flags, size)
+            for number, (forward, flags, size) in enumerate((
+                (False, 0x02, 0), (False, 0x02, 0), (True, 0x12, 0), (False, 0x10, 0),
+                (False, 0x10, 0), (False, 0x10, 6), (True, 0x10, 6), (False, 0x11, 0), (True, 0x04, 7),
+            ), 1)
+        ))
         self.assertEqual([call.args[:2] for call in self.assemble.call_args_list], [
             (401, [(7, 401, 0x10, 6, b"server")]), (101, [(6, 101, 0x10, 6, b"client"), (8, 107, 0x11, 0, b"")]),
         ])
@@ -94,15 +101,17 @@ class TcpEpochTest(FixtureCase):
         source = self.import_frames((
             *handshake(100, 400), frame(101, 0x10, b"old"),
             frame(104, 0x04, b"ignored"),
-            *handshake(800, 900), frame(801, 0x10, b"new"),
+            frame(799, 0x10), *handshake(800, 900), frame(801, 0x10, b"new"),
         ))
         self.assemble.return_value = ([], 3, False, ("unobserved", None, None))
         first = reconstruct_tcp_pair(self.path, source, PAIR, 5)
-        second = reconstruct_tcp_pair(self.path, source, PAIR, 8)
+        second = reconstruct_tcp_pair(self.path, source, PAIR, 9)
         self.assertEqual((first.first_frame, first.last_frame, first.reset_frame), (1, 5, 5))
-        self.assertEqual((second.first_frame, second.last_frame, second.reset_frame), (6, 9, None))
+        self.assertEqual((second.first_frame, second.last_frame, second.reset_frame), (7, 10, None))
+        self.assertEqual([row.frame for row in first.observations], [1, 2, 3, 4, 5])
+        self.assertEqual([row.frame for row in second.observations], [7, 8, 9, 10])
         self.assertEqual([call.args[:2] for call in self.assemble.call_args_list], [
-            (101, [(4, 101, 0x10, 3, b"old")]), (801, [(9, 801, 0x10, 3, b"new")]),
+            (101, [(4, 101, 0x10, 3, b"old")]), (801, [(10, 801, 0x10, 3, b"new")]),
         ])
 
     def test_reuse_after_both_fin_acknowledgments(self):
@@ -170,6 +179,7 @@ class TcpEpochTest(FixtureCase):
         )
         result = reconstruct_tcp_pair(self.path, source, PAIR, 4)
         self.assertEqual((result.opening, result.first_frame, result.last_frame), ("partial", 4, 4))
+        self.assertEqual(result.observations, (TcpTimelineObservation(4, 1_001_234_000, False, 0x10, 8),))
         self.assertIsNone(result.forward.anchor)
         self.assertEqual(result.reverse.anchor, 900)
         self.assemble.assert_called_once()
@@ -183,9 +193,22 @@ class TcpEpochTest(FixtureCase):
             reconstruct_tcp_pair(self.path, source, PAIR, 3)
         result = reconstruct_tcp_pair(self.path, source, PAIR, 2)
         self.assertEqual((result.opening, result.reset_frame), ("partial", 2))
+        self.assertEqual(result.observations, (TcpTimelineObservation(2, 1_001_234_000, False, 0x04, 7),))
         self.assertIsNone(result.forward.anchor)
         self.assertIsNone(result.reverse.anchor)
         self.assemble.assert_not_called()
+
+    def test_partial_timeline_retains_a_pcapng_frame_without_timestamp(self):
+        wire = ipv4(segment=tcp_segment(seq=123, flags=0x10, payload=b"untimed"))
+        self.path.write_bytes(
+            section_header("<") + interface("<", 101) + block("<", 3, pack("<I", len(wire)) + padded(wire)),
+        )
+        with closing(Project(self.project_path)) as project:
+            source = project.packet_archive.import_capture(self.path)
+
+        result = reconstruct_tcp_pair(self.path, source, PAIR, 1)
+        self.assertEqual(result.opening, "partial")
+        self.assertEqual(result.observations, (TcpTimelineObservation(1, None, True, 0x10, 7),))
 
     def test_cancellation_and_native_rejection_are_exposed(self):
         source = self.import_frames((*handshake(100, 400), frame(101, 0x10, b"a")))

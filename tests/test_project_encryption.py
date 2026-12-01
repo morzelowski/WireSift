@@ -12,7 +12,7 @@ from textwrap import dedent
 from unittest.mock import patch
 
 from wiresift import project_cipher
-from wiresift.model import Annotation, Exchange, HttpClientSocket, HttpOpeningCandidate, TlsMetadata
+from wiresift.model import Annotation, Exchange, HttpClientSocket, HttpOpeningCandidate, HttpTimelineTiming, TlsMetadata
 from wiresift.project import (
     ENCRYPTED_PROJECT_SUFFIX,
     PROJECT_ERRORS,
@@ -104,6 +104,10 @@ class EncryptedProjectTest(unittest.TestCase):
             self.assertEqual(reopened.get(record_id), sample)
             self.assertEqual(reopened.get_http_client_socket(record_id), sample.client_socket)
             socket = sample.client_socket
+            self.assertEqual(reopened.get_http_timeline_timing(record_id, socket), HttpTimelineTiming(
+                socket.accepted_ns, sample.started_ns, sample.duration_ns,
+            ))
+            self.assertIsNone(reopened.get_http_timeline_timing(record_id, replace(socket, accepted_ns=2)))
             self.assertEqual(reopened.http_opening_candidates(
                 socket.client_endpoint, socket.listener_endpoint, socket.accepted_ns,
             ), [HttpOpeningCandidate(record_id, socket.accepted_ns)])

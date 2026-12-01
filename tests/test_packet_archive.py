@@ -12,7 +12,7 @@ from unittest.mock import patch
 from tests.test_pcap import block, enhanced_packet, interface, ipv4, ipv6, option, section_header, tcp_segment
 from wiresift.packet_archive import (
     HTTP_CLIENT_OPENING_LIMIT, PAGE_SIZE, PacketArchive, PacketImportCancelled, PacketSourceMismatch,
-    TcpEndpointPair, read_tcp_pair_source,
+    TcpEndpointPair, http_opening_matches_accept, read_tcp_pair_source,
 )
 from wiresift.pcap import CaptureError, CaptureLimitError, ImportLimits
 
@@ -265,8 +265,7 @@ class PacketArchiveTest(unittest.TestCase):
         metadata = self.archive.packets(source.source_id)
         self.assertEqual(rows, sorted(
             (row for row in metadata if row.is_tcp_opening and row.source_endpoint == client
-             and row.destination_endpoint == listener and row.timestamp_ns is not None
-             and first <= row.timestamp_ns <= last),
+             and row.destination_endpoint == listener and http_opening_matches_accept(row.timestamp_ns, accepted)),
             key=lambda row: (row.timestamp_ns, row.id),
         ))
         self.assertTrue(all(not row.is_tcp_opening for row in metadata if row.id in (9, 10, 11, 12)))
@@ -319,6 +318,10 @@ class PacketArchiveTest(unittest.TestCase):
         self.assertEqual([row.id for row in self.archive.http_client_openings(*query, lowest)], [4])
         self.assertEqual(self.archive.http_client_openings(*query, highest + 1), [])
         self.assertEqual(self.archive.http_client_openings(*query, lowest - 1), [])
+        self.assertTrue(http_opening_matches_accept(highest, highest))
+        self.assertFalse(http_opening_matches_accept(highest + 1, highest))
+        self.assertFalse(http_opening_matches_accept(0, 1))
+        self.assertFalse(http_opening_matches_accept(-1, -1))
         self.assertEqual([row.timestamp_ns for row in self.archive.packets(source.source_id)], [
             lowest, lowest - 1, highest, highest + 1,
         ])

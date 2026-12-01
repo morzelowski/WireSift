@@ -37,6 +37,11 @@ class TcpSegment:
     captured_payload_bytes: int
 
 
+def tcp_flag_names(flags: int) -> tuple[str, ...]:
+    names = ("FIN", "SYN", "RST", "PSH", "ACK", "URG", "ECE", "CWR", "0x100")
+    return tuple(name for bit, name in enumerate(names) if flags & (1 << bit))
+
+
 class _PacketHeaderError(ValueError):
     def __init__(self, issue: PacketIssue):
         self.issue = issue

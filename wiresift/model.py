@@ -25,6 +25,13 @@ class HttpOpeningCandidate:
 
 
 @dataclass(frozen=True, slots=True)
+class HttpTimelineTiming:
+    accepted_ns: int | None
+    started_ns: int | None
+    duration_ns: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class Exchange:
     started_ns: int
     duration_ns: int

@@ -17,7 +17,7 @@ from unittest.mock import patch
 from tests.test_pcap import ipv4, pcap_header, pcap_record
 from wiresift.model import (
     Annotation, Exchange, HttpClientSocket, HttpExchangePreview, HttpMessagePreview, HttpOpeningCandidate,
-    RelayConnection, TlsMetadata,
+    HttpTimelineTiming, RelayConnection, TlsMetadata,
 )
 from wiresift.packet_archive import PacketArchive, TcpEndpointPair
 from wiresift.project import (
@@ -145,6 +145,84 @@ class ProjectTest(unittest.TestCase):
             )
             self.assertIsNone(project.get_http_client_socket(record_id))
             self.assertEqual(project.get(record_id), EXCHANGE)
+
+    def test_http_timeline_timing_uses_primary_key_and_only_timing_and_socket_columns(self) -> None:
+        with closing(Project(self.path)) as project:
+            identifier = project.append(replace(EXCHANGE, client_socket=CLIENT_SOCKET))
+            columns = set()
+            allowed = {"id", "client_endpoint", "listener_endpoint", "accepted_ns", "started_ns", "duration_ns"}
+
+            def authorize(action, table, column, _database, _trigger):
+                if action == sqlite3.SQLITE_READ and table == "exchanges":
+                    columns.add(column)
+                    if column not in allowed:
+                        return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+
+            statements = []
+            project._db.set_authorizer(authorize)
+            project._db.set_trace_callback(statements.append)
+            try:
+                self.assertEqual(project.get_http_timeline_timing(identifier, CLIENT_SOCKET), HttpTimelineTiming(
+                    CLIENT_SOCKET.accepted_ns, EXCHANGE.started_ns, EXCHANGE.duration_ns,
+                ))
+            finally:
+                project._db.set_trace_callback(None)
+                project._db.set_authorizer(None)
+            self.assertEqual(columns, allowed)
+            (query,) = statements
+            plan = [row[3] for row in project._db.execute("EXPLAIN QUERY PLAN " + query)]
+            self.assertTrue(any("SEARCH" in item and "INTEGER PRIMARY KEY" in item for item in plan), plan)
+            self.assertIsNone(project.get_http_timeline_timing(identifier + 1, CLIENT_SOCKET))
+
+    def test_http_timeline_timing_rejects_legacy_and_masks_invalid_timings_independently(self) -> None:
+        self._write_v1_project()
+        with closing(Project(self.path, create=False)) as project:
+            self.assertIsNone(project.get_http_timeline_timing(42, CLIENT_SOCKET))
+            project._db.execute("PRAGMA ignore_check_constraints = ON")
+            maximum = 2**63 - 1
+            socket = replace(CLIENT_SOCKET, accepted_ns=maximum)
+            project._db.execute(
+                "UPDATE exchanges SET client_endpoint = ?, listener_endpoint = ?, accepted_ns = ? WHERE id = 42",
+                (socket.client_endpoint, socket.listener_endpoint, socket.accepted_ns),
+            )
+            for started, duration, expected in (
+                (0, 0, HttpTimelineTiming(maximum, None, 0)),
+                (float(maximum), 2.5, HttpTimelineTiming(maximum, None, None)),
+                (1, -1, HttpTimelineTiming(maximum, 1, None)),
+                (-10, b"invalid", HttpTimelineTiming(maximum, None, None)),
+                (maximum, maximum, HttpTimelineTiming(maximum, maximum, maximum)),
+            ):
+                with self.subTest(started=started, duration=duration):
+                    project._db.execute(
+                        "UPDATE exchanges SET started_ns = ?, duration_ns = ? WHERE id = 42", (started, duration),
+                    )
+                    self.assertEqual(project.get_http_timeline_timing(42, socket), expected)
+            for accepted in (0, -1, b"malformed", float(maximum)):
+                project._db.execute("UPDATE exchanges SET accepted_ns = ? WHERE id = 42", (accepted,))
+                self.assertIsNone(project.get_http_timeline_timing(42, socket))
+            self.assertIsNone(project.get_http_timeline_timing(42, replace(socket, accepted_ns=maximum + 1)))
+
+    def test_http_timeline_timing_rechecks_each_socket_field_after_another_connection_writes(self) -> None:
+        with closing(Project(self.path)) as reader:
+            record_id = reader.append(replace(EXCHANGE, client_socket=CLIENT_SOCKET))
+            with closing(Project(self.path, create=False)) as writer:
+                for socket in (
+                    replace(CLIENT_SOCKET, client_endpoint="127.0.0.1:61001"),
+                    replace(CLIENT_SOCKET, listener_endpoint="127.0.0.1:8001"),
+                    replace(CLIENT_SOCKET, accepted_ns=CLIENT_SOCKET.accepted_ns + 1),
+                ):
+                    with self.subTest(socket=socket):
+                        with writer._db:
+                            writer._db.execute(
+                                "UPDATE exchanges SET client_endpoint = ?, listener_endpoint = ?, accepted_ns = ? "
+                                "WHERE id = ?",
+                                (socket.client_endpoint, socket.listener_endpoint, socket.accepted_ns, record_id),
+                            )
+                        self.assertIsNone(reader.get_http_timeline_timing(record_id, CLIENT_SOCKET))
+                        self.assertEqual(reader.get_http_timeline_timing(record_id, socket), HttpTimelineTiming(
+                            socket.accepted_ns, EXCHANGE.started_ns, EXCHANGE.duration_ns,
+                        ))
 
     def test_http_opening_candidates_use_exact_endpoints_and_inclusive_inverse_window(self) -> None:
         client, listener = "[2001:db8::ab]:61000", "[2001:db8::cd]:8000"

@@ -63,6 +63,19 @@ def is_http_opening_timestamp(value: object) -> TypeGuard[int]:
     return type(value) is int and value != 0 and SQLITE_INT_MIN <= value <= SQLITE_INT_MAX
 
 
+def is_tcp_opening(flags: int | None) -> bool:
+    """Identify a SYN without FIN, RST or ACK."""
+    return isinstance(flags, int) and flags & _TCP_OPENING_MASK == _TCP_OPENING_FLAGS
+
+
+def http_opening_matches_accept(syn_ns: int | None, accepted_ns: int | None) -> bool:
+    """Check whether an opening and acceptance agree within the same-clock inference window."""
+    return (
+        is_http_opening_timestamp(syn_ns) and is_http_opening_timestamp(accepted_ns) and accepted_ns > 0
+        and -HTTP_SYN_AFTER_ACCEPT_NS <= accepted_ns - syn_ns <= HTTP_SYN_BEFORE_ACCEPT_NS
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class ImportSummary:
     source_id: int
@@ -132,7 +145,7 @@ class PacketRow:
 
     @property
     def is_tcp_opening(self) -> bool:
-        return isinstance(self.flags, int) and self.flags & _TCP_OPENING_MASK == _TCP_OPENING_FLAGS
+        return is_tcp_opening(self.flags)
 
 
 @dataclass(frozen=True, slots=True)

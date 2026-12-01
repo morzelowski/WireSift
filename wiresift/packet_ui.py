@@ -17,20 +17,32 @@ from .model import HttpClientSocket, HttpOpeningCandidate
 from .packet_archive import (
     HTTP_CLIENT_OPENING_LIMIT, ImportSummary, PacketRow, TcpEndpointPair, _QUERY_LENGTH, is_http_opening_timestamp,
 )
+from .packet_metadata import tcp_flag_names
 from .project import HTTP_OPENING_CANDIDATE_LIMIT, PROJECT_ERRORS, Project
 from .tcp_reconstruction import reconstruction_available
 from .tcp_stream_ui import TcpStreamWindow
+from .tcp_timeline_ui import HttpTimelineCandidate
 
 
 _SOURCE_PAGE = 40
 _PACKET_PAGE = 100
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
-_TCP_FLAGS = ("FIN", "SYN", "RST", "PSH", "ACK", "URG", "ECE", "CWR")
 _SOURCE_COLUMNS = ("packets_capture_source", "packets_count")
 _PACKET_COLUMNS = (
     "packets_frame", "diag_time", "packets_source", "packets_destination",
     "packets_direction", "packets_captured_bytes",
 )
+
+
+def _format_packet_time(timestamp_ns: int | None, tr: Callable[..., str]) -> str:
+    if timestamp_ns is None:
+        return tr("packets_unknown")
+    seconds, fraction = divmod(timestamp_ns, 1_000_000_000)
+    try:
+        value = _EPOCH + timedelta(seconds=seconds)
+    except OverflowError:
+        return tr("packets_time_outside_range")
+    return f"{value.isoformat(timespec='seconds')[:-6]}.{fraction:09d}Z"
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +59,14 @@ class _HttpContext:
     exchange_id: int
     socket: HttpClientSocket
     return_to_http: Callable[[], None]
+
+
+@dataclass(frozen=True, slots=True)
+class _TimelineLink:
+    source: ImportSummary
+    packet: PacketRow
+    exchange_id: int
+    socket: HttpClientSocket
 
 
 class PacketWindow:
@@ -83,6 +103,8 @@ class PacketWindow:
         self._http_context: _HttpContext | None = None
         self._http_candidates: list[PacketRow] = []
         self._http_pair_view: _PairView | None = None
+        self._matched_http_opening: _TimelineLink | None = None
+        self._tcp_stream_request: tuple[ImportSummary, PacketRow, _TimelineLink | None] | None = None
         self._build()
         self.retranslate()
         self.refresh()
@@ -316,6 +338,7 @@ class PacketWindow:
         self._http_picker.grid()
 
     def _clear_http_results(self) -> None:
+        self._matched_http_opening = None
         self._http_candidates.clear()
         self._http_choices.set("")
         self._render_http_choices()
@@ -357,21 +380,23 @@ class PacketWindow:
             self.show_notice("http_tcp_multiple")
             self._http_choices.focus_set()
         else:
-            self._show_http_opening(context.socket, source, rows[0])
+            self._show_http_opening(context, source, rows[0])
 
     def _open_http_choice(self) -> None:
         index = self._http_choices.current()
         context, source = self._http_context, self._active_source
         if context is not None and source is not None and 0 <= index < len(self._http_candidates):
-            self._show_http_opening(context.socket, source, self._http_candidates[index])
+            self._show_http_opening(context, source, self._http_candidates[index])
 
-    def _show_http_opening(self, socket: HttpClientSocket, source: ImportSummary, row: PacketRow) -> None:
+    def _show_http_opening(self, context: _HttpContext, source: ImportSummary, row: PacketRow) -> None:
+        socket = context.socket
         pair = TcpEndpointPair(row.section, row.interface_id, socket.client_endpoint, socket.listener_endpoint)
         previous = self._pair_view
         if self._jump_tcp_frame(source, pair, row.id, force_pair=True):
             self._close_tcp_stream()
             if self._pair_view is not previous:
                 self._http_pair_view = self._pair_view
+            self._matched_http_opening = _TimelineLink(source, row, context.exchange_id, socket)
             self.show_notice("http_tcp_candidate", frame=str(row.id))
         else:
             self.show_notice("history_error")
@@ -520,14 +545,7 @@ class PacketWindow:
         return self._tr("packets_unknown") if value is None else self._number(value)
 
     def _time(self, timestamp_ns: int | None) -> str:
-        if timestamp_ns is None:
-            return self._tr("packets_unknown")
-        seconds, fraction = divmod(timestamp_ns, 1_000_000_000)
-        try:
-            value = _EPOCH + timedelta(seconds=seconds)
-        except OverflowError:
-            return self._tr("packets_time_outside_range")
-        return f"{value.isoformat(timespec='seconds')[:-6]}.{fraction:09d}Z"
+        return _format_packet_time(timestamp_ns, self._tr)
 
     def _direction(self, value: str | None) -> str:
         if value in ("inbound", "outbound"):
@@ -648,9 +666,7 @@ class PacketWindow:
         if packet.decode_issue is not None:
             lines.append(self._tr(f"packets_decode_{packet.decode_issue}"))
         if packet.flags is not None:
-            flags = [label for bit, label in enumerate(_TCP_FLAGS) if packet.flags & (1 << bit)]
-            if packet.flags & 0x100:
-                flags.append("0x100")
+            flags = tcp_flag_names(packet.flags)
             lines.append(self._tr(
                 "packets_tcp", flags=" ".join(flags) or "—", sequence=str(packet.sequence),
                 acknowledgment=str(packet.acknowledgment), captured=self._count(packet.captured_payload_bytes),
@@ -702,6 +718,8 @@ class PacketWindow:
         opening = self._http_opening(packet)
         if source is None or packet is None or opening is None:
             return
+        if self._http_context is None:
+            self._matched_http_opening = None
         try:
             candidates = self._project.http_opening_candidates(*opening)
         except PROJECT_ERRORS:
@@ -782,6 +800,10 @@ class PacketWindow:
             self.show_notice("tcp_http_exchange_missing")
             self._focus_origin_packet(source, packet)
             return
+        if opening := self._http_opening(packet):
+            client, listener, _ = opening
+            socket = HttpClientSocket(client, listener, candidate.accepted_ns)
+            self._matched_http_opening = _TimelineLink(source, packet, candidate.exchange_id, socket)
         self._close_tcp_stream()
         self.show_notice()
         language = self._language()
@@ -809,6 +831,7 @@ class PacketWindow:
         self._parent.after_idle(restore)
 
     def _close_tcp_stream(self) -> None:
+        self._tcp_stream_request = None
         if stream := self.window.children.get("tcp_stream"):
             stream.destroy()
 
@@ -816,14 +839,20 @@ class PacketWindow:
         source, packet = self._active_source, self._selected_packet()
         if source is None or packet is None or packet.source_endpoint is None or packet.destination_endpoint is None:
             return "break"
+        http_context = self._http_context
+        linked = self._matched_http_opening
+        if linked is not None and (linked.source != source or linked.packet != packet):
+            linked = None
+        request = (source, packet, linked)
         if stream := self.window.children.get("tcp_stream"):
-            stream.lift()
-            return "break"
+            if self._tcp_stream_request == request:
+                stream.lift()
+                return "break"
+            self._close_tcp_stream()
         if not reconstruction_available():
             self.show_notice("tcp_stream_engine_required")
             return "break"
         name = self.window.winfo_name()
-        http_context = self._http_context
         filename = filedialog.askopenfilename(
             parent=self.window, title=self._tr("tcp_stream_choose"),
             filetypes=((self._tr("packets_capture_file_type"), ("*.pcap", "*.pcapng")),
@@ -836,11 +865,23 @@ class PacketWindow:
         ):
             return "break"
         self.show_notice()
+        candidate = None
+        if linked is not None and self._matched_http_opening == linked and packet.timestamp_ns is not None:
+            try:
+                timing = self._project.get_http_timeline_timing(linked.exchange_id, linked.socket)
+            except PROJECT_ERRORS:
+                self.show_notice("history_error")
+            else:
+                if timing is not None:
+                    candidate = HttpTimelineCandidate(linked.exchange_id, packet.timestamp_ns, timing)
+        self._tcp_stream_request = request
+        tr = partial(translate, self._language())
         pair = TcpEndpointPair(packet.section, packet.interface_id, packet.source_endpoint, packet.destination_endpoint)
         TcpStreamWindow(
-            self.window, Path(filename), source, pair, packet.id, partial(translate, self._language()),
+            self.window, Path(filename), source, pair, packet.id, tr,
             jump=lambda frame: self._jump_tcp_frame(source, pair, frame),
-            restore_focus=self.packet_tree.focus_set,
+            restore_focus=self.packet_tree.focus_set, format_time=partial(_format_packet_time, tr=tr),
+            http_candidate=candidate,
         )
         return "break"
 

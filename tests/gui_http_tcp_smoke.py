@@ -2,20 +2,27 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
+from datetime import datetime, timezone
 from http.client import HTTPConnection
 from ipaddress import IPv4Address
 from pathlib import Path
 from struct import pack
 from tempfile import TemporaryDirectory
 from time import time_ns
+from tkinter import ttk
 from unittest.mock import patch
 
 from tests.gui_packet_smoke import _import_capture, _select_capture
 from tests.gui_smoke import Desktop, run_phase
 from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, serve_origin
 from tests.test_pcap import enhanced_packet, interface, ipv4, option, section_header
-from wiresift.model import HttpClientSocket
+from wiresift.model import HttpClientSocket, HttpTimelineTiming
 from wiresift.tcp_reconstruction import reconstruction_available
+
+
+# Frame order and clock order deliberately disagree in this synthetic archive.
+_FRAME_TIMES = {2: -7, 3: -6, 4: -9, 5: 4, 6: -3}
 
 
 def _request(port: int, origin: str) -> tuple[str, str, int, int]:
@@ -49,9 +56,9 @@ def _write_capture(path: Path, client_socket: HttpClientSocket, *, duplicate: bo
     opening = frame(100, 0, 0x02)
     control = frame(101, 201, 0x10)
     capture += b"".join(enhanced_packet("<", interface_id, accepted + offset, packet) for interface_id, offset, packet in (
-        (0, -8, control), (1, -7, opening), (1, -6, frame(200, 101, 0x12, reverse=True)),
-        (1, -5, control), (1, -4, frame(101, 201, 0x18, b"client")),
-        (1, -3, frame(201, 107, 0x18, b"reply", reverse=True)),
+        (0, -8, control), (1, _FRAME_TIMES[2], opening), (1, _FRAME_TIMES[3], frame(200, 101, 0x12, reverse=True)),
+        (1, _FRAME_TIMES[4], control), (1, _FRAME_TIMES[5], frame(101, 201, 0x18, b"client")),
+        (1, _FRAME_TIMES[6], frame(201, 107, 0x18, b"reply", reverse=True)),
     ))
     if duplicate:
         capture += enhanced_packet("<", 1, accepted + 1, opening)
@@ -61,7 +68,7 @@ def _write_capture(path: Path, client_socket: HttpClientSocket, *, duplicate: bo
     path.write_bytes(capture)
 
 
-def _check_stream(desktop: Desktop, browser, original: Path) -> None:
+def _check_stream(desktop: Desktop, browser, original: Path, selected: str):
     app = desktop.app
     button = browser._stream_button
     assert button.winfo_viewable() and button.instate(("!disabled",))
@@ -80,7 +87,187 @@ def _check_stream(desktop: Desktop, browser, original: Path) -> None:
     )
     preview = window.nametowidget("content.directions.forward.payload.content")
     assert preview.get("1.0", "end-1c") == b"client".hex(" ")
-    assert browser.packet_tree.selection() == ("2",)
+    assert browser.packet_tree.selection() == (selected,)
+    return window
+
+
+def _timeline_widgets(desktop: Desktop, window):
+    tabs = window.nametowidget("content.directions")
+    timeline = tabs.nametowidget("timeline")
+    tabs.select(timeline)
+    (events,) = (child for frame in timeline.winfo_children() for child in frame.winfo_children()
+                 if isinstance(child, ttk.Treeview))
+    desktop.until(lambda: events.winfo_viewable() and events.get_children(), "visible timeline observations")
+    return timeline, events
+
+
+def _timeline_summary(timeline) -> str:
+    return timeline.nametowidget("summary").cget("text")
+
+
+def _check_linked_timeline(desktop: Desktop, browser, window, exchange_id: str, timing: HttpTimelineTiming) -> None:
+    app = desktop.app
+    timeline, events = _timeline_widgets(desktop, window)
+    frames = tuple(f"tcp_{frame}" for frame in _FRAME_TIMES)
+    assert events.get_children() == (*frames, "http_accept", "http_start")
+    assert tuple(events.cget("displaycolumns")) == ("frame", "event", "time")
+    assert all(events.set(row, "offset") == "" for row in events.get_children())
+    assert events.selection() == ("tcp_2",)
+    for frame, direction, flags, length in (
+        (2, "forward", "SYN", 0), (3, "reverse", "SYN ACK", 0),
+        (4, "forward", "ACK", 0), (5, "forward", "PSH ACK", 6), (6, "reverse", "PSH ACK", 5),
+    ):
+        row = f"tcp_{frame}"
+        assert events.set(row, "frame") == str(frame)
+        assert events.set(row, "event") == app.tr(
+            "timeline_tcp_observation", direction=app.tr(f"tcp_stream_{direction}"), flags=flags, bytes=str(length),
+        )
+    assert events.set("http_accept", "event") == app.tr("timeline_http_accept")
+    assert timing.duration_ns is not None and timing.accepted_ns is not None and timing.started_ns is not None
+    seconds, fraction = divmod(timing.accepted_ns, 1_000_000_000)
+    instant = datetime.fromtimestamp(seconds, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    accepted_time = f"{instant}.{fraction:09d}Z"
+    assert events.set("http_accept", "time") == accepted_time
+    seconds, fraction = divmod(timing.duration_ns, 1_000_000_000)
+    duration = app.tr("timeline_elapsed", value=f"{seconds}.{fraction:09d}")
+    assert events.set("http_start", "event") == f"{app.tr('timeline_http_start')} · {duration}"
+    assert all(events.set(row, "frame") == "" for row in ("http_accept", "http_start"))
+
+    notice = app.tr("timeline_http_candidate", id=exchange_id, frame="2")
+    assert _timeline_summary(timeline) == f"{notice} · {app.tr('timeline_separate_order')}"
+    align = timeline.nametowidget("align_clocks")
+    assert align.winfo_viewable() and align.instate(("!selected",))
+    events.selection_set("http_accept")
+    desktop.root.update()
+    (open_frame,) = (child for frame in timeline.winfo_children() for child in frame.winfo_children()
+                     if child.winfo_name() == "open_frame")
+    detail = open_frame.master.nametowidget("event_detail")
+    assert detail.winfo_viewable() and detail.instate(("readonly",)) and accepted_time in detail.get()
+    assert open_frame.instate(("disabled",))
+    events.selection_set("tcp_5")
+    events.focus("tcp_5")
+    align.invoke()
+    assert events.selection() == ("tcp_5",) and events.focus() == "tcp_5"
+    assert tuple(events.cget("displaycolumns")) == ("frame", "event", "time", "offset")
+    observed_times = {f"tcp_{frame}": timing.accepted_ns + offset for frame, offset in _FRAME_TIMES.items()}
+    observed_times.update(http_accept=timing.accepted_ns, http_start=timing.started_ns)
+    assert events.get_children() == tuple(sorted(observed_times, key=observed_times.__getitem__))
+    assert events.set("tcp_2", "offset") == "0.000000000"
+    assert events.set("tcp_4", "offset") == "−0.000000002"
+    assert events.set("tcp_5", "offset") == "+0.000000011"
+    assert events.set("http_accept", "offset") == "+0.000000007"
+    assert _timeline_summary(timeline) == f"{notice} · {app.tr('timeline_offsets_from', frame='2')}"
+    assert f"{app.tr('timeline_relative')} +0.000000011" in detail.get()
+    events.xview_moveto(1)
+    desktop.root.update_idletasks()
+    left, _, cell_width, _ = events.bbox("tcp_5", "time")
+    assert 0 <= left and left + cell_width <= events.winfo_width()
+
+    assert open_frame.instate(("!disabled",))
+    window.focus_force()
+    events.focus_set()
+    desktop.until(lambda: desktop.root.focus_get() is events, "timeline event table keyboard focus")
+    events.event_generate("<Return>")
+    tree = browser.packet_tree
+    desktop.until(lambda: not window.winfo_exists() and tree.selection() == ("5",), "timeline Open Frame returns to packet 5")
+    assert tree.focus() == "5"
+    desktop.until(lambda: desktop.root.focus_get() is tree, "keyboard focus returned to the scoped packet table")
+
+
+def _check_tcp_only_timeline(desktop: Desktop, window, summary_key: str) -> None:
+    timeline, events = _timeline_widgets(desktop, window)
+    assert events.get_children() == tuple(f"tcp_{frame}" for frame in _FRAME_TIMES)
+    assert tuple(events.cget("displaycolumns")) == ("frame", "event", "time")
+    assert "align_clocks" not in timeline.children
+    assert _timeline_summary(timeline) == desktop.app.tr(summary_key)
+
+
+def _check_explicit_http_candidate(desktop: Desktop, browser, original: Path, exchange_id: str) -> None:
+    app, tree = desktop.app, browser.packet_tree
+    stored = app._project.get(int(exchange_id))
+    response = b"synthetic second candidate"
+    second_id = str(app._project.append(replace(
+        stored, url="http://127.0.0.1/synthetic/second-candidate", duration_ns=1_234_567_890,
+        response_headers=(("Content-Length", str(len(response))),), response_preview=response, response_bytes=len(response),
+    )))
+    desktop.until(lambda: browser._find_exchange.instate(("!disabled",)), "Find HTTP enabled for the selected SYN")
+    browser._find_exchange.invoke()
+    picker = browser.window.nametowidget("http_candidates")
+    (content,) = picker.winfo_children()
+    (table,) = (child for panel in content.winfo_children() for child in panel.winfo_children()
+                if isinstance(child, ttk.Treeview))
+    desktop.until(lambda: table.winfo_viewable() and desktop.root.focus_get() is table, "HTTP candidate chooser focus")
+    assert table.get_children() == (exchange_id, second_id)
+    table.selection_set(second_id)
+    table.focus(second_id)
+    table.event_generate("<Return>")
+    inspector = browser.window.nametowidget("message_inspector")
+    desktop.until(inspector.winfo_viewable, "HTTP inspector for the explicitly selected second candidate")
+    assert inspector.nametowidget("content.packet_context").cget("text") == app.tr(
+        "tcp_http_context", id=second_id, frame="2",
+    )
+    messages = inspector.nametowidget("content.messages")
+    messages.select(messages.nametowidget("response"))
+    assert inspector.nametowidget("content.messages.response.panes.body.content").get("1.0", "end-1c") == response.decode()
+    inspector.nametowidget("content.close").invoke()
+    desktop.until(lambda: not inspector.winfo_exists() and desktop.root.focus_get() is tree,
+                  "return to the same SYN after opening the second candidate")
+    assert tree.selection() == ("2",) and browser._http_context.exchange_id == int(exchange_id)
+
+    stream = _check_stream(desktop, browser, original, "2")
+    timeline, events = _timeline_widgets(desktop, stream)
+    notice = app.tr("timeline_http_candidate", id=second_id, frame="2")
+    duration = app.tr("timeline_elapsed", value="1.234567890")
+    assert _timeline_summary(timeline) == f"{notice} · {app.tr('timeline_separate_order')}"
+    assert events.set("http_start", "event") == f"{app.tr('timeline_http_start')} · {duration}"
+    assert browser._http_context.exchange_id == int(exchange_id)
+    stream.nametowidget("content.close").invoke()
+    browser._http_find.invoke()
+
+
+def _check_timelines(
+    desktop: Desktop, browser, original: Path, exchange_id: str, socket: HttpClientSocket, timing: HttpTimelineTiming,
+) -> None:
+    project = desktop.app._project
+    tree = browser.packet_tree
+    with (
+        patch.object(project, "get_http_timeline_timing", wraps=project.get_http_timeline_timing) as timing_read,
+        patch.object(project, "get_exchange_preview") as preview_read,
+        patch.object(project, "get") as full_read,
+    ):
+        linked = _check_stream(desktop, browser, original, "2")
+        if linked is None:
+            timing_read.assert_not_called()
+        else:
+            _check_linked_timeline(desktop, browser, linked, exchange_id, timing)
+            timing_read.assert_called_once_with(int(exchange_id), socket)
+
+            browser._http_find.invoke()
+            stale = _check_stream(desktop, browser, original, "2")
+            destroyed = []
+            stale.bind("<Destroy>", lambda event: destroyed.append(event.widget) if event.widget is stale else None, add="+")
+            tree.selection_set("5")
+            tree.focus("5")
+            desktop.root.update()
+            ordinary = _check_stream(desktop, browser, original, "5")
+            assert ordinary is not stale and destroyed == [stale]
+            _check_tcp_only_timeline(desktop, ordinary, "timeline_http_unavailable")
+            assert timing_read.call_count == 2
+            ordinary.nametowidget("content.close").invoke()
+
+            unchanged_capture = original.read_bytes()
+            cached_syn = socket.accepted_ns + _FRAME_TIMES[2] + 1
+            with project._db:
+                project._db.execute("UPDATE offline_packets SET timestamp_ns = ? WHERE source_id = ? AND number = 2",
+                                    (str(cached_syn), browser._active_source.source_id))
+            browser._pair_button.invoke()
+            browser._http_find.invoke()
+            assert browser._selected_packet().timestamp_ns == cached_syn and tree.selection() == ("2",)
+            mismatched = _check_stream(desktop, browser, original, "2")
+            _check_tcp_only_timeline(desktop, mismatched, "timeline_opening_mismatch")
+            assert timing_read.call_count == 3 and original.read_bytes() == unchanged_capture
+        preview_read.assert_not_called()
+        full_read.assert_not_called()
 
 
 def _check_candidate_layout(desktop: Desktop, browser) -> None:
@@ -123,6 +310,8 @@ def _check_http_to_tcp(path: Path) -> None:
         assert client_socket is not None
         assert (client_socket.client_endpoint, client_socket.listener_endpoint) == (source, target)
         assert started <= client_socket.accepted_ns <= ended
+        stored = app._project.get(int(original_row))
+        timing = HttpTimelineTiming(client_socket.accepted_ns, stored.started_ns, stored.duration_ns)
 
         captured = clients.submit(_request, app.bound_port, origin)
         desktop.until(captured.done, "second synthetic HTTP response")
@@ -188,7 +377,10 @@ def _check_http_to_tcp(path: Path) -> None:
         assert tree.get_children() == ("6", "5", "4", "3", "2")
         browser._http_find.invoke()
         assert tree.selection() == ("2",)
-        _check_stream(desktop, browser, original)
+        if reconstruction_available():
+            _check_explicit_http_candidate(desktop, browser, original, original_row)
+        _check_timelines(desktop, browser, original, original_row, client_socket, timing)
+        assert expected_scope in browser._summary.cget("text")
 
         desktop.search_with_keyboard("no-matching-http-tcp-fixture", app.history, matches=False)
         browser._http_back.invoke()

@@ -17,6 +17,8 @@ from .tcp_reconstruction import (
     TcpReconstructionError, TcpReconstructionUnavailable, reconstruct_tcp_pair,
 )
 
+from .tcp_timeline_ui import HttpTimelineCandidate, add_timeline_tab
+
 
 _SPAN_PREVIEW_BYTES = 4096
 _ACTIVE_RECONSTRUCTION = Lock()
@@ -26,6 +28,7 @@ class TcpStreamWindow:
     def __init__(
         self, parent: tk.Misc, path: Path, source: ImportSummary, pair: TcpEndpointPair, frame: int,
         tr: Callable[..., str], *, jump: Callable[[int], bool], restore_focus: Callable[[], None],
+        format_time: Callable[[int | None], str], http_candidate: HttpTimelineCandidate | None,
     ) -> None:
         self.window = tk.Toplevel(parent, name="tcp_stream")
         self.window.transient(parent)
@@ -35,6 +38,9 @@ class TcpStreamWindow:
         self._tr = tr
         self._jump = jump
         self._restore_focus = restore_focus
+        self._format_time = format_time
+        self._http_candidate = http_candidate
+        self._selected_frame = frame
         self._cancelled = Event()
         self._outcome: Queue[TcpReconstruction | str] = Queue(maxsize=1)
         self._poll_id: str | None = None
@@ -144,7 +150,18 @@ class TcpStreamWindow:
         tabs.enable_traversal()
         self._direction(tabs, "forward", pair.first, pair.second, result.forward)
         self._direction(tabs, "reverse", pair.second, pair.first, result.reverse)
+        if result.observations:
+            add_timeline_tab(
+                tabs, result.observations, pair, self._selected_frame, self._http_candidate,
+                tr=tr, format_time=self._format_time, jump=self._open_frame,
+            )
         tabs.focus_set()
+
+    def _open_frame(self, frame: int) -> bool:
+        if not self._jump(frame):
+            return False
+        self.window.destroy()
+        return True
 
     def _direction(self, tabs: ttk.Notebook, name: str, origin: str, target: str, result: TcpDirection) -> None:
         tr = self._tr
@@ -195,9 +212,7 @@ class TcpStreamWindow:
         other.pack(side=tk.RIGHT, padx=(0, 5))
 
         def jump(frame: int) -> None:
-            if self._jump(frame):
-                self.window.destroy()
-            else:
+            if not self._open_frame(frame):
                 note.configure(text=tr("tcp_stream_frame_unavailable"))
 
         def update(_event=None) -> None:

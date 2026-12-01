@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Literal
 
 from .packet_archive import (
-    ImportSummary, PacketImportCancelled, TcpEndpointPair, TcpObservation, _endpoint, read_tcp_pair_source,
+    ImportSummary, PacketImportCancelled, TcpEndpointPair, TcpObservation, _endpoint, is_tcp_opening,
+    read_tcp_pair_source,
 )
 from .packet_metadata import TcpSegment
 
@@ -62,6 +63,15 @@ class TcpDirection:
 
 
 @dataclass(frozen=True, slots=True)
+class TcpTimelineObservation:
+    frame: int
+    timestamp_ns: int | None
+    forward: bool
+    flags: int
+    payload_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
 class TcpReconstruction:
     first_frame: int
     last_frame: int
@@ -69,6 +79,7 @@ class TcpReconstruction:
     reset_frame: int | None
     forward: TcpDirection
     reverse: TcpDirection
+    observations: tuple[TcpTimelineObservation, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,7 +102,7 @@ class _Frame:
 
     @property
     def initial_syn(self) -> bool:
-        return self.tcp.flags & (_SYN | _ACK | _FIN | _RST) == _SYN
+        return is_tcp_opening(self.tcp.flags)
 
     @property
     def contributes_bytes(self) -> bool:
@@ -101,6 +112,11 @@ class _Frame:
     def valid_lengths(self) -> bool:
         packet = self.observation.packet
         return not packet.inconsistent_length and self.tcp.payload_offset + self.tcp.payload_bytes <= packet.wire_bytes
+
+    def timeline_observation(self) -> TcpTimelineObservation:
+        return TcpTimelineObservation(
+            self.number, self.observation.packet.timestamp_ns, self.forward, self.tcp.flags, self.tcp.payload_bytes,
+        )
 
 
 @dataclass(slots=True)
@@ -236,8 +252,10 @@ def reconstruct_tcp_pair(
         raise PacketImportCancelled()
     reverse = _assemble_direction(assemble, epoch.frames, False, epoch.anchor(False))
     _reject_reused_sequences(epochs, epoch, forward, reverse)
+    first_frame = epoch.opening.number
     return TcpReconstruction(
-        epoch.opening.number, epoch.frames[-1].number, "complete", epoch.reset_frame, forward, reverse,
+        first_frame, epoch.frames[-1].number, "complete", epoch.reset_frame, forward, reverse,
+        observations=tuple(frame.timeline_observation() for frame in epoch.frames if frame.number >= first_frame),
     )
 
 
@@ -262,13 +280,18 @@ def _split_epochs(observations: list[TcpObservation], pair: TcpEndpointPair) -> 
 
 def _partial_reconstruction(selected: _Frame, assemble: Callable) -> TcpReconstruction:
     empty = TcpDirection(None)
+    observations = (selected.timeline_observation(),)
     if selected.tcp.flags & _RST:
-        return TcpReconstruction(selected.number, selected.number, "partial", selected.number, empty, empty)
+        return TcpReconstruction(
+            selected.number, selected.number, "partial", selected.number, empty, empty, observations=observations,
+        )
     if not selected.contributes_bytes:
         raise TcpEpochAmbiguous()
     direction = _assemble_direction(assemble, [selected], selected.forward, selected.payload_start)
     forward, reverse = (direction, empty) if selected.forward else (empty, direction)
-    return TcpReconstruction(selected.number, selected.number, "partial", None, forward, reverse)
+    return TcpReconstruction(
+        selected.number, selected.number, "partial", None, forward, reverse, observations=observations,
+    )
 
 
 def _assemble_direction(
