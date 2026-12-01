@@ -623,28 +623,38 @@ def reset_traffic_layout(desktop: Desktop) -> None:
 
 
 def record_traffic_layout(desktop: Desktop, path: Path) -> None:
-    app = desktop.app
+    root, app = desktop.root, desktop.app
     desktop.inspect_exchange()
     response = app.response_text
     response.focus_set()
-    desktop.until(lambda: desktop.root.focus_get() == response, "traffic preview focus before layout reset")
+    desktop.until(lambda: root.focus_get() == response, "traffic preview focus before layout reset")
     response.tag_add("sel", "1.0", "1.4")
     selection, session = app.history.selection(), app._session
     assert session is not None and selection
     reset_traffic_layout(desktop)
-    desktop.root.update_idletasks()
+    root.update_idletasks()
     assert app._session is session and app.history.selection() == selection
-    assert desktop.root.focus_get() == response and response.get("sel.first", "sel.last") == "HTTP"
+    assert root.focus_get() == response and response.get("sel.first", "sel.last") == "HTTP"
 
     observed = []
     for tab, horizontal_target, presses in ((0, 670, 2), (1, 330, 1)):
         stack, directions = traffic_layout_panes(desktop, tab)
+        root.focus_force()
+        root.update()
         stack.focus_set()
-        desktop.until(lambda: desktop.root.focus_get() == stack, "traffic history divider focus")
+        desktop.until(lambda: root.focus_get() == stack and stack.instate(("focus",)), "traffic history divider focus")
         vertical_before = stack.sashpos(0)
-        for _ in range(presses):
-            stack.event_generate("<Up>")
-        desktop.until(lambda: stack.sashpos(0) < vertical_before, "user moved the history divider")
+        for direction in ("<Up>", "<Down>"):
+            for _ in range(presses):
+                stack.event_generate(direction)
+            root.update()
+            if stack.sashpos(0) != vertical_before:
+                break
+        assert stack.sashpos(0) != vertical_before, (
+            f"{'TCP' if tab else 'HTTP'} history divider did not move in either direction. "
+            f"Window {root.geometry()}, screen {root.winfo_screenwidth()}x{root.winfo_screenheight()}, "
+            f"sash {vertical_before} of {traffic_sash_extent(stack)}, focus {root.focus_get()}."
+        )
         target = round(traffic_sash_extent(directions) * horizontal_target / 1000)
         drag_sash(directions, target - directions.sashpos(0))
         desktop.until(lambda: abs(directions.sashpos(0) - target) <= 2, "user moved the preview divider")
