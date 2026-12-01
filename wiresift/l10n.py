@@ -24,7 +24,7 @@ DEFAULT_THEME = "dark"
 TRAFFIC_SPLIT_SCALE = 1000
 TRAFFIC_LAYOUT_DEFAULTS = {
     "http_details": 735,
-    "http_history": 580,
+    "http_history": 430,
     "http_preview": 500,
     "tcp_history": 580,
     "tcp_preview": 500,
@@ -307,7 +307,6 @@ MESSAGES = {
         "client_route": "Route: {route}",
         "client_program_help": "Choose a program that accepts HTTP proxy environment settings.",
         "client_browser_help": "Choose Chrome, Chromium, Edge or Brave. WireSift uses a separate temporary profile.",
-        "client_ready": "Launch a compatible program or browser with this local HTTP route.",
         "client_launched": "Client started: {name}. Look for its exchange in history.",
         "client_capture_required": "Start local HTTP capture before launching a client.",
         "client_launch_error": "Could not launch the client. Check the executable and its permissions.",
@@ -720,7 +719,6 @@ MESSAGES = {
         "client_route": "Trasa: {route}",
         "client_program_help": "Wybierz program obsługujący proxy HTTP ustawione w środowisku.",
         "client_browser_help": "Wybierz Chrome, Chromium, Edge lub Brave. WireSift użyje osobnego profilu tymczasowego.",
-        "client_ready": "Uruchom zgodny program lub przeglądarkę z tą lokalną trasą HTTP.",
         "client_launched": "Uruchomiono klienta: {name}. Odszukaj jego wymianę w historii.",
         "client_capture_required": "Rozpocznij przechwytywanie lokalnego HTTP przed uruchomieniem klienta.",
         "client_launch_error": "Nie udało się uruchomić klienta. Sprawdź plik wykonywalny i uprawnienia.",

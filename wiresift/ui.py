@@ -114,6 +114,8 @@ class WireSiftApp:
         self._settings_active = False
         self._settings_return_focus: tk.Misc | None = None
         self._workspace_focus_generation = 0
+        self._compact_proxy_layout = False
+        self._history_layout_job: str | None = None
         self._active_workspace = tk.IntVar(root, 0)
         self._show_http_details = tk.BooleanVar(root, True)
         self._show_resources = tk.BooleanVar(root, False)
@@ -246,10 +248,10 @@ class WireSiftApp:
         shell = ttk.Frame(self.root, padding=(10, 8))
         shell.pack(fill="both", expand=True)
         shell.columnconfigure(0, weight=1)
-        shell.rowconfigure(5, weight=1)
+        shell.rowconfigure(6, weight=1)
 
         heading = ttk.Frame(shell, padding=(10, 6), style="Toolbar.TFrame")
-        heading.grid(row=0, column=0, sticky="ew")
+        heading.grid(row=0, column=0, columnspan=2, sticky="ew")
         heading.columnconfigure(0, weight=1)
         self._project_label = ttk.Label(heading, style="Project.TLabel", width=1)
         self._project_label.grid(row=0, column=0, sticky="ew", padx=(0, 12))
@@ -262,7 +264,7 @@ class WireSiftApp:
         self._open_button.grid(row=0, column=2)
 
         navigation = ttk.Frame(shell, style="Toolbar.TFrame", padding=(8, 3))
-        navigation.grid(row=1, column=0, sticky="ew", pady=(1, 6))
+        navigation.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(1, 6))
         self._workspace_buttons = tuple(
             ttk.Radiobutton(
                 navigation, style="Workspace.Toolbutton", variable=self._active_workspace, value=index,
@@ -273,17 +275,37 @@ class WireSiftApp:
         for index, button in enumerate(self._workspace_buttons):
             button.grid(row=0, column=index, padx=(0, 4))
 
-        controls = self._capture_controls = ttk.Frame(shell, padding=(10, 6), style="Toolbar.TFrame")
-        controls.grid(row=2, column=0, sticky="ew")
+        proxy_navigation = self._proxy_navigation = ttk.Frame(shell, style="Toolbar.TFrame", padding=(8, 2))
+        proxy_navigation.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 3))
+        proxy_navigation.columnconfigure(2, weight=1)
+        self._history_view_button = ttk.Radiobutton(
+            proxy_navigation, style="Workspace.Toolbutton", variable=self._show_resources, value=False,
+            command=self._toggle_resources,
+        )
+        self._history_view_button.grid(row=0, column=0, padx=(0, 4))
+        self._resources_toggle = ttk.Radiobutton(
+            proxy_navigation, style="Workspace.Toolbutton", variable=self._show_resources, value=True,
+            command=self._toggle_resources,
+        )
+        self._resources_toggle.grid(row=0, column=1)
+        self._details_toggle = ttk.Checkbutton(
+            proxy_navigation, variable=self._show_http_details, command=self._toggle_http_details,
+        )
+        self._details_toggle.grid(row=0, column=3, padx=(7, 9))
+        self._proxy_settings_button = ttk.Button(proxy_navigation, command=self._open_proxy_settings)
+        self._proxy_settings_button.grid(row=0, column=4, sticky="e")
+
+        controls = self._capture_controls = ttk.Frame(shell, padding=(10, 4), style="Toolbar.TFrame")
+        controls.grid(row=3, column=0, columnspan=2, sticky="ew")
         controls.columnconfigure(1, weight=1)
         self._origin_label = ttk.Label(controls, style="Toolbar.TLabel")
         self._origin_label.grid(row=0, column=0, sticky="w", padx=(0, 9))
         self._origin_summary = ttk.Label(controls, style="Toolbar.TLabel", width=1)
         self._origin_summary.grid(row=0, column=1, sticky="ew", padx=(0, 10))
-        self._proxy_settings_button = ttk.Button(controls, command=self._open_proxy_settings)
-        self._proxy_settings_button.grid(row=0, column=2, padx=(0, 7))
         self.start_button = ttk.Button(controls, command=self._toggle_capture, style="Accent.TButton")
-        self.start_button.grid(row=0, column=3, sticky="ew")
+        self.start_button.grid(row=0, column=2, sticky="ew")
+        self._client_button = ttk.Button(controls, command=self._choose_client, state="disabled")
+        self._client_button.grid(row=0, column=3, sticky="e", padx=(7, 0))
         self._relay_target_label = ttk.Label(controls, style="Toolbar.TLabel")
         self._relay_target_label.grid(row=0, column=0, sticky="w", padx=(0, 9))
         self._relay_destination_entry = ttk.Entry(controls, textvariable=self.relay_destination, width=28)
@@ -301,20 +323,15 @@ class WireSiftApp:
         self._tls_ca_button.grid(row=0, column=1, padx=(5, 0))
         self._tls_reset_button = ttk.Button(self._tls_options, command=self._reset_ca)
         self._tls_reset_button.grid(row=0, column=2, padx=(5, 0))
-        self._client_options = ttk.Frame(controls, style="Toolbar.TFrame")
-        self._client_options.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(8, 0))
-        self._client_options.columnconfigure(0, weight=1)
-        self._client_source_label = ttk.Label(self._client_options, style="Toolbar.TLabel", wraplength=585)
-        self._client_source_label.grid(row=0, column=0, sticky="w")
-        self._client_button = ttk.Button(self._client_options, command=self._choose_client)
-        self._client_button.grid(row=0, column=1, sticky="e")
-        self._client_options.grid_remove()
+        self._client_source_label = ttk.Label(controls, style="Toolbar.TLabel", wraplength=585)
+        self._client_source_label.grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self._client_source_label.grid_remove()
         self._notice_label = ttk.Label(shell, style="Notice.TLabel", wraplength=670)
-        self._notice_label.grid(row=3, column=0, sticky="w", pady=(6, 8))
+        self._notice_label.grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 8))
         self._notice_label.grid_remove()
 
         search = self._history_controls = ttk.Frame(shell)
-        search.grid(row=4, column=0, sticky="ew", pady=(6, 5))
+        search.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(3, 3))
         search.columnconfigure(1, weight=1)
         self._search_label = ttk.Label(search, style="Muted.TLabel")
         self._search_label.grid(row=0, column=0, sticky="e", padx=(0, 8))
@@ -332,23 +349,13 @@ class WireSiftApp:
         self._status_filter.bind("<<ComboboxSelected>>", lambda _event: self._apply_search())
         self._saved_filters_button = ttk.Button(self._status_controls, command=self._open_saved_history_filters)
         self._saved_filters_button.grid(row=0, column=2, padx=(8, 0), sticky="e")
-        self._details_toggle = ttk.Checkbutton(
-            search, variable=self._show_http_details, command=self._toggle_http_details,
-        )
-        self._details_toggle.grid(row=0, column=3, padx=(8, 0), sticky="e")
-        self._resources_toggle = ttk.Checkbutton(
-            search, variable=self._show_resources, command=self._toggle_resources,
-        )
-        self._resources_toggle.grid(row=0, column=4, padx=(8, 0), sticky="e")
-
         self._capture_tabs = ttk.Notebook(shell, style="Workspace.TNotebook", takefocus=False)
-        self._capture_tabs.grid(row=5, column=0, sticky="nsew")
+        self._capture_tabs.grid(row=6, column=0, columnspan=2, sticky="nsew")
         self._capture_tabs.enable_traversal()
-        self._http_workbench = ttk.Panedwindow(self._capture_tabs, orient="horizontal")
-        self._capture_tabs.add(self._http_workbench)
         http_panes, self.history = self._history_surface(
-            self._http_workbench, COLUMNS, (144, 68, 335, 65, 77, 95),
+            self._capture_tabs, COLUMNS, (144, 68, 335, 65, 77, 95),
         )
+        self._capture_tabs.add(http_panes)
         table_panel = self.history.master
         self._history_table_widgets = tuple(table_panel.grid_slaves())
         self._resource_map = ResourceMapPanel(
@@ -356,9 +363,13 @@ class WireSiftApp:
         )
         self._resource_map.grid(row=0, column=0, rowspan=2, columnspan=2, sticky="nsew")
         self._resource_map.grid_remove()
-        self._http_workbench.add(http_panes, weight=1)
+        self._http_workbench = ttk.Panedwindow(http_panes, orient="horizontal")
+        http_panes.add(self._http_workbench, weight=2)
+        http_detail = ttk.Panedwindow(self._http_workbench, orient="horizontal")
+        self._http_workbench.add(http_detail, weight=1)
         self._http_details = HttpDetailsPanel(self._http_workbench, self.tr)
         self._http_workbench.add(self._http_details, weight=0)
+        self._http_details.bind("<<HttpDetailsChanged>>", self._schedule_history_layout)
         self.history.bind("<Return>", self._open_message_inspector)
         self.history.bind("<KP_Enter>", self._open_message_inspector)
         self._http_history_menu = tk.Menu(self.history, name="exchange_actions", tearoff=False, **menu_options)
@@ -379,8 +390,6 @@ class WireSiftApp:
         self._capture_tabs.bind("<<NotebookTabChanged>>", self._change_tab)
 
         self._traffic_previews: dict[str, TrafficPreview] = {}
-        http_detail = ttk.Panedwindow(http_panes, orient="horizontal")
-        http_panes.add(http_detail, weight=2)
         self._request_label, self._request_size, self.request_text = self._message_panel(
             http_detail, "request", 0,
         )
@@ -414,7 +423,7 @@ class WireSiftApp:
         )
 
         paging = self._history_paging = ttk.Frame(shell, padding=(0, 4))
-        paging.grid(row=6, column=0, sticky="ew")
+        paging.grid(row=7, column=0, columnspan=2, sticky="ew")
         paging.columnconfigure(0, weight=1)
         self._empty_label = ttk.Label(paging, style="Muted.TLabel")
         self._empty_label.grid(row=0, column=0, sticky="w")
@@ -435,7 +444,7 @@ class WireSiftApp:
         self._show_new_button.grid_remove()
 
         footer = ttk.Frame(shell)
-        footer.grid(row=7, column=0, sticky="ew", pady=(3, 0))
+        footer.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(1, 0))
         footer.columnconfigure(0, weight=1)
         self._capture_state = ttk.Label(footer, style="Section.TLabel")
         self._capture_state.grid(row=0, column=0, sticky="w")
@@ -452,6 +461,23 @@ class WireSiftApp:
         self._copy_cancel_button = ttk.Button(self._copy_progress, command=self._cancel_project_copy)
         self._copy_cancel_button.grid(row=0, column=1, sticky="e")
         self._copy_progress.grid_remove()
+
+        def compact_chrome(event: tk.Event) -> None:
+            compact = event.height < 600
+            if compact == self._compact_proxy_layout:
+                return
+            self._compact_proxy_layout = compact
+            heading.grid_configure(columnspan=1 if compact else 2)
+            navigation.grid_configure(
+                row=0 if compact else 1, column=1 if compact else 0,
+                columnspan=1 if compact else 2, pady=0 if compact else (1, 6),
+            )
+            controls.configure(padding=(10, 2 if compact else 4))
+            paging.configure(padding=(0, 2 if compact else 4))
+            self._http_details.set_compact(compact)
+            self._schedule_history_layout()
+
+        shell.bind("<Configure>", compact_chrome)
         self._new_button.focus_set()
 
     def _build_settings(self) -> None:
@@ -493,10 +519,22 @@ class WireSiftApp:
             self._http_workbench.configure(takefocus=False)
             self._restore_http_details_split(None)
             self._details_toggle.focus_set()
+        self._schedule_history_layout()
+
+    def _schedule_history_layout(self, _event: tk.Event | None = None) -> None:
+        if self._history_layout_job is None:
+            self._history_layout_job = self.root.after_idle(self._restore_history_layout)
+
+    def _restore_history_layout(self) -> None:
+        self._history_layout_job = None
+        self._traffic_splitters["http_history"](None)
 
     def _toggle_resources(self, *, take_focus: bool = True) -> None:
+        requested = self._show_resources.get()
+        if requested == (self._resource_map.winfo_manager() == "grid"):
+            return
         self._workspace_focus_generation += 1
-        if self._show_resources.get():
+        if requested:
             self._history_return_focus = self.root.focus_get()
             if self._search_job is not None:
                 self._apply_search()
@@ -513,7 +551,7 @@ class WireSiftApp:
 
         self._sync_capture_controls()
         self._inspect()
-        self.root.after_idle(self._traffic_splitters["http_history"], None)
+        self._schedule_history_layout()
         if take_focus:
             if self._resources_active:
                 focus = self._resource_map.tree
@@ -522,7 +560,7 @@ class WireSiftApp:
                 if focus not in (self.history, self._search_entry):
                     focus = self.history if self.history.selection() else self._search_entry
             self._schedule_workspace_focus(0, focus)
-        if not self._show_resources.get():
+        if not requested:
             self._history_return_focus = None
 
     def _load_resources(self) -> None:
@@ -565,10 +603,15 @@ class WireSiftApp:
     ) -> None:
         def stack_minimums() -> tuple[int, int]:
             row_height = int(ttk.Style(history).lookup("Treeview", "rowheight"))
-            # Keep the table heading and two rows, and room for both preview headings and text.
+            # Keep one history row at short heights, otherwise two, and room for the previews.
             widget = self._resource_map.tree if protocol == "http" and self._show_resources.get() else history
-            table = history.master.winfo_reqheight() - (int(widget.cget("height")) - 2) * row_height
+            rows = 1 if protocol == "http" and self._compact_proxy_layout else 2
+            table = history.master.winfo_reqheight() - (int(widget.cget("height")) - rows) * row_height
             preview = max(first.minimum_height(), second.minimum_height())
+            if protocol == "http" and self._show_http_details.get():
+                headers = self._http_details.headers
+                details = self._http_details.winfo_reqheight() - (int(headers.cget("height")) - 1) * row_height
+                preview = max(preview, details)
             return table, preview
 
         def preview_minimums() -> tuple[int, int]:
@@ -692,7 +735,7 @@ class WireSiftApp:
         ):
             accelerator = self._shortcut + suffix if suffix else ""
             self._project_menu.add_command(label=self.tr(key), accelerator=accelerator, command=action)
-        for index, key in enumerate(("history", "relay_tab", "settings")):
+        for index, key in enumerate(("proxy_settings_section", "relay_tab", "settings")):
             label = self.tr(key)
             self._workspace_buttons[index].configure(text=label)
             self._capture_tabs.tab(index, text=label, underline=0)
@@ -712,6 +755,7 @@ class WireSiftApp:
             (self.annotation_button, "annotation"), (self._bookmark_filter, "bookmark_filter"),
             (self._status_label, "status"), (self._saved_filters_button, "saved_filters_button"),
             (self._details_toggle, "http_details"),
+            (self._history_view_button, "history"),
             (self._resources_toggle, "http_resources"),
             (self._tls_ca_button, "tls_choose_ca"), (self._tls_reset_button, "tls_reset_ca"),
             (self.tls_details_button, "tls_details"),
@@ -1227,22 +1271,19 @@ class WireSiftApp:
     def _sync_capture_controls(self) -> None:
         importing = self._packet_results is not None
         copying = self._copy_results is not None
-        for frame in (self._capture_controls, self._history_controls):
-            if self._settings_active:
-                frame.grid_remove()
-            else:
+        history_active = not (self._settings_active or self._resources_active)
+        for frame, visible in (
+            (self._proxy_navigation, not (self._relay_active or self._settings_active)),
+            (self._capture_controls, not self._settings_active),
+            (self._history_controls, history_active),
+            (self._history_paging, history_active),
+        ):
+            if visible:
                 frame.grid()
-        if self._settings_active or self._resources_active:
-            self._history_paging.grid_remove()
-        else:
-            self._history_paging.grid()
-        for widget in (self._search_label, self._search_entry):
-            if self._resources_active:
-                widget.grid_remove()
             else:
-                widget.grid()
+                frame.grid_remove()
         controls = (
-            (False, (self._origin_label, self._origin_summary, self._proxy_settings_button), self.start_button),
+            (False, (self._origin_label, self._origin_summary), self.start_button),
             (True, (self._relay_target_label, self._relay_destination_entry), self.relay_start_button),
         )
         for relay, widgets, button in controls:
@@ -1267,11 +1308,6 @@ class WireSiftApp:
             self.annotation_button, self._bookmark_filter, self.tls_details_button, self._status_controls,
         ):
             if self._relay_active or self._resources_active:
-                widget.grid_remove()
-            else:
-                widget.grid()
-        for widget in (self._details_toggle, self._resources_toggle):
-            if self._relay_active:
                 widget.grid_remove()
             else:
                 widget.grid()
@@ -1300,12 +1336,16 @@ class WireSiftApp:
     def _refresh_client_controls(self) -> None:
         self._origin_summary.configure(text=self.origin.get().strip() or self.tr("proxy_listener_from_request"))
         if self._relay_active or self._https_origin:
-            self._client_options.grid_remove()
-            return
-        self._client_options.grid()
-        self._client_button.configure(state="normal" if self.bound_port is not None and not self._stopping else "disabled")
-        key = "client_launched" if self._client_source else "client_ready"
-        self._client_source_label.configure(text=self.tr(key, name=self._client_source or ""))
+            self._client_button.grid_remove()
+        else:
+            self._client_button.grid()
+        running = not (self._relay_active or self._https_origin) and self.bound_port is not None
+        self._client_button.configure(state="normal" if running and not self._stopping else "disabled")
+        if running and self._client_source:
+            self._client_source_label.configure(text=self.tr("client_launched", name=self._client_source))
+            self._client_source_label.grid()
+        else:
+            self._client_source_label.grid_remove()
 
     def _choose_client(self) -> None:
         if self.bound_port is None or self._stopping or self._https_origin:

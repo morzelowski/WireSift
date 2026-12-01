@@ -73,6 +73,14 @@ class HttpDetailsPanel(ttk.Frame):
         self.bind("<Configure>", self._wrap_labels)
         self.retranslate()
 
+    def set_compact(self, compact: bool) -> None:
+        self.configure(padding=4 if compact else 8)
+        for label in (self._heading, self._size):
+            if compact:
+                label.grid_remove()
+            else:
+                label.grid()
+
     def render(self, exchange_id: str | None, preview: HttpExchangePreview | None) -> None:
         record = (exchange_id, preview) if exchange_id is not None and preview is not None else None
         if self._record == record:
@@ -93,8 +101,10 @@ class HttpDetailsPanel(ttk.Frame):
 
     def _wrap_labels(self, event: tk.Event) -> None:
         width = max(120, event.width - 16)
-        self._summary.configure(wraplength=width)
-        self._notice.configure(wraplength=width)
+        if int(self._summary.cget("wraplength") or 0) != width:
+            self._summary.configure(wraplength=width)
+            self._notice.configure(wraplength=width)
+            self.event_generate("<<HttpDetailsChanged>>", when="tail")
 
     def _render_summary(self) -> None:
         if self._record is None:
@@ -134,6 +144,7 @@ class HttpDetailsPanel(ttk.Frame):
             self._notice.grid()
         else:
             self._notice.grid_remove()
+        self.event_generate("<<HttpDetailsChanged>>", when="tail")
 
     def _show_headers(self) -> None:
         self.headers.delete(*self.headers.get_children())

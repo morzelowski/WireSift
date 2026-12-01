@@ -20,7 +20,7 @@ from tkinter import ttk
 from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
 from tests.http_fixture import SyntheticOrigin as SyntheticOrigin
 from wiresift.desktop_theme import PALETTES, SASH_THICKNESS
-from wiresift.l10n import LANGUAGES, THEMES, number
+from wiresift.l10n import LANGUAGES, THEMES, TRAFFIC_LAYOUT_DEFAULTS, number
 from wiresift.model import Annotation, Exchange
 from wiresift.project import Project
 from wiresift.proxy import PREVIEW_LIMIT
@@ -30,6 +30,10 @@ from wiresift.ui import WireSiftApp
 
 DETACHED_SIZES = {"request": (520, 330), "relay_upstream": (580, 374)}
 DETACHED_POSITIONS = {"request": (96, 100), "relay_upstream": (130, 100)}
+DEFAULT_TRAFFIC_RATIOS = tuple(
+    tuple(TRAFFIC_LAYOUT_DEFAULTS[f"{protocol}_{split}"] for split in ("history", "preview"))
+    for protocol in ("http", "tcp")
+)
 
 
 class Desktop:
@@ -1341,13 +1345,13 @@ def reopen_project(path: Path):
         reset_traffic_layout(desktop)
         desktop.until(lambda: not detached_windows(desktop), "reset docks all previews")
         assert not saved_detached_layout(path)
-        check_traffic_layout(desktop, ((580, 500), (580, 500)))
+        check_traffic_layout(desktop, DEFAULT_TRAFFIC_RATIOS)
     print("Reopened the project, inspected, compared and transformed saved HTTP messages.")
 
 
 def reopen_reset_layout(path: Path):
     with closing(Desktop()) as desktop:
-        check_traffic_layout(desktop, ((580, 500), (580, 500)))
+        check_traffic_layout(desktop, DEFAULT_TRAFFIC_RATIOS)
         assert not detached_windows(desktop) and not saved_detached_layout(path)
         check_startup_preview_focus(desktop)
     print("Restored the default traffic layout after restarting.")

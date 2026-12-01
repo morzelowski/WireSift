@@ -265,7 +265,6 @@ MESSAGES = {
     "client_route": "Route: {route}",
     "client_program_help": "Wählen Sie ein Programm, das HTTP-Proxy-Einstellungen aus der Umgebung übernimmt.",
     "client_browser_help": "Wählen Sie Chrome, Chromium, Edge oder Brave. WireSift verwendet ein separates temporäres Profil.",
-    "client_ready": "Starten Sie ein kompatibles Programm oder einen Browser mit dieser lokalen HTTP-Route.",
     "client_launched": "Client gestartet: {name}. Suchen Sie den Austausch im Verlauf.",
     "client_capture_required": "Starten Sie die lokale HTTP-Aufzeichnung, bevor Sie einen Client starten.",
     "client_launch_error": "Der Client konnte nicht gestartet werden. Prüfen Sie die ausführbare Datei und ihre Berechtigungen.",

@@ -7,7 +7,7 @@ from unittest.mock import patch
 import subprocess
 import sys
 
-from tests.gui_smoke import Desktop, run_phase, traffic_sash_extent
+from tests.gui_smoke import Desktop, drag_sash, run_phase, traffic_sash_extent
 from wiresift.l10n import LANGUAGES, TRAFFIC_SPLIT_SCALE, load_traffic_layout
 from wiresift.model import Exchange
 from wiresift.project import Project
@@ -18,6 +18,7 @@ _SECOND = "synthetic/workspace/second"
 _REQUEST = (("X-Fixture", "first request"), ("X-Fixture", "second request"))
 _RESPONSE = (("Set-Cookie", "first=synthetic"), ("Set-Cookie", "second=fixture"))
 _OTHER = (("X-Fixture", "different selection"),)
+_OMITTED = (("X-Oversized-Fixture", "x" * (512 * 1024)),)
 
 
 def seed_project(path: Path) -> None:
@@ -27,7 +28,7 @@ def seed_project(path: Path) -> None:
             b"synthetic request", b"synthetic reply", 17, 15,
         ))
         project.append(Exchange(
-            2, 0, "\x01" * 256, f"http://127.0.0.1/{_SECOND}", 503, (), _OTHER, b"", b"", 0, 0,
+            2, 0, "\x01" * 256, f"http://127.0.0.1/{_SECOND}", 503, _OMITTED, _OTHER, b"", b"", 0, 0,
         ))
 
 
@@ -75,12 +76,21 @@ def check_http_geometry(desktop: Desktop) -> None:
     http, tcp, settings = app._workspace_buttons
     assert all(button.winfo_viewable() for button in (http, tcp, settings))
     assert http.winfo_rootx() < tcp.winfo_rootx() < settings.winfo_rootx()
-    assert max(button.winfo_rooty() + button.winfo_height() for button in (http, tcp, settings)) <= app.start_button.winfo_rooty()
+    proxy_controls = (app._history_view_button, app._resources_toggle, app._details_toggle, app._proxy_settings_button)
+    assert all(button.winfo_viewable() for button in proxy_controls)
+    assert app._history_view_button.instate(("selected",))
+    assert max(button.winfo_rooty() + button.winfo_height() for button in (http, tcp, settings)) <= app._proxy_navigation.winfo_rooty()
+    assert app._proxy_navigation.winfo_rooty() + app._proxy_navigation.winfo_height() <= app.start_button.winfo_rooty()
+    assert app.start_button.grid_info()["row"] == app._client_button.grid_info()["row"] == 0
+    assert app.start_button.winfo_rootx() + app.start_button.winfo_width() <= app._client_button.winfo_rootx()
+    assert not app._client_source_label.winfo_viewable()
     history, request, response, details = app.history, app.request_text, app.response_text, app._http_details
     assert all(widget.winfo_viewable() and widget.winfo_toplevel() is root for widget in (history, request, response, details))
-    assert history.winfo_rooty() + history.winfo_height() <= min(request.winfo_rooty(), response.winfo_rooty())
+    table, lower = history.master, app._http_workbench
+    assert table.winfo_rootx() == lower.winfo_rootx() and table.winfo_width() == lower.winfo_width()
+    assert table.winfo_rooty() + table.winfo_height() <= lower.winfo_rooty() == details.winfo_rooty()
     assert request.winfo_rootx() < response.winfo_rootx() < details.winfo_rootx()
-    assert history.winfo_rootx() + history.winfo_width() <= details.winfo_rootx()
+    assert history.winfo_rootx() + history.winfo_width() > details.winfo_rootx() + details.winfo_width() // 2
 
 
 def check_narrow_locales(desktop: Desktop) -> None:
@@ -96,11 +106,14 @@ def check_narrow_locales(desktop: Desktop) -> None:
             app._translate()
             root.update_idletasks()
             check_http_geometry(desktop)
-            for button, key in zip(app._workspace_buttons, ("history", "relay_tab", "settings"), strict=True):
-                assert button.cget("text") == app.tr(key) and button.winfo_width() >= button.winfo_reqwidth(), language
-            assert app._details_toggle.winfo_viewable()
-            assert app._details_toggle.cget("text") == app.tr("http_details")
-            assert app._details_toggle.winfo_width() >= app._details_toggle.winfo_reqwidth(), language
+            for button, key in (
+                *zip(app._workspace_buttons, ("proxy_settings_section", "relay_tab", "settings"), strict=True),
+                (app._history_view_button, "history"), (app._resources_toggle, "http_resources"),
+                (app._details_toggle, "http_details"), (app._proxy_settings_button, "proxy_settings"),
+                (app._client_button, "client_launch"),
+            ):
+                assert button.winfo_viewable() and button.cget("text") == app.tr(key), (language, key)
+                assert button.winfo_width() >= button.winfo_reqwidth(), (language, key)
         assert app.language == "pt-BR"
         details = app._http_details
         for direction in ("request", "response"):
@@ -111,13 +124,25 @@ def check_narrow_locales(desktop: Desktop) -> None:
         check_headers(desktop, "request", _REQUEST)
         check_headers(desktop, "response", _RESPONSE)
 
+        drag_sash(app.history.master.master, height)
+        root.update_idletasks()
         desktop.search_with_keyboard(_SECOND, app.history, matches=True)
         (selected,) = app.history.selection()
         summary = details.nametowidget("summary")
         method = "\\u0001" * 4 + "…"
         desktop.until(lambda: summary.cget("text") == app.tr("http_details_summary", id=selected, method=method, status="503"),
                       "escaped method remains bounded in the narrow details pane")
+        details.nametowidget("directions.request").invoke()
+        notice = details.nametowidget("notice")
+        desktop.until(lambda: notice.winfo_viewable() and notice.cget("text") == app.tr("message_headers_omitted"),
+                      "omitted headers are explained after changing direction at the lower minimum")
+        assert not details.headers.get_children()
+        root.update_idletasks()
+        assert notice.winfo_rooty() + notice.winfo_height() <= details.winfo_rooty() + details.winfo_height()
         check_headers(desktop, "response", _OTHER)
+        root.update_idletasks()
+        bounds = details.headers.bbox(details.headers.get_children()[0])
+        assert bounds and bounds[1] + bounds[3] <= details.headers.winfo_height()
         for name in ("directions.request", "directions.response", "headers", "selected.value"):
             widget = details.nametowidget(name)
             assert widget.winfo_viewable() and widget.winfo_width() > 1 and widget.winfo_height() > 1, name
@@ -155,12 +180,15 @@ def record_workspace(path: Path) -> None:
         assert "synthetic reply" in app.response_text.get("1.0", "end")
         check_headers(desktop, "request", _REQUEST)
         check_headers(desktop, "response", _RESPONSE)
+        stack = app.history.master.master
+        desktop.until(lambda: abs(stack.sashpos(0) - round(traffic_sash_extent(stack) * 0.43)) <= 2,
+                      "fresh HTTP history divider is at 43 percent")
         check_narrow_locales(desktop)
 
-        press_space(desktop, settings)
+        press_space(desktop, app._proxy_settings_button)
         desktop.until(lambda: app._settings_active and app._proxy_settings.winfo_viewable()
                       and settings.instate(("selected",)) and not app._capture_controls.winfo_viewable(),
-                      "Settings open in the same window and hide the traffic controls")
+                      "Proxy settings open directly in the same window and hide the traffic controls")
         assert app._proxy_settings.winfo_toplevel() is root
         http.invoke()
         desktop.until(lambda: not app._settings_active and app.history.winfo_viewable() and panel.winfo_viewable(),

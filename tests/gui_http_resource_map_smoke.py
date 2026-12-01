@@ -114,6 +114,7 @@ def browse_resources(path: Path) -> None:
 
         press_space(desktop, app._resources_toggle)
         desktop.until(lambda: app._resources_active and not history.winfo_viewable(), "one-workspace resource map")
+        assert app._resources_toggle.instate(("selected",)) and not app._history_view_button.instate(("selected",))
         assert first_observation(desktop) == latest
         assert tree.parent(str(latest)) == tree.parent(str(grouped)) != tree.parent(str(trailing))
         assert tuple(tree.item(str(latest), "values")) == ("POST", "201")
@@ -169,7 +170,7 @@ def browse_resources(path: Path) -> None:
         assert app._refresh_history(incoming=True)
         assert history.selection() == selected and not history.exists(str(incoming))
         assert panel.selected_exchange == latest
-        press_space(desktop, app._resources_toggle)
+        press_space(desktop, app._history_view_button)
         desktop.show_new_history_with_keyboard(history)
         assert history.exists(str(incoming)) and history.selection() == selected
 
