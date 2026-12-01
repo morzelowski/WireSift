@@ -26,6 +26,24 @@ class Exchange:
 
 
 @dataclass(frozen=True, slots=True)
+class HttpMessagePreview:
+    headers: tuple[tuple[str, str], ...] | None
+    body: bytes
+    body_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class HttpExchangePreview:
+    method: str
+    url: str
+    summary_truncated: bool
+    status: int
+    request: HttpMessagePreview
+    response: HttpMessagePreview
+    has_tls: bool
+
+
+@dataclass(frozen=True, slots=True)
 class HistoryRow:
     id: int
     started_ns: int

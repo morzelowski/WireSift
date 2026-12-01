@@ -33,6 +33,8 @@ In HTTP history, combine the status class with your search and bookmarks. Select
 
 While you inspect a selected HTTP exchange or TCP connection, WireSift saves new records and keeps the current page visible. Choose **Show New Entries** to load the latest matching results.
 
+Select an HTTP exchange and press `Enter` in the history table, or choose **View → Inspect HTTP Exchange…**. Switch between the request and response with `Ctrl+Tab`. Each tab shows recorded headers and a body preview in Text or Hex. The preview reports missing or truncated data. `Esc` closes the inspector and returns focus to history.
+
 The listener forwards to exactly one configured loopback origin. The HTTP view records forwarded headers and bounded body previews. A project may contain sensitive local traffic. Store it in a private location and copy it only after closing the application.
 
 ## Connect a local AI client

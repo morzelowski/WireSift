@@ -1,0 +1,154 @@
+"""Read-only desktop inspection of recorded HTTP messages."""
+
+from __future__ import annotations
+
+import tkinter as tk
+from collections.abc import Callable
+from tkinter import ttk
+
+from .l10n import number
+from .model import HttpExchangePreview, HttpMessagePreview
+
+
+def visible_text(text: str, *, multiline: bool = True) -> str:
+    whitespace = "\n\t" if multiline else ""
+    return "".join(char if char.isprintable() or char in whitespace else f"\\u{ord(char):04x}" for char in text)
+
+
+def set_preview_text(widget: tk.Text, text: str) -> None:
+    widget.configure(state="normal")
+    widget.delete("1.0", "end")
+    widget.insert("1.0", visible_text(text))
+    widget.configure(state="disabled")
+
+
+def recorded_header_text(headers: tuple[tuple[str, str], ...] | None, tr: Callable[..., str]) -> str:
+    if headers is None:
+        return tr("message_headers_omitted")
+    return "\n".join(
+        f"{visible_text(name, multiline=False)}: {visible_text(value, multiline=False)}"
+        for name, value in headers
+    )
+
+
+def open_message_inspector(
+    parent: tk.Tk, exchange: HttpExchangePreview, *, language: str, tr: Callable[..., str],
+    on_close: Callable[[], None],
+) -> None:
+    window = tk.Toplevel(parent, name="message_inspector")
+    window.title(tr("inspect_exchange"))
+    window.transient(parent)
+    window.minsize(480, 360)
+    window.columnconfigure(0, weight=1)
+    window.rowconfigure(0, weight=1)
+    content = ttk.Frame(window, name="content", padding=12)
+    content.grid(sticky="nsew")
+    content.columnconfigure(0, weight=1)
+    content.rowconfigure(0, weight=1)
+    messages = ttk.Notebook(content, name="messages", takefocus=True)
+    messages.grid(row=0, column=0, sticky="nsew")
+    messages.enable_traversal()
+
+    for direction, summary, message, truncated in (
+        ("request", f"{exchange.method} {exchange.url}", exchange.request, exchange.summary_truncated),
+        ("response", f"{tr('status')} {exchange.status}", exchange.response, False),
+    ):
+        page = ttk.Frame(messages, name=direction, padding=8)
+        messages.add(page, text=tr(direction))
+        _build_message(page, summary, message, language, tr, summary_truncated=truncated)
+
+    def close(_event: tk.Event | None = None) -> str:
+        window.destroy()
+        parent.after_idle(on_close)
+        return "break"
+
+    ttk.Button(content, name="close", text=tr("close"), command=close).grid(
+        row=1, column=0, sticky="e", pady=(8, 0),
+    )
+    window.protocol("WM_DELETE_WINDOW", close)
+    window.bind("<Escape>", close)
+    messages.focus_set()
+
+
+def _build_message(
+    page: ttk.Frame, summary: str, message: HttpMessagePreview, language: str, tr: Callable[..., str],
+    *, summary_truncated: bool,
+) -> None:
+    tabs = page.master
+    preview, total = message.body, message.body_bytes
+    page.columnconfigure(0, weight=1)
+    page.rowconfigure(3, weight=1)
+    heading = ttk.Entry(page, name="summary", width=58)
+    heading.insert(0, visible_text(summary, multiline=False))
+    heading.configure(state="readonly")
+    heading.grid(row=0, column=0, sticky="ew")
+    if summary_truncated:
+        ttk.Label(page, name="summary_notice", text=tr("message_summary_truncated")).grid(
+            row=1, column=0, sticky="w", pady=(6, 0),
+        )
+
+    header_section = ttk.LabelFrame(page, name="headers", padding=6, text=tr("message_headers"))
+    header_section.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+    header_text = _text_panel(header_section, tabs, row=0, height=5)
+    recorded = recorded_header_text(message.headers, tr)
+    set_preview_text(header_text, recorded or tr("message_no_headers"))
+
+    body = ttk.LabelFrame(page, name="body", padding=6, text=tr("message_body"))
+    body.grid(row=3, column=0, sticky="nsew", pady=(8, 0))
+    body.rowconfigure(1, weight=1)
+    mode = ttk.Combobox(body, name="mode", state="readonly", width=12, takefocus=True,
+                        values=(tr("message_text"), tr("message_hex")))
+    mode.current(0)
+    mode.grid(row=0, column=0, sticky="w", pady=(0, 6))
+    shown = number(language, len(preview))
+    total_bytes = number(language, total)
+    empty_preview = tr("message_preview_missing", total=total_bytes) if total else tr("inspect_empty")
+    if total and not preview:
+        size = empty_preview
+    elif len(preview) < total:
+        size = tr("message_preview_truncated", shown=shown, total=total_bytes)
+    else:
+        size = tr("inspect_size", shown=shown, total=total_bytes)
+    ttk.Label(body, name="size", text=size, wraplength=430).grid(
+        row=2, column=0, columnspan=2, sticky="w", pady=(6, 0),
+    )
+    body_text = _text_panel(body, tabs, row=1, height=4)
+
+    def render(_event: tk.Event | None = None) -> None:
+        if not preview:
+            text = empty_preview
+        elif mode.current() == 1:
+            text = "\n".join(preview[offset:offset + 16].hex(" ") for offset in range(0, len(preview), 16))
+        else:
+            text = preview.decode("utf-8", errors="backslashreplace")
+        set_preview_text(body_text, text)
+
+    mode.bind("<<ComboboxSelected>>", render)
+    if not preview:
+        mode.configure(state="disabled")
+    render()
+
+
+def _text_panel(parent: ttk.LabelFrame, tabs: ttk.Notebook, *, row: int, height: int) -> tk.Text:
+    parent.columnconfigure(0, weight=1)
+    text = tk.Text(parent, name="content", state="disabled", wrap="char", width=1, height=height,
+                   font="TkFixedFont", takefocus=True, padx=6, pady=4)
+    scroll = ttk.Scrollbar(parent, orient="vertical", command=text.yview)
+    text.configure(yscrollcommand=scroll.set)
+    text.grid(row=row, column=0, sticky="nsew")
+    scroll.grid(row=row, column=1, sticky="ns")
+
+    def move_focus(target: tk.Misc) -> str:
+        target.focus_set()
+        return "break"
+
+    def switch_message(_event: tk.Event) -> str:
+        tabs.select(1 - tabs.index("current"))
+        return move_focus(tabs)
+
+    text.bind("<Tab>", lambda _event: move_focus(text.tk_focusNext()))
+    text.bind("<Shift-Tab>", lambda _event: move_focus(text.tk_focusPrev()))
+    text.bind("<ISO_Left_Tab>", lambda _event: move_focus(text.tk_focusPrev()))
+    for key in ("<Control-Tab>", "<Control-Shift-Tab>", "<Control-ISO_Left_Tab>"):
+        text.bind(key, switch_message)
+    return text

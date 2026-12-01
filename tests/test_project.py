@@ -14,7 +14,7 @@ from textwrap import dedent
 from threading import Barrier
 from unittest.mock import patch
 
-from wiresift.model import Annotation, Exchange, RelayConnection, TlsMetadata
+from wiresift.model import Annotation, Exchange, HttpExchangePreview, HttpMessagePreview, RelayConnection, TlsMetadata
 from wiresift.project import APPLICATION_ID, NOTE_LIMIT, SCHEMA_VERSION, Project, ProjectFormatError
 
 
@@ -74,6 +74,76 @@ class ProjectTest(unittest.TestCase):
             self.assertEqual(reopened.history(before_id=second)[0].id, first)
             self.assertEqual(reopened.history("missing"), [])
             self.assertIsNone(reopened.get(0))
+
+    def test_exchange_preview_preserves_recorded_fields_and_existing_tls_presence(self) -> None:
+        sample = replace(EXCHANGE, request_preview=b"", response_headers=(), tls=TLS)
+        with closing(Project(self.path)) as project:
+            identifier = project.append(sample)
+            without_tls = project.append(replace(sample, tls=None))
+            partial_tls = project.append(replace(sample, tls=replace(TLS, cipher="")))
+            self.assertEqual(project.get_exchange_preview(identifier), HttpExchangePreview(
+                method=sample.method, url=sample.url, summary_truncated=False, status=sample.status,
+                request=HttpMessagePreview(sample.request_headers, b"", sample.request_bytes),
+                response=HttpMessagePreview((), sample.response_preview, sample.response_bytes),
+                has_tls=True,
+            ))
+            for record_id in (without_tls, partial_tls):
+                self.assertFalse(project.get_exchange_preview(record_id).has_tls)
+                self.assertIsNone(project.get(record_id).tls)
+            self.assertIsNone(project.get_exchange_preview(-1))
+
+    def test_exchange_preview_bounds_persisted_metadata_and_leaves_full_record_unchanged(self) -> None:
+        header_limit = 512 * 1024
+        body_limit = 16 * 1024
+        wide_headers = (("X-Wide", "雪" * (header_limit // 3)),)
+        encoded = json.dumps(wide_headers, ensure_ascii=False)
+        self.assertLess(len(encoded), header_limit)
+        self.assertGreater(len(encoded.encode("utf-8")), header_limit)
+        cookie_headers = EXCHANGE.response_headers + (("X-Padding", ""),)
+        overhead = len(json.dumps(cookie_headers, ensure_ascii=False).encode("utf-8"))
+        max_headers = EXCHANGE.response_headers + (("X-Padding", "a" * (header_limit - overhead)),)
+        body = b"\x00\xff\x80\x01" * (body_limit // 4 + 1)
+        sample = replace(
+            EXCHANGE,
+            method="Ż" * 257, url="http://127.0.0.1/" + "雪" * 8192,
+            request_headers=wide_headers, response_headers=max_headers,
+            request_preview=body, response_preview=body[::-1],
+            request_bytes=len(body) + 32, response_bytes=len(body) + 48,
+        )
+        with closing(Project(self.path)) as project:
+            identifier = project.append(sample)
+        with closing(Project(self.path, create=False)) as project:
+            preview = project.get_exchange_preview(identifier)
+            self.assertEqual(preview.method, sample.method[:256])
+            self.assertEqual(preview.url, sample.url[:8192])
+            self.assertTrue(preview.summary_truncated)
+            self.assertEqual(preview.request, HttpMessagePreview(None, body[:body_limit], sample.request_bytes))
+            self.assertEqual(preview.response, HttpMessagePreview(
+                max_headers, sample.response_preview[:body_limit], sample.response_bytes,
+            ))
+            self.assertEqual(project.get(identifier), sample)
+
+    def test_exchange_preview_marks_summary_truncation_in_either_field(self) -> None:
+        method = "Ż" * 256
+        url = "雪" * 8192
+        with closing(Project(self.path)) as project:
+            for given_method, given_url, shortened in (
+                (method, url, False), (method + "X", url, True), (method, url + "X", True),
+            ):
+                with self.subTest(method_chars=len(given_method), url_chars=len(given_url)):
+                    identifier = project.append(replace(EXCHANGE, method=given_method, url=given_url))
+                    preview = project.get_exchange_preview(identifier)
+                    self.assertEqual((preview.method, preview.url), (method, url))
+                    self.assertEqual(preview.summary_truncated, shortened)
+
+    def test_exchange_preview_formats_legacy_scalar_header_values(self) -> None:
+        with closing(Project(self.path)) as project:
+            identifier = project.append(EXCHANGE)
+        with closing(sqlite3.connect(self.path)) as database, database:
+            database.execute("UPDATE exchanges SET request_headers = ? WHERE id = ?", ('[["X-Test", 1]]', identifier))
+        with closing(Project(self.path, create=False)) as project:
+            self.assertEqual(project.get_exchange_preview(identifier).request.headers, (("X-Test", "1"),))
+            self.assertEqual(project.get(identifier).request_headers, (("X-Test", 1),))
 
     def test_open_never_creates_a_missing_file(self) -> None:
         with self.assertRaises(sqlite3.OperationalError):

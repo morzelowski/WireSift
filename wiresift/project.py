@@ -6,7 +6,9 @@ from itertools import chain
 from pathlib import Path
 
 from . import project_cipher
-from .model import Annotation, Exchange, HistoryRow, RelayConnection, RelayRow, TlsMetadata
+from .model import (
+    Annotation, Exchange, HistoryRow, HttpExchangePreview, HttpMessagePreview, RelayConnection, RelayRow, TlsMetadata,
+)
 from .packet_archive import PacketArchive
 from .project_cipher import ENCRYPTED_PROJECT_SUFFIX, ProjectEncryptionUnavailable, ProjectUnlockError
 
@@ -16,6 +18,10 @@ HISTORY_PAGE_SIZE = 500
 NOTE_LIMIT = 4096
 PROJECT_ERRORS = (OSError, sqlite3.Error, ValueError, *project_cipher.SQLCIPHER_ERRORS)
 _SQL_BATCH_LIMIT = 32
+_PREVIEW_METHOD_CHARS = 256
+_PREVIEW_URL_CHARS = 8192
+_PREVIEW_HEADER_BYTES = 512 * 1024
+_PREVIEW_BODY_BYTES = 16 * 1024
 
 _BASE_EXCHANGE_COLUMNS = (
     "started_ns", "duration_ns", "method", "url", "status", "request_headers", "response_headers",
@@ -299,6 +305,41 @@ class Project:
             tls=tls,
         )
 
+    def get_exchange_preview(self, exchange_id: int) -> HttpExchangePreview | None:
+        """Fetch bounded inspector fields without loading the complete stored messages."""
+        row = self._db.execute(
+            """
+            SELECT substr(method, 1, :method_chars) AS method,
+                   substr(url, 1, :url_chars) AS url,
+                   (method COLLATE BINARY <> substr(method, 1, :method_chars)
+                        OR url COLLATE BINARY <> substr(url, 1, :url_chars)) AS summary_truncated,
+                   status,
+                   CASE WHEN length(CAST(request_headers AS BLOB)) <= :header_bytes
+                        THEN request_headers END AS request_headers,
+                   CASE WHEN length(CAST(response_headers AS BLOB)) <= :header_bytes
+                        THEN response_headers END AS response_headers,
+                   COALESCE(substr(CAST(request_preview AS BLOB), 1, :body_bytes), x'') AS request_preview,
+                   COALESCE(substr(CAST(response_preview AS BLOB), 1, :body_bytes), x'') AS response_preview,
+                   request_bytes, response_bytes,
+                   (tls_protocol <> '' AND tls_cipher <> '' AND tls_peer_sha256 <> '') AS has_tls
+            FROM exchanges WHERE id = :id
+            """,
+            {
+                "method_chars": _PREVIEW_METHOD_CHARS,
+                "url_chars": _PREVIEW_URL_CHARS,
+                "header_bytes": _PREVIEW_HEADER_BYTES,
+                "body_bytes": _PREVIEW_BODY_BYTES,
+                "id": exchange_id,
+            },
+        ).fetchone()
+        if row is None:
+            return None
+        return HttpExchangePreview(
+            method=row["method"], url=row["url"], summary_truncated=bool(row["summary_truncated"]),
+            status=row["status"], request=_message_preview(row, "request"), response=_message_preview(row, "response"),
+            has_tls=bool(row["has_tls"]),
+        )
+
     def annotation(self, exchange_id: int) -> Annotation:
         row = self._db.execute(
             "SELECT note, bookmarked FROM exchange_annotations WHERE exchange_id = ?", (exchange_id,)
@@ -372,6 +413,12 @@ class Project:
 
     def close(self) -> None:
         self._db.close()
+
+
+def _message_preview(row: sqlite3.Row, direction: str) -> HttpMessagePreview:
+    data = row[f"{direction}_headers"]
+    headers = None if data is None else tuple((str(name), str(value)) for name, value in json.loads(data))
+    return HttpMessagePreview(headers, row[f"{direction}_preview"], row[f"{direction}_bytes"])
 
 
 def _exchange_values(exchange: Exchange) -> tuple[int | str | bytes | None, ...]:

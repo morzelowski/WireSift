@@ -21,7 +21,8 @@ from .client_launch_ui import ClientLaunchDialog
 from .diagnostic_ui import DiagnosticWindow
 from .diagnostics import DiagnosticLog, Event
 from .l10n import DATE_FORMATS, LANGUAGES, MESSAGES, configuration_path, load_language, number, save_language
-from .model import Annotation, Exchange, HistoryRow, RelayRow
+from .message_inspector import open_message_inspector, recorded_header_text, set_preview_text
+from .model import Annotation, HistoryRow, HttpExchangePreview, HttpMessagePreview, RelayRow
 from .packet_archive import ImportSummary, PacketImportCancelled
 from .packet_ui import PacketWindow
 from .project import (
@@ -152,6 +153,7 @@ class WireSiftApp:
         self._menu.add_cascade(menu=self._language_menu)
         self._menu.add_cascade(menu=self._support_menu)
         self._view_menu.add_command(command=self._focus_search)
+        self._view_menu.add_command(command=self._open_message_inspector, state="disabled")
         self._support_menu.add_command(command=self._open_diagnostics)
         for tag, name in LANGUAGES.items():
             self._language_menu.add_radiobutton(
@@ -233,6 +235,8 @@ class WireSiftApp:
         self._capture_tabs.grid(row=4, column=0, sticky="nsew")
         self._capture_tabs.enable_traversal()
         http_panes, self.history = self._history_surface(COLUMNS, (153, 76, 350, 74, 106, 105))
+        self.history.bind("<Return>", self._open_message_inspector)
+        self.history.bind("<KP_Enter>", self._open_message_inspector)
         tcp_panes, self.relay_history = self._history_surface(RELAY_COLUMNS, (153, 170, 170, 157, 110), relay=True)
         self._capture_tabs.bind("<<NotebookTabChanged>>", self._change_tab)
 
@@ -349,6 +353,7 @@ class WireSiftApp:
         self._menu.entryconfigure(2, label=self.tr("language"))
         self._menu.entryconfigure(3, label=self.tr("support"))
         self._view_menu.entryconfigure(0, label=self.tr("find_history"), accelerator=self._shortcut + "F")
+        self._view_menu.entryconfigure(1, label=self.tr("inspect_exchange"))
         self._support_menu.entryconfigure(0, label=self.tr("diagnostics"))
         self._project_menu.delete(0, "end")
         for key, suffix, action in (
@@ -564,6 +569,8 @@ class WireSiftApp:
                 if self._packet_window.window.winfo_exists():
                     self._packet_window.window.destroy()
                 self._packet_window = None
+            if inspector := self.root.children.get("message_inspector"):
+                inspector.destroy()
             if self._project is not None:
                 self._project.close()
             self._project = new_project
@@ -791,6 +798,7 @@ class WireSiftApp:
             entry.configure(state="normal" if self._session is None else "disabled")
         self._history_title.configure(text=self.tr("relay_history" if self._relay_active else "history"))
         self._search_label.configure(text=self.tr("relay_search" if self._relay_active else "search"))
+        self._view_menu.entryconfigure(1, state="normal" if not self._relay_active and self.history.selection() else "disabled")
         for widget in (self.annotation_button, self._bookmark_filter, self.tls_details_button, self._status_controls):
             if self._relay_active:
                 widget.grid_remove()
@@ -1096,15 +1104,19 @@ class WireSiftApp:
         record = None
         try:
             if self._project is not None and selected:
-                load = self._project.get_relay if relay else self._project.get
+                load = self._project.get_relay if relay else self._project.get_exchange_preview
                 record = load(int(selected[0]))
         except PROJECT_ERRORS:
             self._show_notice("history_error")
         if not relay:
-            self.annotation_button.configure(state="normal" if isinstance(record, Exchange) else "disabled")
-            has_tls = isinstance(record, Exchange) and record.tls is not None
+            has_exchange = isinstance(record, HttpExchangePreview)
+            self._view_menu.entryconfigure(
+                1, state="normal" if has_exchange and not self._relay_active else "disabled",
+            )
+            self.annotation_button.configure(state="normal" if has_exchange else "disabled")
+            has_tls = isinstance(record, HttpExchangePreview) and record.has_tls
             self.tls_details_button.configure(state="normal" if has_tls else "disabled")
-        if isinstance(record, Exchange):
+        if isinstance(record, HttpExchangePreview):
             self._render_exchange(record)
             return
         if record is not None:
@@ -1122,8 +1134,38 @@ class WireSiftApp:
             if relay else ((self.request_text, self._request_size), (self.response_text, self._response_size))
         )
         for body, label in panels:
-            self._set_text(body, self.tr("relay_inspector_empty" if relay else "inspector_empty"))
+            set_preview_text(body, self.tr("relay_inspector_empty" if relay else "inspector_empty"))
             label.configure(text="")
+
+    def _open_message_inspector(self, _event: tk.Event | None = None) -> str:
+        selection = self.history.selection()
+        project = self._project
+        if self._relay_active or project is None or not selection:
+            return "break"
+        row_id = selection[0]
+        try:
+            exchange = project.get_exchange_preview(int(row_id))
+        except PROJECT_ERRORS:
+            self._show_notice("history_error")
+            return "break"
+        if exchange is None:
+            return "break"
+        if inspector := self.root.children.get("message_inspector"):
+            inspector.destroy()
+
+        def return_focus() -> None:
+            table = self.relay_history if self._relay_active else self.history
+            if self._project is project and not self._relay_active and table.exists(row_id):
+                table.selection_set(row_id)
+            if current := table.selection():
+                table.focus(current[0])
+                table.see(current[0])
+                table.focus_set()
+            else:
+                self._search_entry.focus_set()
+
+        open_message_inspector(self.root, exchange, language=self.language, tr=self.tr, on_close=return_focus)
+        return "break"
 
     def _show_tls_details(self) -> None:
         selected = self.history.selection()
@@ -1214,45 +1256,32 @@ class WireSiftApp:
         window.grab_set()
         note.focus_set()
 
-    def _render_exchange(self, exchange: Exchange) -> None:
-        self._message(
-            self.request_text, self._request_size, f"{exchange.method} {exchange.url}",
-            exchange.request_headers, exchange.request_preview, exchange.request_bytes,
-        )
-        self._message(
-            self.response_text, self._response_size, f"HTTP {exchange.status}",
-            exchange.response_headers, exchange.response_preview, exchange.response_bytes,
-        )
+    def _render_exchange(self, exchange: HttpExchangePreview) -> None:
+        request = f"{exchange.method} {exchange.url}"
+        if exchange.summary_truncated:
+            request += "\n" + self.tr("message_summary_truncated")
+        self._message(self.request_text, self._request_size, request, exchange.request)
+        self._message(self.response_text, self._response_size, f"HTTP {exchange.status}", exchange.response)
 
     def _message(
-        self, widget: tk.Text, label: ttk.Label, first_line: str,
-        headers: tuple[tuple[str, str], ...], preview: bytes, total: int,
+        self, widget: tk.Text, label: ttk.Label, first_line: str, message: HttpMessagePreview,
     ) -> None:
-        lines = [first_line, *(f"{name}: {value}" for name, value in headers)]
-        text = "\n".join(lines)
+        headers = recorded_header_text(message.headers, self.tr)
+        preview, total = message.body, message.body_bytes
+        text = f"{first_line}\n{headers}" if headers else first_line
         if preview:
             text += "\n\n" + preview.decode("utf-8", errors="backslashreplace")
-        self._set_text(widget, text)
+        set_preview_text(widget, text)
         label.configure(text=self.tr(
             "inspect_size", shown=number(self.language, len(preview)), total=number(self.language, total)
         ) if total else self.tr("inspect_empty"))
 
     def _relay_message(self, widget: tk.Text, label: ttk.Label, preview: bytes, total: int, eof: bool) -> None:
-        self._set_text(widget, preview.decode("utf-8", errors="backslashreplace"))
+        set_preview_text(widget, preview.decode("utf-8", errors="backslashreplace"))
         label.configure(text=self.tr(
             "relay_body", shown=number(self.language, len(preview)), total=number(self.language, total),
             fin=self.tr("relay_fin" if eof else "relay_no_fin"),
         ))
-
-    @staticmethod
-    def _set_text(widget: tk.Text, text: str) -> None:
-        safe_text = "".join(
-            char if char.isprintable() or char in "\n\t" else f"\\u{ord(char):04x}" for char in text
-        )
-        widget.configure(state="normal")
-        widget.delete("1.0", "end")
-        widget.insert("1.0", safe_text)
-        widget.configure(state="disabled")
 
     def close(self) -> None:
         if self._copy_results is not None:

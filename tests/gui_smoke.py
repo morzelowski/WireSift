@@ -16,7 +16,9 @@ import tkinter as tk
 
 from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
 from tests.http_fixture import SyntheticOrigin as SyntheticOrigin
+from wiresift.l10n import number
 from wiresift.model import Annotation
+from wiresift.proxy import PREVIEW_LIMIT
 from wiresift.ui import WireSiftApp
 
 
@@ -241,6 +243,127 @@ def filter_status_with_keyboard(desktop: Desktop, path: Path, exchange_id: str):
         assert app.history.get_children() == (success,)
 
 
+def open_inspector(desktop: Desktop, activate):
+    activate()
+    desktop.until(
+        lambda: (window := desktop.root.children.get("message_inspector")) and window.winfo_viewable(),
+        "visible HTTP message inspector",
+    )
+    window = desktop.root.nametowidget("message_inspector")
+    messages = window.nametowidget("content.messages")
+    request = messages.nametowidget("request")
+    response = messages.nametowidget("response")
+    assert window.title() == desktop.app.tr("inspect_exchange")
+    assert messages.select() == str(request)
+    desktop.until(lambda: desktop.root.focus_get() == messages, "message notebook keyboard focus")
+    return window, messages, request, response
+
+
+def check_inspector_close(desktop: Desktop, window, row: str):
+    history = desktop.app.history
+    desktop.until(lambda: not window.winfo_exists(), "HTTP message inspector closed")
+    desktop.until(lambda: desktop.root.focus_get() == history, "HTTP history focus restored")
+    assert history.focus() == row and history.selection() == (row,)
+
+
+def check_captured_inspector(desktop: Desktop, row: str):
+    app = desktop.app
+    window, messages, request, response = open_inspector(desktop, lambda: app._view_menu.invoke(1))
+    for page, direction, payload in ((request, "request", REQUEST_BODY), (response, "response", RESPONSE_BODY)):
+        assert messages.tab(page, "text") == app.tr(direction)
+        assert page.nametowidget("summary").instate(("readonly",))
+        assert page.nametowidget("headers.content").cget("state") == "disabled"
+        mode = page.nametowidget("body.mode")
+        assert mode.instate(("readonly",)) and mode.current() == 0
+        assert mode.cget("values") == (app.tr("message_text"), app.tr("message_hex"))
+        body = page.nametowidget("body.content")
+        assert body.cget("state") == "disabled"
+        assert body.get("1.0", "end-1c") == payload.decode()
+        size = number(app.language, len(payload))
+        assert page.nametowidget("body.size").cget("text") == app.tr("inspect_size", shown=size, total=size)
+    assert request.nametowidget("summary").get().startswith("POST ")
+    assert request.nametowidget("summary").get().endswith(REQUEST_PATH)
+    assert "history-entry-4" in request.nametowidget("headers.content").get("1.0", "end")
+
+    headers = request.nametowidget("headers.content")
+    headers.focus_set()
+    desktop.until(lambda: desktop.root.focus_get() == headers, "request headers have focus")
+    headers.event_generate("<Control-Tab>")
+    desktop.until(lambda: messages.select() == str(response), "response tab selected from headers by Ctrl+Tab")
+    assert response.nametowidget("summary").get() == f"{app.tr('status')} 201"
+    body = response.nametowidget("body.content")
+    body.focus_set()
+    desktop.until(lambda: desktop.root.focus_get() == body, "response body has focus")
+    body.event_generate("<Control-Shift-Tab>")
+    desktop.until(lambda: messages.select() == str(request), "request tab selected from body by Ctrl+Shift+Tab")
+    desktop.root.update()
+    messages.event_generate("<Escape>")
+    check_inspector_close(desktop, window, row)
+    desktop.inspect_exchange(select=False)
+
+
+def check_binary_inspector(desktop: Desktop, source: str, path: Path):
+    app = desktop.app
+    original = app._project.get(int(source))
+    prefix = b"A\xff\x00\x80"
+    preview = prefix + b"z" * (PREVIEW_LIMIT - len(prefix))
+    sample = replace(
+        original, url="http://127.0.0.1:8000/synthetic/inspector-binary",
+        request_headers=(("X-Repeat", "first"), ("X-Repeat", "second"), ("X-Empty", "")),
+        request_preview=preview, request_bytes=PREVIEW_LIMIT + 17,
+        response_headers=(), response_preview=b"", response_bytes=0,
+    )
+    oversized = replace(
+        sample, url=sample.url + "/" + "x" * 8192,
+        request_headers=(("X-Large", "x" * (512 * 1024)),), request_preview=b"", request_bytes=4,
+    )
+    other = str(app._project.append(oversized))
+    row = str(app._project.append(sample))
+    desktop.search_with_keyboard("inspector-binary", app.history, matches=True)
+    window, messages, request, response = open_inspector(desktop, lambda: app.history.event_generate("<Return>"))
+    headers = request.nametowidget("headers.content").get("1.0", "end-1c")
+    assert [line.rstrip() for line in headers.splitlines()] == ["X-Repeat: first", "X-Repeat: second", "X-Empty:"]
+    assert request.nametowidget("body.size").cget("text") == app.tr(
+        "message_preview_truncated", shown=number(app.language, len(preview)),
+        total=number(app.language, sample.request_bytes),
+    )
+    body = request.nametowidget("body.content")
+    escaped_prefix = r"A\xff\u0000\x80"
+    assert body.get("1.0", f"1.{len(escaped_prefix)}") == escaped_prefix
+    mode = request.nametowidget("body.mode")
+    mode.current(1)
+    mode.event_generate("<<ComboboxSelected>>")
+    hex_preview = body.get("1.0", "end-1c")
+    assert hex_preview.startswith("41 ff 00 80 ") and bytes.fromhex(hex_preview) == preview
+    assert all(len(line.split(" ")) == 16 for line in hex_preview.splitlines())
+    assert body.cget("state") == "disabled"
+
+    messages.event_generate("<Control-Tab>")
+    desktop.until(lambda: messages.select() == str(response), "empty response tab selected by Ctrl+Tab")
+    assert response.nametowidget("headers.content").get("1.0", "end-1c") == app.tr("message_no_headers")
+    assert response.nametowidget("body.content").get("1.0", "end-1c") == app.tr("inspect_empty")
+    assert response.nametowidget("body.mode").instate(("disabled",))
+    zero = number(app.language, 0)
+    assert response.nametowidget("body.size").cget("text") == app.tr("inspect_size", shown=zero, total=zero)
+    app.history.selection_set(other)
+    assert request.nametowidget("summary").get().endswith("inspector-binary")
+    window.nametowidget("content.close").invoke()
+    check_inspector_close(desktop, window, row)
+    assert app._project.get(int(row)) == sample
+
+    app.history.selection_set(other)
+    window, _, request, _ = open_inspector(desktop, lambda: app._view_menu.invoke(1))
+    assert request.nametowidget("summary_notice").cget("text") == app.tr("message_summary_truncated")
+    assert request.nametowidget("headers.content").get("1.0", "end-1c") == app.tr("message_headers_omitted")
+    missing = app.tr("message_preview_missing", total=number(app.language, oversized.request_bytes))
+    assert request.nametowidget("body.content").get("1.0", "end-1c") == missing
+    assert request.nametowidget("body.mode").instate(("disabled",))
+    with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
+        app._open_button.invoke()
+    desktop.until(lambda: not window.winfo_exists(), "old inspector closed on project reopen")
+    assert app._project.get(int(other)) == oversized
+
+
 def reopen_project(path: Path):
     with closing(Desktop()) as desktop:
         with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
@@ -249,6 +372,7 @@ def reopen_project(path: Path):
         desktop.search_with_keyboard("inventory-check", desktop.app.history, matches=True)
         desktop.inspect_exchange(select=False)
         (selected,) = desktop.app.history.selection()
+        check_captured_inspector(desktop, selected)
         desktop.app._view_menu.invoke(0)
         entry = desktop.app._search_entry
         desktop.until(lambda: desktop.root.focus_get() == entry, "search field focus before a read error")
@@ -261,7 +385,8 @@ def reopen_project(path: Path):
         assert desktop.app._notice == "history_error"
         assert desktop.app.history.selection() == (selected,)
         filter_status_with_keyboard(desktop, path, selected)
-    print("Reopened the project, inspected both bodies, and filtered HTTP history by status with the keyboard.")
+        check_binary_inspector(desktop, selected, path)
+    print("Reopened the project, filtered HTTP history, and inspected captured and binary messages by keyboard.")
 
 
 def run_phase(phase, path: Path):
