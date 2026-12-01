@@ -31,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update
-      - run: sudo apt-get install -y openssl python3-tk xvfb xauth xfonts-base
+      - run: sudo apt-get install -y openssl python3-tk xvfb xauth xfonts-base x11-utils
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_smoke
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_relay_smoke
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_annotation_smoke
@@ -39,6 +39,12 @@ jobs:
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_tls_relay_smoke
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_diagnostics_smoke
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_launch_smoke
+      - name: Verify the isolated Chromium window
+        env:
+          WIRESIFT_TEST_CHROMIUM: /usr/bin/google-chrome
+        run: |
+          "$WIRESIFT_TEST_CHROMIUM" --version
+          xvfb-run -a /usr/bin/python3 -m tests.gui_chromium_smoke
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_packet_smoke
 
   native-desktop:
@@ -48,7 +54,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025]
+        include:
+          - os: macos-15
+            chromium: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+          - os: windows-2025
+            chromium: 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+    env:
+      WIRESIFT_TEST_CHROMIUM: ${{ matrix.chromium }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -61,6 +73,12 @@ jobs:
       - run: python -m tests.gui_tls_relay_smoke
       - run: python -m tests.gui_diagnostics_smoke
       - run: python -m tests.gui_launch_smoke
+      - name: Record the installed Windows browser version
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: (Get-Item -LiteralPath $env:WIRESIFT_TEST_CHROMIUM).VersionInfo.ProductVersion
+      - name: Verify the isolated Chromium window
+        run: python -m tests.gui_chromium_smoke
       - run: python -m tests.gui_packet_smoke
 
   debian-package:

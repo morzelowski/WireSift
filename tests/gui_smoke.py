@@ -32,9 +32,9 @@ class Desktop:
     def report_callback_exception(self, _error_type, error, _traceback):
         self.callback_errors.append(error)
 
-    def until(self, condition, description: str):
+    def until(self, condition, description: str, *, timeout: float = 8):
         print(f"Waiting for {description}", flush=True)
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self.callback_errors:
                 raise self.callback_errors.pop(0)

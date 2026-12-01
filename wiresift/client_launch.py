@@ -6,7 +6,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 
@@ -53,7 +52,11 @@ def launch_client(executable: Path, arguments: Sequence[str], proxy_port: int) -
 @dataclass(frozen=True)
 class BrowserLaunch:
     process: subprocess.Popen[bytes]
-    profile: Path
+    _directory: tempfile.TemporaryDirectory[str]
+
+    @property
+    def profile(self) -> Path:
+        return Path(self._directory.name)
 
     def poll(self) -> int | None:
         return self.process.poll()
@@ -62,11 +65,8 @@ class BrowserLaunch:
         """Remove this launch's profile once its process has exited."""
         if self.poll() is None:
             return False
-        try:
-            shutil.rmtree(self.profile)
-        except FileNotFoundError:
-            pass
-        return True
+        self._directory.cleanup()
+        return not self.profile.exists()
 
 
 def launch_chromium(executable: Path, origin: str, proxy_port: int) -> BrowserLaunch:
@@ -76,11 +76,12 @@ def launch_chromium(executable: Path, origin: str, proxy_port: int) -> BrowserLa
     if local.scheme != "http":
         raise ValueError("The Chromium launcher requires a local HTTP origin.")
     address = _proxy_address(proxy_port)
-    profile = Path(tempfile.mkdtemp(prefix="wiresift-chromium-"))
+    # Keep a live browser's profile when the WireSift desktop closes first.
+    profile = tempfile.TemporaryDirectory(prefix="wiresift-chromium-", delete=False)
     try:
         process = subprocess.Popen(
             [str(path),
-             f"--user-data-dir={profile}",
+             f"--user-data-dir={profile.name}",
              f"--proxy-server=http={address}",
              "--proxy-bypass-list=<-loopback>",
              "--no-first-run",
@@ -91,6 +92,9 @@ def launch_chromium(executable: Path, origin: str, proxy_port: int) -> BrowserLa
             env=_client_environment(address), shell=False, close_fds=True,
         )
     except BaseException:
-        shutil.rmtree(profile, ignore_errors=True)
+        try:
+            profile.cleanup()
+        except OSError:
+            pass
         raise
     return BrowserLaunch(process, profile)
