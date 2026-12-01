@@ -1,7 +1,9 @@
-"""Drive saved HTTP comparison on a disposable installed Windows desktop."""
+"""Drive saved HTTP tools on a disposable installed Windows desktop."""
 
 import argparse
 import asyncio
+from collections.abc import Callable
+from contextlib import closing
 import ctypes
 from ctypes import wintypes
 import os
@@ -12,14 +14,21 @@ from tempfile import TemporaryDirectory
 
 from tests.installed_linux_compare_smoke import write_fixture
 from tests.mcp_windows_installed_smoke import InstalledWindows, MESSAGES_EN, WINDOW_TIMEOUT, wait_for
+from wiresift.model import Exchange
+from wiresift.project import Project
 
 
 VK_TAB, VK_RETURN, VK_SHIFT, VK_CONTROL, VK_ESCAPE = 0x09, 0x0D, 0x10, 0x11, 0x1B
+VK_SPACE = 0x20
 INPUT_KEYBOARD, KEYEVENTF_KEYUP = 1, 0x0002
 CF_UNICODETEXT = 13
 CLIPBOARD_BYTE_LIMIT = 4096
 CLIPBOARD_COPY_TIMEOUT = 0.6
 PREVIEW_TAB_LIMIT = 8
+COPY_TEXT = (VK_CONTROL, ord("A")), (VK_CONTROL, ord("C"))
+BASE64_URL = "http://127.0.0.1/encoded"
+BASE64_PAYLOAD = b"V2lyZVNpZnQgaW5zdGFsbGVkIEJhc2U2NA=="
+BASE64_DECODED = "WireSift installed Base64"
 
 
 class KeyboardInput(ctypes.Structure):
@@ -123,51 +132,50 @@ class CompareDesktop(InstalledWindows):
         return self.user.GetClipboardSequenceNumber()
 
 
-async def exercise_comparison(desktop: CompareDesktop) -> None:
-    window = await wait_for(lambda: desktop.window("WireSift"), "the installed WireSift window")
-    desktop.user.SetForegroundWindow(window)
-    await wait_for(lambda: desktop.keyboard_ready(window), "installed history keyboard input")
+def find_exchange(desktop: CompareDesktop, window: int, query: str, *actions: tuple[int, ...]) -> None:
+    text = [(ord(letter),) for letter in query.upper()]
+    desktop.keys(window, (VK_CONTROL, ord("F")), *text, (VK_RETURN,), *actions)
 
-    def find(query: str, action: str) -> None:
-        text = [(ord(letter),) for letter in query.upper()]
-        desktop.keys(window, (VK_CONTROL, ord("F")), *text, (VK_RETURN,), (VK_CONTROL, VK_SHIFT, ord(action)))
 
-    find("before", "B")
-    find("after", "D")
+async def verify_tabbed_copy(
+    desktop: CompareDesktop, window: int, matches: Callable[[str], bool], description: str, *,
+    tab: tuple[int, ...] = (VK_TAB,),
+) -> None:
+    # Tk can move its logical focus while retaining the same Windows focus HWND.
+    fresh_copies = 0
+    for move in range(1, PREVIEW_TAB_LIMIT + 1):
+        desktop.keys(window, tab)
+        await wait_for(lambda: desktop.keyboard_ready(window), "the installed window to retain keyboard focus")
+        previous_sequence = desktop.clipboard_sequence()
+        desktop.keys(window, *COPY_TEXT)
+
+        try:
+            copied = await asyncio.wait_for(
+                wait_for(
+                    lambda: desktop.copied_text(after_sequence=previous_sequence),
+                    "a fresh copy from the installed window",
+                ),
+                CLIPBOARD_COPY_TIMEOUT,
+            )
+        except TimeoutError:
+            continue
+        fresh_copies += 1
+        if matches(copied):
+            print(f"Verified the {description} after {move} Tab move(s).", flush=True)
+            return
+    raise AssertionError(
+        f"Missing the {description} after {PREVIEW_TAB_LIMIT} Tab moves "
+        f"and {fresh_copies} fresh copies from the installed process."
+    )
+
+
+async def exercise_comparison(desktop: CompareDesktop, window: int) -> None:
+    find_exchange(desktop, window, "before", (VK_CONTROL, VK_SHIFT, ord("B")))
+    find_exchange(desktop, window, "after", (VK_CONTROL, VK_SHIFT, ord("D")))
     comparison_title = MESSAGES_EN["compare_title"]
     comparison = await wait_for(lambda: desktop.window(comparison_title), "the installed comparison window")
     await wait_for(lambda: desktop.keyboard_ready(comparison), "comparison notebook keyboard input")
     print("Comparison window received keyboard focus.", flush=True)
-    copy_text = (VK_CONTROL, ord("A")), (VK_CONTROL, ord("C"))
-
-    async def verify_preview(summary: str, body: str, description: str) -> None:
-        # Tk can move its logical focus while retaining the same Windows focus HWND.
-        fresh_copies = 0
-        for move in range(1, PREVIEW_TAB_LIMIT + 1):
-            desktop.keys(comparison, (VK_TAB,))
-            await wait_for(lambda: desktop.keyboard_ready(comparison), "comparison to retain keyboard focus")
-            previous_sequence = desktop.clipboard_sequence()
-            desktop.keys(comparison, *copy_text)
-
-            try:
-                copied = await asyncio.wait_for(
-                    wait_for(
-                        lambda: desktop.copied_text(after_sequence=previous_sequence),
-                        "a fresh comparison preview copy",
-                    ),
-                    CLIPBOARD_COPY_TIMEOUT,
-                )
-            except TimeoutError:
-                continue
-            fresh_copies += 1
-            lines = copied.splitlines()
-            if summary in lines and body in lines:
-                print(f"Verified the {description} preview after {move} Tab move(s).", flush=True)
-                return
-        raise AssertionError(
-            f"Missing the {description} preview after {PREVIEW_TAB_LIMIT} Tab moves "
-            f"and {fresh_copies} fresh copies from the installed process."
-        )
 
     for direction in ("request", "response"):
         if direction == "response":
@@ -177,26 +185,99 @@ async def exercise_comparison(desktop: CompareDesktop) -> None:
             summary = (f"POST http://127.0.0.1/compare-{variant}" if direction == "request"
                        else f"{MESSAGES_EN['status']} {status}")
             body = f"Synthetic {variant} {direction}"
-            await verify_preview(summary, body, f"{variant} {direction}")
+            await verify_tabbed_copy(
+                desktop, comparison, lambda copied: {summary, body}.issubset(copied.splitlines()),
+                f"{variant} {direction} preview",
+            )
 
     desktop.keys(comparison, (VK_ESCAPE,))
     await wait_for(lambda: desktop.window(comparison_title) is None, "comparison to close by Escape")
     await wait_for(lambda: desktop.keyboard_ready(window), "keyboard input to return to history")
+    await verify_selected_history(desktop, window, "POST http://127.0.0.1/compare-after")
+
+
+async def open_selected_inspector(desktop: CompareDesktop, window: int) -> int:
     desktop.keys(window, (VK_RETURN,))
-    inspector_title = MESSAGES_EN["inspect_exchange"]
-    inspector = await wait_for(lambda: desktop.window(inspector_title), "the focused history row to open its inspector")
+    inspector = await wait_for(
+        lambda: desktop.window(MESSAGES_EN["inspect_exchange"]), "the focused history row to open its inspector",
+    )
     await wait_for(lambda: desktop.keyboard_ready(inspector), "inspector keyboard input")
-    desktop.keys(inspector, (VK_TAB,), *copy_text)
-    await wait_for(lambda: desktop.copied_text() == "POST http://127.0.0.1/compare-after", "the selected exchange summary")
+    return inspector
+
+
+async def close_inspector(desktop: CompareDesktop, window: int, inspector: int) -> None:
     desktop.keys(inspector, (VK_ESCAPE,))
-    await wait_for(lambda: desktop.window(inspector_title) is None, "inspector to close by Escape")
+    await wait_for(lambda: desktop.window(MESSAGES_EN["inspect_exchange"]) is None, "inspector to close by Escape")
     await wait_for(lambda: desktop.keyboard_ready(window), "keyboard input to return to the desktop")
+
+
+async def verify_selected_history(desktop: CompareDesktop, window: int, summary: str) -> None:
+    inspector = await open_selected_inspector(desktop, window)
+    desktop.keys(inspector, (VK_TAB,), *COPY_TEXT)
+    await wait_for(lambda: desktop.copied_text() == summary, "the selected exchange summary")
+    await close_inspector(desktop, window, inspector)
+
+
+async def exercise_base64(desktop: CompareDesktop, window: int, fixture_name: str, exchange_id: int) -> None:
+    find_exchange(desktop, window, "encoded")
+    inspector = await open_selected_inspector(desktop, window)
+    desktop.keys(inspector, (VK_CONTROL, VK_TAB))
+    await verify_tabbed_copy(
+        desktop, inspector, lambda copied: copied == f"{MESSAGES_EN['status']} 200", "Base64 response summary",
+    )
+    # Reversing from the response summary reaches the notebook, Close, and Base64 in that order.
+    reverse_tab = (VK_SHIFT, VK_TAB)
+    desktop.keys(inspector, reverse_tab, reverse_tab, reverse_tab, (VK_SPACE,))
+    title = MESSAGES_EN["base64_title"]
+    transform = await wait_for(lambda: desktop.window(title), "the installed Base64 transform")
+    await wait_for(lambda: desktop.keyboard_ready(transform), "Base64 keyboard input")
+    source = MESSAGES_EN["base64_source"].format(
+        id=str(exchange_id), direction=MESSAGES_EN["response"], project=fixture_name,
+    )
+    await verify_tabbed_copy(
+        desktop, transform, lambda copied: copied == source, "Base64 response source", tab=reverse_tab,
+    )
+    # From the source field, Tab traverses the recorded body, Encode, and Decode.
+    desktop.keys(transform, (VK_TAB,), (VK_TAB,), (VK_TAB,), (VK_SPACE,))
+    await verify_tabbed_copy(
+        desktop, transform, lambda copied: copied.splitlines() == [BASE64_DECODED], "literal Base64 decoded response",
+    )
+
+    desktop.keys(transform, (VK_ESCAPE,))
+    await wait_for(lambda: desktop.window(title) is None, "Base64 to close by Escape")
+    await wait_for(lambda: desktop.keyboard_ready(inspector), "keyboard input to return to the inspector")
+    desktop.keys(inspector, (VK_SPACE,))
+    transform = await wait_for(lambda: desktop.window(title), "the restored Base64 button to reopen the transform")
+    await wait_for(lambda: desktop.keyboard_ready(transform), "reopened Base64 keyboard input")
+    desktop.keys(transform, (VK_ESCAPE,))
+    await wait_for(lambda: desktop.window(title) is None, "the reopened Base64 transform to close")
+    await wait_for(lambda: desktop.keyboard_ready(inspector), "keyboard input to return to the inspector")
+    await close_inspector(desktop, window, inspector)
+    await verify_selected_history(desktop, window, f"POST {BASE64_URL}")
+    print("The installed Base64 transform restored both inspector and history focus.", flush=True)
+
+
+async def exercise_installed_tools(desktop: CompareDesktop, fixture_name: str, exchange_id: int) -> None:
+    window = await wait_for(lambda: desktop.window("WireSift"), "the installed WireSift window")
+    desktop.user.SetForegroundWindow(window)
+    await wait_for(lambda: desktop.keyboard_ready(window), "installed history keyboard input")
+    await exercise_comparison(desktop, window)
+    await exercise_base64(desktop, window, fixture_name, exchange_id)
     desktop.keys(window, (VK_CONTROL, ord("W")))
+
+
+def add_base64_fixture(fixture: Path) -> int:
+    with closing(Project(fixture, create=False)) as project:
+        return project.append(Exchange(
+            3, 0, "POST", BASE64_URL, 200, (), (),
+            b"", BASE64_PAYLOAD, 0, len(BASE64_PAYLOAD),
+        ))
 
 
 def verify_installed(launcher: Path, directory: Path) -> None:
     fixture = directory / "Synthetic comparison.wiresift"
     write_fixture(fixture)
+    exchange_id = add_base64_fixture(fixture)
     original = fixture.read_bytes()
     profile = directory / "profile"
     preferences = profile / "WireSift" / "preferences.json"
@@ -207,7 +288,8 @@ def verify_installed(launcher: Path, directory: Path) -> None:
 
     with subprocess.Popen([launcher, fixture], cwd=directory, env=environment) as process:
         try:
-            asyncio.run(asyncio.wait_for(exercise_comparison(CompareDesktop(process)), timeout=30))
+            exercise = exercise_installed_tools(CompareDesktop(process), fixture.name, exchange_id)
+            asyncio.run(asyncio.wait_for(exercise, timeout=45))
             assert process.wait(timeout=WINDOW_TIMEOUT) == 0
         finally:
             if process.poll() is None:
@@ -227,7 +309,7 @@ def main() -> None:
         parser.error("Pass the installed WireSift.exe")
     with TemporaryDirectory(prefix="wiresift-compare-install-") as temporary:
         verify_installed(launcher, Path(temporary))
-    print("The installed Windows desktop compared both exchanges, returned focus, and closed without changing the project.")
+    print("The installed Windows desktop compared two exchanges, decoded a response, and closed with the project unchanged.")
 
 
 if __name__ == "__main__":

@@ -114,13 +114,13 @@ try {
         if ($McpSdkPython) {
             & $McpSdkPython -m tests.mcp_windows_installed_smoke --launcher $mcpLauncher
             if ($LASTEXITCODE -ne 0) { throw 'The installed Windows MCP consent smoke failed.' }
-            $comparisonArguments = @('-m', 'tests.installed_windows_compare_smoke', '--launcher', ('"{0}"' -f $launcher))
-            $runtimeCheck = Start-Process -FilePath $McpSdkPython -ArgumentList $comparisonArguments -NoNewWindow -PassThru
-            if (-not $runtimeCheck.WaitForExit(35000)) {
+            $offlineArguments = @('-m', 'tests.installed_windows_compare_smoke', '--launcher', ('"{0}"' -f $launcher))
+            $runtimeCheck = Start-Process -FilePath $McpSdkPython -ArgumentList $offlineArguments -NoNewWindow -PassThru
+            if (-not $runtimeCheck.WaitForExit(60000)) {
                 $runtimeCheck.Kill($true)
-                throw 'The installed Windows comparison smoke timed out.'
+                throw 'The installed Windows comparison and Base64 smoke timed out.'
             }
-            if ($runtimeCheck.ExitCode -ne 0) { throw 'The installed Windows comparison smoke failed.' }
+            if ($runtimeCheck.ExitCode -ne 0) { throw 'The installed Windows comparison and Base64 smoke failed.' }
         }
         $checks = @(
             if ($RequireEncryptedProjects) { '--check-project-encryption' }
