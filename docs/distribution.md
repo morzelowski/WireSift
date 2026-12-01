@@ -1,5 +1,18 @@
 # Prototype packages and distribution
 
+## Development builds with MCP and the WireSift license
+
+These artifacts were verified at [`00d4e8c`](https://github.com/morzelowski/WireSift/commit/00d4e8caf0f1783551986035d98f9d8f8a5fa253). Each includes the project license and the platform's local MCP launcher. The Linux archives contain the base, Rust, and SQLCipher packages plus SHA-256 checksums. The macOS image is ad-hoc signed. The Windows development installer is unsigned.
+
+| Platform | Download |
+| --- | --- |
+| Ubuntu 24.04 x64 | [Base, Rust and SQLCipher](https://github.com/morzelowski/WireSift/actions/runs/46640246208/artifacts/15484946471) |
+| Debian 13 x64 | [Base, Rust and SQLCipher](https://github.com/morzelowski/WireSift/actions/runs/46640246208/artifacts/15485521309) |
+| macOS 15 Apple Silicon | [DMG](https://github.com/morzelowski/WireSift/actions/runs/46640246419/artifacts/15484338684) |
+| Windows Server 2025 x64 | [Setup executable](https://github.com/morzelowski/WireSift/actions/runs/46640246419/artifacts/15486202652) |
+
+The Windows portability job reopened a synthetic encrypted project created on macOS and verified its exchange, Unicode note, and bookmark. [Portability job](https://github.com/morzelowski/WireSift/actions/runs/46640246419/job/142623659975) · [MCP verification](mcp.md#development-verification)
+
 ## Development builds with optional Rust capture
 
 These artifacts come from [`a14d5fd`](https://github.com/morzelowski/WireSift/commit/a14d5fd924a4eaae13eea08e2fd58beaed9ce329). The default launcher uses Python. The [engine guide](../engine/README.md#installed-development-builds) shows how to select Rust and run the installed capture check.
