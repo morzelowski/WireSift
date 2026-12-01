@@ -39,6 +39,8 @@ Select an HTTP exchange and press `Enter` in the history table, or choose **View
 
 To compare two saved exchanges in one project, select the baseline and choose **View → Set HTTP Comparison Baseline** or press `Ctrl+Shift+B` (`⌘⇧B` on macOS). Select the second exchange and choose **View → Compare with Exchange #…** or press `Ctrl+Shift+D` (`⌘⇧D` on macOS). The Request and Response tabs show the two exchanges side by side with their IDs. The comparison works offline, labels missing or truncated previews, and reports when the available evidence is insufficient to determine a match.
 
+In the HTTP inspector, select Request or Response and choose **Base64…** to encode or decode its complete stored body. The window shows the source exchange, original body and result. Use Text or Hex to inspect the result. The decoder accepts standard Base64 with its required padding. Operations stay local to the inspector.
+
 The listener forwards to exactly one configured loopback origin. The HTTP view records forwarded headers and bounded body previews. A project may contain sensitive local traffic. Store it in a private location and copy it only after closing the application.
 
 ## Connect a local AI client
