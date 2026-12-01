@@ -1,6 +1,6 @@
 # Runtime and build license inventory
 
-The project owner has yet to select WireSift's distribution terms. Preserve the source and dependency notices when preparing a release. The prototype jobs build development artifacts from the working branch.
+WireSift's own code is covered by the [WireSift Free Use License 1.0](../LICENSE). The license grants free private, noncommercial use and free business use up to 10 people, including B2B workers. The components below retain their respective licenses and notices. The prototype jobs build development artifacts from the working branch.
 
 | Component | Where it is used | Terms and distribution evidence |
 | --- | --- | --- |
