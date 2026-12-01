@@ -90,6 +90,18 @@ The listener smoke edited two loopback routes through Settings, rejected an exte
 
 Both source smokes also passed on Ubuntu X11 and native Windows with Python and Rust from commit `9e69519`. The same commit passed the bundled Rust and SQLCipher checks on Apple Silicon. [Ubuntu Rust](https://github.com/morzelowski/WireSift/actions/runs/46743109371/job/142985330479) · [Windows Rust](https://github.com/morzelowski/WireSift/actions/runs/46743109371/job/142985329761)
 
+### Request-selected browser routing and the resource map
+
+The settings smoke saves a listener using its IP and port, sends requests to two synthetic HTTP services through that listener, and checks both project records. It then verifies an explicitly fixed route, a second listener, an IPv6 listen address when available, copying the bound endpoint, restart, and recovery after an interrupted stop. The source GUI passed on Apple Silicon with Python and Rust. [Listener smoke](../tests/gui_proxy_settings_smoke.py)
+
+Firefox 160.0.1 used one disposable profile with a manually configured proxy and sent requests to both synthetic origins on Apple Silicon. Both exchanges were recovered from the project. This trial used the browser's own proxy settings. Verification of the FoxyProxy extension remains separate. [Browser setup](../README.md#configure-foxyproxy-for-a-local-http-service)
+
+The map smoke exercised keyboard selection and exact message preview, malformed or omitted rows, pagination and read failure, all five locales at the minimum desktop size, project replacement, and return to the original search and selection. The resource store tests covered a WAL snapshot during a schema change, bounded reads, and read-only access to an encrypted project. [Map smoke](../tests/gui_http_resource_map_smoke.py) · [Resource tests](../tests/test_resource_map.py)
+
+The native runtime probe checks one fixed request with an origin-form target and two requests that select their absolute HTTP targets. Both sessions use one synthetic project. The probe reopens the project and checks all three responses. The encrypted variant also verifies SQLCipher and passphrase rejection. [Runtime probe](../wiresift/runtime_check.py)
+
+On Aqua, the approved Proxy layout placed the table above the full lower group, applied the fresh 43 percent history split, and preserved stored ratios and detached previews. At 720 × 520, the smoke used all five locales and moved the vertical separator to its lower-pane minimum. The smoke verified the omitted request notice, then switched to the recorded response and checked that its header and value were reachable. Settings and Resources retained their keyboard entry points. The client launch smoke sent a request through the proxy. [Workspace smoke](../tests/gui_http_workspace_smoke.py) · [Capture and reopen smoke](../tests/gui_smoke.py)
+
 ### Installed preview restoration
 
 The Ubuntu development DEB from `192bcf4` ran `/usr/bin/wiresift` as an unprivileged user on private Xvfb in a network-disabled Ubuntu 24.04.5 amd64 container. The package SHA-256 `d1af4097c3dfcf19b04906eb0bd2e9829c61b36a1235298ebfb808773c8a2a40` matched the manifest. The later `cf564a8` commit changes only the source GUI test. [Ubuntu artifact and manifest](https://github.com/morzelowski/WireSift/actions/runs/46705488583/artifacts/15519395325) · [Package job](https://github.com/morzelowski/WireSift/actions/runs/46705488583/job/142850342469)

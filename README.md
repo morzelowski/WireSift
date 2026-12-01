@@ -18,7 +18,7 @@ Open an existing project directly with `python3 -m wiresift path/to/project.wire
 
 1. On a local test machine, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory tests`.
 2. Open WireSift, select **New Project**, and choose a new `.wiresift` file.
-3. Select **Start Capture** in HTTP history. A new listener takes its destination from the local HTTP request. If you have a saved fixed route, open **Proxy Settings** and clear **Fixed destination** for this example.
+3. Open **Proxy → HTTP history** and select **Start Capture**. A new listener takes its destination from the local HTTP request. If you have a saved fixed route, open **Proxy Settings** and clear **Fixed destination** for this example.
 4. Use the displayed loopback port in the next command. Replace `PORT` with that number.
 
    ```sh
@@ -35,7 +35,7 @@ Right-click an HTTP history row, or Control-click it on macOS, to inspect it, ed
 
 Choose **Dark Violet**, **Light Violet**, or **Graphite** under **View → Appearance** to change the workspace and inspector together. Dark Violet is the default. WireSift remembers the theme you choose for later launches.
 
-In **HTTP history**, choose a row to see its request and response below the table. The **HTTP Details** pane beside the table shows the selected exchange's method, status, body sizes, and recorded headers. Choose **Request** or **Response** in the pane to browse headers. Select a header to read its displayed value. Use the **HTTP Details** checkbox to hide or reopen the pane.
+In **Proxy → HTTP history**, choose a row to see its request and response below the full-width table. The **HTTP Details** pane beside the messages shows the selected exchange's method, status, and recorded headers. Body size also appears in each message preview. Choose **Request** or **Response** in the pane to browse headers. Select a header to read its displayed value. Use the **HTTP Details** checkbox to hide or reopen the pane.
 
 In **HTTP history** and **TCP Relay**, drag the divider below the history to give the table or previews more space. Drag a vertical divider to adjust the preview or details widths. To resize with the keyboard, Tab to a divider and press the arrow keys along its axis. WireSift remembers the proportions across launches. Use **View → Reset Traffic Layout** to restore the default proportions and dock any separate previews.
 
@@ -44,6 +44,8 @@ Choose **Detach** in a traffic preview to give that direction its own resizable 
 WireSift restores previews left detached when it closed, with their last normal size. Opening a different project keeps the arrangement and clears the previous preview content. Saved positions are reused within confirmed work areas on Windows and the primary screen on macOS. The desktop places other windows. **View → Reset Traffic Layout** also recovers previews after a display change.
 
 Search HTTP history by method, URL or status. Combine the text search with a status class and bookmarks. Select **5xx** to show server error responses for the current search.
+
+Choose **Proxy → Resources** to group a page of recorded exchanges by origin and path. Expand a resource and select an exchange to see its messages. Resource names omit query strings and fragments. The selected exchange still opens with its recorded request and response. Use **Older** and **Newer** to change pages, or **Refresh** to read the current page again. Returning to **HTTP history** restores its filter, page and selection.
 
 Choose **Filters…** beside the HTTP status selector to name and save the current search text, status class and **Bookmarks only** setting. Select a saved filter and choose **Apply**, or press `Enter` in the list. Removing a saved filter leaves the current results in place. Saved filters belong to the project and are included in its encrypted copies.
 
