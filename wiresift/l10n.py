@@ -11,10 +11,12 @@ import tempfile
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
 from .catalogs import de, fr, pt_br
+from .preview_geometry import WindowPlacement
 
 LANGUAGES = {"en": "English", "pl": "Polski", "de": "Deutsch", "fr": "Français", "pt-BR": "Português (Brasil)"}
 _THEMES = ("light", "dark")
@@ -26,6 +28,8 @@ TRAFFIC_LAYOUT_DEFAULTS = {
     "tcp_preview": 500,
 }
 _TRAFFIC_LAYOUT_KEY = "traffic_v1"
+_DETACHED_PREVIEWS_KEY = "detached_v1"
+_PREVIEW_KEYS = ("request", "response", "relay_client", "relay_upstream")
 DATE_FORMATS = {
     "en": "%Y-%m-%d %H:%M:%S",
     "pl": "%d.%m.%Y %H:%M:%S",
@@ -754,9 +758,44 @@ def _layout_positions(values: object) -> dict[str, int]:
     }
 
 
-def load_traffic_layout() -> dict[str, int]:
+@dataclass(frozen=True, slots=True)
+class DetachedPreviewState:
+    revision: str
+    placement: WindowPlacement
+
+
+def _layout_detached(values: object) -> dict[str, DetachedPreviewState]:
+    placements = {}
+    if not isinstance(values, dict):
+        return placements
+    for key in _PREVIEW_KEYS:
+        entry = values.get(key)
+        if not isinstance(entry, dict):
+            continue
+        revision = entry.get("revision")
+        if not isinstance(revision, str) or len(revision) != 32 or any(char not in "0123456789abcdef" for char in revision):
+            continue
+        width, height = entry.get("width"), entry.get("height")
+        if type(width) is not int or type(height) is not int or not (1 <= width <= 32_768 and 1 <= height <= 32_768):
+            continue
+        x, y = entry.get("x"), entry.get("y")
+        if type(x) is not int or type(y) is not int or not (0 <= x <= 65_535 and 0 <= y <= 65_535):
+            x = y = None
+        placements[key] = DetachedPreviewState(revision, WindowPlacement(width, height, x, y))
+    return placements
+
+
+def load_traffic_workspace() -> tuple[dict[str, int], dict[str, DetachedPreviewState]]:
     path = configuration_path().with_name("traffic-layout.json")
-    return _layout_positions(_load_preference(path, _TRAFFIC_LAYOUT_KEY))
+    try:
+        data = _read_preferences(path)
+    except OSError:
+        return {}, {}
+    return _layout_positions(data.get(_TRAFFIC_LAYOUT_KEY)), _layout_detached(data.get(_DETACHED_PREVIEWS_KEY))
+
+
+def load_traffic_layout() -> dict[str, int]:
+    return load_traffic_workspace()[0]
 
 
 @contextmanager
@@ -792,16 +831,45 @@ def _locked_layout(path: Path) -> Iterator[None]:
             release()
 
 
-def save_traffic_layout(changes: dict[str, int] | None = None) -> None:
-    """Record changed dividers, or clear the saved traffic layout on reset."""
+def save_traffic_layout(
+    changes: dict[str, int] | None = None, *,
+    detached: dict[str, DetachedPreviewState | None] | None = None,
+    expected_detached: dict[str, str] | None = None,
+) -> None:
+    """Update workspace preferences, or clear both parts when resetting the layout."""
     path = configuration_path().with_name("traffic-layout.json")
     with _locked_layout(path):
         data = _read_preferences(path)
-        positions = {}
+        if changes is None and detached is None:
+            data[_TRAFFIC_LAYOUT_KEY] = {}
+            data[_DETACHED_PREVIEWS_KEY] = {}
         if changes is not None:
             positions = _layout_positions(data.get(_TRAFFIC_LAYOUT_KEY))
             positions.update(_layout_positions(changes))
-        data[_TRAFFIC_LAYOUT_KEY] = positions
+            data[_TRAFFIC_LAYOUT_KEY] = positions
+        if detached is not None:
+            previews = _layout_detached(data.get(_DETACHED_PREVIEWS_KEY))
+            for key, state in detached.items():
+                if key not in _PREVIEW_KEYS:
+                    continue
+                if expected_detached is not None:
+                    current = previews.get(key)
+                    if current is None or current.revision != expected_detached.get(key):
+                        continue
+                if state is None:
+                    previews.pop(key, None)
+                else:
+                    previews[key] = state
+            serialized = {}
+            for key, state in previews.items():
+                placement = state.placement
+                bounds: dict[str, object] = {
+                    "revision": state.revision, "width": placement.width, "height": placement.height,
+                }
+                if placement.x is not None and placement.y is not None:
+                    bounds.update(x=placement.x, y=placement.y)
+                serialized[key] = bounds
+            data[_DETACHED_PREVIEWS_KEY] = serialized
         _write_preferences(path, data)
 
 

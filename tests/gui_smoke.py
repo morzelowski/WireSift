@@ -27,6 +27,9 @@ from wiresift.proxy import PREVIEW_LIMIT
 from wiresift.ui import WireSiftApp
 
 
+DETACHED_SIZES = {"request": (520, 330), "relay_upstream": (580, 374)}
+
+
 class Desktop:
     def __init__(self):
         engine = os.environ.get("WIRESIFT_TEST_HTTP_ENGINE", "python")
@@ -138,7 +141,15 @@ def record_project(path: Path):
             desktop.inspect_exchange()
             check_live_history(desktop, capture)
             record_traffic_layout(desktop, path)
+            record_detached_layout(desktop)
+        if desktop.root.tk.call("tk", "windowingsystem") == "aqua":
+            desktop.root.tk.call("::tk::mac::Quit")
+            desktop.until(lambda: not desktop.root.tk.call("info", "commands", "."), "application Quit saved the layout")
     assert path.is_file(), "The project file was not created"
+    saved = saved_detached_layout(path)
+    assert set(saved) == set(DETACHED_SIZES)
+    for direction, (width, height) in DETACHED_SIZES.items():
+        assert (saved[direction]["width"], saved[direction]["height"]) == (width, height)
     print("Captured HTTP traffic, kept the inspector selection during live review, and showed new entries by keyboard.")
 
 
@@ -277,8 +288,12 @@ def check_detached_http_preview(desktop: Desktop, path: Path) -> None:
     empty_project = path.with_name("empty-detached-preview.wiresift")
     with patch("wiresift.ui.filedialog.asksaveasfilename", return_value=str(empty_project)):
         app._new_button.invoke()
-    desktop.until(lambda: not window.winfo_exists() and inline.winfo_viewable(), "existing preview closes on project change")
-    assert inline.get("1.0", "end-1c") == app.tr("inspector_empty")
+    desktop.until(lambda: text.get("1.0", "end-1c") == app.tr("inspector_empty"), "detached preview cleared on project change")
+    assert app.root.nametowidget("detached_request") is window
+    assert window.winfo_viewable() and not inline.winfo_viewable()
+    assert inline.get("1.0", "end-1c") == text.get("1.0", "end-1c")
+    window.nametowidget("content.action").invoke()
+    check_preview_redocked(desktop, window, inline)
 
 
 def filter_status_with_keyboard(desktop: Desktop, path: Path, exchange_id: str):
@@ -573,6 +588,65 @@ def check_reopened_traffic_layout(desktop: Desktop, path: Path) -> None:
     root.geometry(original)
     desktop.root.update()
     check_traffic_layout(desktop, expected)
+
+
+def saved_detached_layout(path: Path) -> dict:
+    settings = json.loads(path.with_name("traffic-layout.json").read_text(encoding="utf-8"))
+    return settings.get("detached_v1", {})
+
+
+def detached_windows(desktop: Desktop) -> dict[str, tk.Toplevel]:
+    return {name.removeprefix("detached_"): window for name, window in desktop.root.children.items()
+            if name.startswith("detached_")}
+
+
+def record_detached_layout(desktop: Desktop) -> None:
+    app = desktop.app
+    for tab, (direction, inline) in enumerate((("request", app.request_text), ("relay_upstream", app.relay_upstream_text))):
+        traffic_layout_panes(desktop, tab)
+        action = inline.master.nametowidget("action")
+        assert action.winfo_viewable() and action.cget("text") == app.tr("preview_detach")
+        action.invoke()
+        window = detached_windows(desktop)[direction]
+        desktop.until(window.winfo_viewable, f"visible detached {direction} before changing its size")
+        width, height = DETACHED_SIZES[direction]
+        window.geometry(f"{width}x{height}")
+        desktop.until(lambda: (window.winfo_width(), window.winfo_height()) == (width, height),
+                      f"detached {direction} at its new size")
+    window.withdraw()
+    desktop.until(lambda: not window.winfo_viewable(), "one detached preview hidden before app close")
+    assert set(detached_windows(desktop)) == set(DETACHED_SIZES)
+
+
+def check_restored_previews(desktop: Desktop) -> dict[str, tk.Toplevel]:
+    desktop.until(lambda: set(detached_windows(desktop)) == set(DETACHED_SIZES), "automatic restoration of detached previews")
+    windows = detached_windows(desktop)
+    for direction, size in DETACHED_SIZES.items():
+        window = windows[direction]
+        desktop.until(lambda: window.winfo_viewable() and (window.winfo_width(), window.winfo_height()) == size,
+                      f"restored {direction} at its saved size")
+        empty_key = "inspector_empty" if direction == "request" else "relay_inspector_empty"
+        assert window.nametowidget("content.text").get("1.0", "end-1c") == desktop.app.tr(empty_key)
+    assert not desktop.app.request_text.winfo_viewable()
+    if desktop.root.tk.call("tk", "windowingsystem") == "aqua":
+        desktop.until(lambda: (focused := desktop.root.focus_get()) is None or focused.winfo_toplevel() is desktop.root,
+                      "restored previews leave startup keyboard focus in the workspace")
+    return windows
+
+
+def dock_restored_previews(desktop: Desktop, path: Path, windows: dict[str, tk.Toplevel]) -> None:
+    app = desktop.app
+    assert detached_windows(desktop) == windows
+    request = windows["request"].nametowidget("content.text")
+    assert request.get("1.0", "end-1c") == app.request_text.get("1.0", "end-1c")
+    assert REQUEST_BODY.decode() in request.get("1.0", "end-1c")
+    for direction, inline in (("request", app.request_text), ("relay_upstream", app.relay_upstream_text)):
+        window = windows[direction]
+        window.nametowidget("content.action").invoke()
+        check_preview_redocked(desktop, window, inline)
+        expected = set(detached_windows(desktop))
+        desktop.until(lambda: set(saved_detached_layout(path)) == expected, f"docking {direction} saved")
+    traffic_layout_panes(desktop, 0)
 
 
 def check_inspector_resize(desktop: Desktop, page):
@@ -1055,12 +1129,14 @@ def check_base64_transform(desktop: Desktop, path: Path):
 
 def reopen_project(path: Path):
     with closing(Desktop()) as desktop:
+        restored = check_restored_previews(desktop)
         with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
             desktop.app._open_button.invoke()
         check_reopened_traffic_layout(desktop, path)
         desktop.search_with_keyboard("no-such-fixture", desktop.app.history, matches=False)
         desktop.search_with_keyboard("inventory-check", desktop.app.history, matches=True)
         desktop.inspect_exchange(select=False)
+        dock_restored_previews(desktop, path, restored)
         (selected,) = desktop.app.history.selection()
         check_captured_inspector(desktop, selected)
         desktop.app._view_menu.invoke(0)
@@ -1081,14 +1157,18 @@ def reopen_project(path: Path):
         check_base64_transform(desktop, path)
         check_narrow_traffic_labels(desktop)
         check_detached_http_preview(desktop, path)
+        record_detached_layout(desktop)
         reset_traffic_layout(desktop)
+        desktop.until(lambda: not detached_windows(desktop), "reset docks all previews")
+        assert not saved_detached_layout(path)
         check_traffic_layout(desktop, ((580, 500), (580, 500)))
     print("Reopened the project, inspected, compared and transformed saved HTTP messages.")
 
 
-def reopen_reset_layout(_path: Path):
+def reopen_reset_layout(path: Path):
     with closing(Desktop()) as desktop:
         check_traffic_layout(desktop, ((580, 500), (580, 500)))
+        assert not detached_windows(desktop) and not saved_detached_layout(path)
     print("Restored the default traffic layout after restarting.")
 
 

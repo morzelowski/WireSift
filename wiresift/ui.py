@@ -26,14 +26,15 @@ from .diagnostic_ui import DiagnosticWindow
 from .diagnostics import DiagnosticLog, Event
 from .evidence_ui import open_evidence_preview
 from .l10n import (
-    DATE_FORMATS, LANGUAGES, TRAFFIC_LAYOUT_DEFAULTS, configuration_path, load_language, load_theme,
-    load_traffic_layout, number, save_language, save_theme, save_traffic_layout, translate,
+    DATE_FORMATS, LANGUAGES, TRAFFIC_LAYOUT_DEFAULTS, DetachedPreviewState, configuration_path, load_language, load_theme,
+    load_traffic_workspace, number, save_language, save_theme, save_traffic_layout, translate,
 )
 from .message_inspector import open_message_inspector, recorded_header_text
 from .model import Annotation, HistoryRow, HttpExchangePreview, HttpMessagePreview, RelayRow
 from .packet_archive import ImportSummary, PacketImportCancelled
 from .packet_ui import PacketWindow
 from .pane_layout import bind_splitter
+from .preview_geometry import WindowPlacement
 from .project import (
     ENCRYPTED_PROJECT_SUFFIX,
     NOTE_LIMIT,
@@ -106,6 +107,8 @@ class WireSiftApp:
         root.geometry("1140x760")
         root.minsize(720, 520)
         root.protocol("WM_DELETE_WINDOW", self.close)
+        if root.tk.call("tk", "windowingsystem") == "aqua":
+            root.tk.call("proc", "::tk::mac::Quit", "", root.protocol("WM_DELETE_WINDOW"))
         self._style()
         self._build()
         self._translate()
@@ -113,6 +116,8 @@ class WireSiftApp:
         self.origin.trace_add("write", self._origin_changed)
         if project_path is not None:
             self._open_path(project_path)
+        if self._pending_previews:
+            self.root.after_idle(self._restore_detached_previews)
         self.root.after(120, self._poll)
 
     @property
@@ -274,7 +279,8 @@ class WireSiftApp:
         self._relay_upstream_label, self._relay_upstream_size, self.relay_upstream_text = self._message_panel(
             tcp_detail, "relay_upstream", 1,
         )
-        layout = load_traffic_layout()
+        layout, self._pending_previews = load_traffic_workspace()
+        self._preview_revisions: dict[str, str] = {}
         self._traffic_splitters: dict[str, Callable[[int], None]] = {}
         self._bind_traffic_splitters(
             "http", layout, http_panes, http_detail, self.history,
@@ -377,28 +383,63 @@ class WireSiftApp:
                 on_change=lambda ratio, key=key: self._write_traffic_layout({key: ratio}),
             )
 
+    def _restore_detached_previews(self) -> None:
+        placements, self._pending_previews = self._pending_previews, {}
+        waiting = set(placements)
+        workspace_focus = self.root.focus_lastfor()
+
+        def mapped(key: str) -> None:
+            waiting.discard(key)
+            if waiting or workspace_focus is None or not workspace_focus.winfo_viewable():
+                return
+            focused = self.root.focus_get()
+            if focused is not None and any(self._traffic_previews[name].owns_focus(focused) for name in placements):
+                workspace_focus.focus_force()
+
+        for key, state in placements.items():
+            preview = self._traffic_previews[key]
+            if preview.restore(state.placement, lambda key=key: mapped(key)):
+                self._preview_revisions[key] = state.revision
+            else:
+                mapped(key)
+
     def _reset_traffic_layout(self) -> None:
+        self._pending_previews.clear()
+        self._preview_revisions.clear()
         focused = self.root.focus_get()
         focused_preview = None
         for preview in self._traffic_previews.values():
             if focused is not None and preview.owns_focus(focused):
                 focused_preview = preview
             else:
-                preview.dock(restore_focus=False)
+                preview.reset()
         if focused_preview is not None:
-            focused_preview.dock()
+            focused_preview.reset(restore_focus=True)
         for key, restore in self._traffic_splitters.items():
             restore(TRAFFIC_LAYOUT_DEFAULTS[key])
         self._write_traffic_layout()
 
-    def _write_traffic_layout(self, changes: dict[str, int] | None = None) -> None:
+    def _write_traffic_layout(
+        self, changes: dict[str, int] | None = None, *,
+        detached: dict[str, DetachedPreviewState | None] | None = None,
+        expected_detached: dict[str, str] | None = None,
+    ) -> None:
         try:
-            save_traffic_layout(changes)
+            save_traffic_layout(changes, detached=detached, expected_detached=expected_detached)
         except OSError:
             self._show_notice("traffic_layout_error")
         else:
             if self._notice == "traffic_layout_error":
                 self._show_notice(None)
+
+    def _remember_detached_preview(self, key: str, placement: WindowPlacement | None) -> None:
+        state = None
+        if placement is None:
+            self._preview_revisions.pop(key, None)
+        else:
+            state = DetachedPreviewState(uuid4().hex, placement)
+            self._preview_revisions[key] = state.revision
+        self._write_traffic_layout(detached={key: state})
 
     def _activate_preview_tab(self, tab: int) -> None:
         if self.root.state() in ("iconic", "withdrawn"):
@@ -407,7 +448,10 @@ class WireSiftApp:
         self.root.lift()
 
     def _message_panel(self, parent: ttk.Panedwindow, key: str, tab: int) -> tuple[ttk.Label, ttk.Label, tk.Text]:
-        preview = TrafficPreview(parent, key, self.tr, lambda: self._activate_preview_tab(tab))
+        preview = TrafficPreview(
+            parent, key, self.tr, lambda: self._activate_preview_tab(tab),
+            lambda placement: self._remember_detached_preview(key, placement),
+        )
         self._traffic_previews[key] = preview
         self._preview_menu.add_command(command=preview.open)
         return preview.heading, preview.size, preview.text
@@ -657,8 +701,6 @@ class WireSiftApp:
             for name in ("message_inspector", "exchange_comparison", "evidence_preview"):
                 if window := self.root.children.get(name):
                     window.destroy()
-            for preview in self._traffic_previews.values():
-                preview.dock(restore_focus=False)
             self._comparison_base = None
             if self._project is not None:
                 self._project.close()
@@ -1456,6 +1498,12 @@ class WireSiftApp:
             return
 
         def close_when_ready() -> None:
+            detached = {
+                key: DetachedPreviewState(uuid4().hex, placement) for key in self._preview_revisions
+                if (placement := self._traffic_previews[key].changed_placement()) is not None
+            }
+            if detached:
+                self._write_traffic_layout(detached=detached, expected_detached=self._preview_revisions)
             self._reap_clients()
             if self._project is not None:
                 self._project.close()

@@ -8,6 +8,9 @@ import tkinter as tk
 from tkinter import ttk
 
 from .message_inspector import bind_preview_traversal, set_preview_text, visible_text
+from .preview_geometry import (
+    DEFAULT_PREVIEW_PLACEMENT, PREVIEW_MIN_SIZE, WindowPlacement, capture_preview_geometry, restore_preview_geometry,
+)
 
 
 _INLINE_TOP_PAD = 6
@@ -55,11 +58,16 @@ def _transfer_view(source: tk.Text, target: tk.Text) -> None:
 class TrafficPreview:
     def __init__(
         self, parent: ttk.Panedwindow, title: str, tr: Callable[..., str], activate_tab: Callable[[], None],
+        remember: Callable[[WindowPlacement | None], None],
     ) -> None:
         self._root = parent.winfo_toplevel()
         self._title = title
         self._tr = tr
         self._activate_tab = activate_tab
+        self._remember = remember
+        self._placement: WindowPlacement | None = None
+        self._restored_placement: WindowPlacement | None = None
+        self._last_normal_placement: WindowPlacement | None = None
         self._window: tk.Toplevel | None = None
         self._separate: _PreviewView | None = None
         self._inline = _PreviewView(ttk.Frame(parent, padding=(0, _INLINE_TOP_PAD, 0, 0)), self.open)
@@ -103,9 +111,48 @@ class TrafficPreview:
             self._separate.text.focus_set()
             return
 
+        self._restored_placement = None
+        self._open_window(activate=True)
+        self._remember(self._placement or DEFAULT_PREVIEW_PLACEMENT)
+
+    def restore(self, placement: WindowPlacement, on_map: Callable[[], None]) -> bool:
+        if self._window is not None:
+            return False
+        self._placement = self._restored_placement = placement
+        self._open_window(activate=False, on_map=on_map)
+        return True
+
+    def changed_placement(self) -> WindowPlacement | None:
+        if self._window is not None:
+            actual = capture_preview_geometry(self._window) or self._last_normal_placement
+            if actual != self._restored_placement:
+                return actual
+        return None
+
+    def _remember_normal_placement(self, event: tk.Event) -> None:
+        if event.widget is self._window and self._window is not None:
+            if actual := capture_preview_geometry(self._window):
+                self._last_normal_placement = actual
+
+    def _record_restored_placement(self, event: tk.Event, on_map: Callable[[], None]) -> None:
+        window = self._window
+        if event.widget is not window or window is None:
+            return
+        window.unbind("<Map>")
+
+        def record() -> None:
+            if self._window is window:
+                if actual := capture_preview_geometry(window):
+                    self._restored_placement = self._last_normal_placement = actual
+                on_map()
+
+        self._root.after_idle(record)
+
+    def _open_window(self, *, activate: bool, on_map: Callable[[], None] | None = None) -> None:
+        self._last_normal_placement = None
         window = tk.Toplevel(self._root, name=f"detached_{self._title}")
-        window.geometry("640x420")
-        window.minsize(360, 230)
+        window.minsize(*PREVIEW_MIN_SIZE)
+        window.geometry(restore_preview_geometry(self._root, self._placement))
         frame = ttk.Frame(window, name="content", padding=12)
         frame.pack(fill="both", expand=True)
         separate = _PreviewView(frame, self.dock)
@@ -121,12 +168,17 @@ class TrafficPreview:
         modifier = "Command" if sys.platform == "darwin" else "Control"
         window.bind(f"<{modifier}-w>", self._dock_key)
         window.bind("<Destroy>", self._window_destroyed)
-        separate.text.focus_set()
+        window.bind("<Configure>", self._remember_normal_placement)
+        if activate:
+            separate.text.focus_set()
+        elif on_map is not None:
+            window.bind("<Map>", lambda event: self._record_restored_placement(event, on_map))
 
-    def dock(self, *, restore_focus: bool = True) -> None:
+    def dock(self, *, restore_focus: bool = True, remember: bool = True) -> None:
         window, separate = self._window, self._separate
         if window is None or separate is None:
             return
+        self._placement = capture_preview_geometry(window) or self._last_normal_placement or self._placement
         self._restore_inline()
         _transfer_view(separate.text, self.text)
         if restore_focus:
@@ -136,6 +188,12 @@ class TrafficPreview:
         window.destroy()
         if restore_focus:
             self.text.focus_force()
+        if remember:
+            self._remember(None)
+
+    def reset(self, *, restore_focus: bool = False) -> None:
+        self.dock(restore_focus=restore_focus, remember=False)
+        self._placement = None
 
     def owns_focus(self, focused: tk.Misc) -> bool:
         return self._window is not None and focused.winfo_toplevel() is self._window

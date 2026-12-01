@@ -35,6 +35,8 @@ In the HTTP and TCP Relay tabs, drag the divider below the history to give the t
 
 Choose **Detach** in a traffic preview to give that direction its own resizable window. The preview follows the selected row in its HTTP or TCP tab. Use **Show** in the original slot or **View → Open Preview in Separate Window** to bring it forward. Choose **Dock Back**, press `Esc`, or close the separate window to return it to its original slot.
 
+WireSift restores previews left detached when it closed, with their last normal size. Opening a different project keeps the arrangement and clears the previous preview content. Saved positions are reused within confirmed work areas on Windows and the primary screen on macOS. The desktop places other windows. **View → Reset Traffic Layout** also recovers previews after a display change.
+
 In HTTP history, combine the status class with your search and bookmarks. Select **5xx** to show server error responses for the current search.
 
 While you inspect a selected HTTP exchange or TCP connection, WireSift saves new records and keeps the current page visible. Choose **Show New Entries** to load the latest matching results.

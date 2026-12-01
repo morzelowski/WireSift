@@ -10,9 +10,11 @@ from unittest.mock import patch
 
 from wiresift import l10n
 from wiresift.l10n import (
-    DATE_FORMATS, LANGUAGES, MESSAGES, load_language, load_theme, load_traffic_layout, number,
-    save_language, save_theme, save_traffic_layout,
+    DATE_FORMATS, LANGUAGES, MESSAGES, DetachedPreviewState, load_language, load_theme, load_traffic_layout,
+    load_traffic_workspace,
+    number, save_language, save_theme, save_traffic_layout,
 )
+from wiresift.preview_geometry import WindowPlacement
 
 
 class LocalizationTest(unittest.TestCase):
@@ -183,6 +185,51 @@ class LocalizationTest(unittest.TestCase):
                     l10n._write_preferences(layout, {"traffic_v1": {"http_history": 610}})
                 second.result(timeout=3)
                 self.assertEqual(load_traffic_layout(), {"http_history": 610, "tcp_preview": 370})
+
+    def test_detached_previews_merge_with_dividers_and_reset_together(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "preferences.json"
+            preferences = path.with_name("traffic-layout.json")
+            preferences.write_text('{"traffic_v1": {"http_history": 612}, "future": {"flag": true}}', encoding="utf-8")
+            request = DetachedPreviewState("a" * 32, WindowPlacement(650, 400, 55, 60))
+            response = DetachedPreviewState("b" * 32, WindowPlacement(480, 310))
+            resized = DetachedPreviewState("c" * 32, WindowPlacement(720, 400))
+            with patch("wiresift.l10n.configuration_path", return_value=path):
+                self.assertEqual(load_traffic_workspace(), ({"http_history": 612}, {}))
+                save_traffic_layout(detached={"request": request, "response": response})
+                save_traffic_layout({"tcp_preview": 739})
+                self.assertEqual(load_traffic_workspace(), (
+                    {"http_history": 612, "tcp_preview": 739}, {"request": request, "response": response},
+                ))
+                save_traffic_layout(detached={"request": None})
+                save_traffic_layout(detached={"request": request, "response": resized},
+                                    expected_detached={"request": request.revision, "response": response.revision})
+                self.assertEqual(load_traffic_workspace()[1], {"response": resized})
+                save_traffic_layout()
+                reopened = DetachedPreviewState("d" * 32, request.placement)
+                save_traffic_layout(detached={"request": reopened})
+                save_traffic_layout(detached={"request": resized, "response": response},
+                                    expected_detached={"request": request.revision, "response": response.revision})
+                self.assertEqual(load_traffic_workspace(), ({}, {"request": reopened}))
+            self.assertEqual(json.loads(preferences.read_text(encoding="utf-8"))["future"], {"flag": True})
+
+    def test_detached_previews_ignore_invalid_geometry_and_unknown_keys(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "preferences.json"
+            preferences = path.with_name("traffic-layout.json")
+            revision = "f" * 32
+            preferences.write_text(json.dumps({"detached_v1": {
+                "request": {"revision": revision, "width": True, "height": 380},
+                "response": {"revision": revision, "width": 540, "height": 350, "x": False, "y": 73},
+                "relay_client": {"revision": revision, "width": 700, "height": 450, "x": 70, "y": 80},
+                "relay_upstream": {"revision": revision, "width": 42_000, "height": 240},
+                "other": {"revision": revision, "width": 470, "height": 310},
+            }}), encoding="utf-8")
+            with patch("wiresift.l10n.configuration_path", return_value=path):
+                self.assertEqual(load_traffic_workspace()[1], {
+                    "response": DetachedPreviewState(revision, WindowPlacement(540, 350)),
+                    "relay_client": DetachedPreviewState(revision, WindowPlacement(700, 450, 70, 80)),
+                })
 
     def test_formats_grouping_and_decimal_separator(self):
         self.assertEqual(number("en", 1234.5, 1), "1,234.5")
