@@ -7,6 +7,10 @@
 - Treat bounded resource use, observable failure, recoverable project writes, and reliable start and stop behavior as architecture requirements. Preserve authorization and the loopback defaults for local capture.
 - Keep user-facing text in the application's five locale catalogs and support the same five languages in installer text controlled by WireSift. Preserve English in repository documentation, pull requests, CI labels, and commit messages.
 
+## Commercial release gate
+
+- WireSift must ship a built-in Model Context Protocol (MCP) server for AI clients on every supported desktop platform. Treat MCP integration as a required release feature. Start with read-only access. The user selects an authorized project and approves the local client. Bound search and redact sensitive data from returned evidence. Reuse the product's project and analysis mechanisms, document the tool contract, and verify interoperability with an actual MCP client from each installed build.
+
 ## Before promoting a change to `main`
 
 1. Assign an independent quality reviewer when subagents are available. Otherwise, make a distinct review pass against the proposed commit. Report actionable findings with code locations, impact, and a proposed fix. The primary agent resolves blockers and verifies the fixes before promotion.

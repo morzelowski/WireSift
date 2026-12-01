@@ -13,6 +13,7 @@ from tests.gui_smoke import (
     Desktop,
     REQUEST_BODY,
     RESPONSE_BODY,
+    record_project as record_plain_project,
     request_through_proxy,
     run_phase,
     serve_origin,
@@ -21,6 +22,7 @@ from tests.gui_smoke import (
 
 PASSPHRASE = "Syntetyczna próba – Łódź • ação"
 WRONG_PASSPHRASE = "Syntetyczna próba – nieprawidłowy klucz"
+COPY_PASSPHRASE = "Syntetyczna kopia – bezpieczeństwo • ação"
 
 
 def submit_passphrase(desktop: Desktop, action, passphrase: str, *, confirm: bool = False):
@@ -68,7 +70,8 @@ def assert_private_project(path: Path, *, expect_wal: bool = False):
         assert wal.is_file() and wal.stat().st_size > 0, "The open project did not exercise WAL storage"
     markers = (
         REQUEST_BODY, RESPONSE_BODY, b"wire-check-request", b"wire-check-response",
-        *(PASSPHRASE.encode(encoding) for encoding in ("utf-8", "utf-16-le", "utf-16-be")),
+        *(password.encode(encoding) for password in (PASSPHRASE, COPY_PASSPHRASE)
+          for encoding in ("utf-8", "utf-16-le", "utf-16-be")),
         WRONG_PASSPHRASE.encode("utf-8"),
     )
     for suffix in ("", "-wal", "-shm", "-journal"):
@@ -107,35 +110,79 @@ def record_project(path: Path):
     print("Captured HTTP in the encrypted project. The on-disk database and WAL exposed no synthetic plaintext.")
 
 
-def reopen_project(path: Path):
+def reopen_project(path: Path, *, passphrase: str = PASSPHRASE, wrong: str = WRONG_PASSPHRASE):
     with closing(Desktop()) as desktop:
         app = desktop.app
         with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
-            submit_passphrase(desktop, app._open_button.invoke, WRONG_PASSPHRASE)
+            submit_passphrase(desktop, app._open_button.invoke, wrong)
             desktop.until(lambda: app._notice == "encrypted_unlock_failed", "wrong-passphrase feedback")
             assert app._project is None and not app.history.get_children()
-            submit_passphrase(desktop, app._open_button.invoke, PASSPHRASE)
+            submit_passphrase(desktop, app._open_button.invoke, passphrase)
         desktop.until(lambda: app._project is not None, "unlocked encrypted project")
         desktop.until(app.history.get_children, "saved exchange in the unlocked project")
-        app.search.set("no-such-fixture")
-        desktop.until(lambda: not app.history.get_children(), "nonmatching search")
-        app.search.set("inventory-check")
-        desktop.inspect_exchange()
+        find_saved_exchange(desktop)
     assert_private_project(path)
     print("A fresh desktop rejected a wrong passphrase and reopened the same exchange with the Unicode passphrase.")
 
 
+def find_saved_exchange(desktop: Desktop):
+    app = desktop.app
+    app.search.set("no-such-fixture")
+    desktop.until(lambda: not app.history.get_children(), "nonmatching search")
+    app.search.set("inventory-check")
+    desktop.inspect_exchange()
+
+
+def copy_project(path: Path, *, source: str, encrypted: bool):
+    source_path = path.with_name(source)
+    with closing(Desktop()) as desktop:
+        app = desktop.app
+        with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(source_path)):
+            if encrypted:
+                submit_passphrase(desktop, app._open_button.invoke, PASSPHRASE)
+            else:
+                app._open_button.invoke()
+        desktop.until(lambda: app._path == source_path, "open source project")
+        desktop.until(app.history.get_children, "saved exchange in the source project")
+        find_saved_exchange(desktop)
+        selection = app.history.selection()
+        with patch("wiresift.ui.filedialog.asksaveasfilename", return_value=str(path)):
+            submit_passphrase(
+                desktop, lambda: app._project_menu.invoke(app.tr("encrypted_copy")), COPY_PASSPHRASE,
+                confirm=True,
+            )
+        desktop.until(lambda: app._notice == "encrypted_copy_done", "encrypted copy verification and publication")
+        assert app._path == source_path
+        assert app.history.selection() == selection
+    assert_private_project(path)
+    print("Created an encrypted copy and kept the original project and inspector selection open.")
+
+
 def main():
     if len(sys.argv) > 1:
-        phase = {"record": record_project, "reopen": reopen_project}[sys.argv[1]]
+        phase = {
+            "record": record_project,
+            "reopen": reopen_project,
+            "record-plain": record_plain_project,
+            "convert": lambda path: copy_project(path, source="plaintext.wiresift", encrypted=False),
+            "backup": lambda path: copy_project(path, source="fixture.wiresiftx", encrypted=True),
+            "verify-copy": lambda path: reopen_project(path, passphrase=COPY_PASSPHRASE, wrong=PASSPHRASE),
+        }[sys.argv[1]]
         run_phase(phase, Path(sys.argv[2]))
         return
 
     entry = ["-m", __spec__.name] if __spec__ else [str(Path(__file__).resolve())]
     with tempfile.TemporaryDirectory(prefix="wiresift-encrypted-gui-") as temporary:
-        project = Path(temporary) / "fixture.wiresiftx"
-        for phase in ("record", "reopen"):
-            subprocess.run([sys.executable, *entry, phase, str(project)], check=True, timeout=30)
+        for phase, name in (
+            ("record", "fixture.wiresiftx"),
+            ("reopen", "fixture.wiresiftx"),
+            ("record-plain", "plaintext.wiresift"),
+            ("convert", "converted.wiresiftx"),
+            ("verify-copy", "converted.wiresiftx"),
+            ("backup", "backup.wiresiftx"),
+            ("verify-copy", "backup.wiresiftx"),
+        ):
+            subprocess.run([sys.executable, *entry, phase, str(Path(temporary) / name)], check=True, timeout=30)
 
 
 if __name__ == "__main__":

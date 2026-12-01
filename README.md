@@ -35,6 +35,8 @@ In a build with the supported SQLCipher runtime, choose **Project → New Encryp
 
 Existing `.wiresift` projects continue to open in their original SQLite format. The [encryption guide](docs/encryption.md) describes the runtime check, development verification and backup boundary.
 
+With a project open, choose **Project → Create Encrypted Copy** and set a passphrase for the new `.wiresiftx` file. Use the same command to back up an encrypted project. The snapshot includes committed exchanges and preserves the source project. To recover it on another system with a compatible SQLCipher runtime, transfer the new file and select **Open Project** with the copy's passphrase.
+
 ## Capture from a chosen program
 
 Start capture for a local HTTP origin, then select **Launch client**. Choose **Program**, browse to the executable and enter any arguments with one argument per line. The selected client must support HTTP proxy settings from its environment. This launch uses the currently displayed loopback route.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import multiprocessing
@@ -18,6 +19,7 @@ from contextlib import closing, nullcontext
 from dataclasses import asdict, dataclass
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
@@ -143,6 +145,8 @@ def request(client_port: int, origin_port: int, proxied: bool, path: str, schedu
                 error = None
     except (OSError, HTTPException) as exception:
         error = type(exception).__name__
+        if isinstance(exception, OSError) and exception.errno in errno.errorcode:
+            error = f"{error} ({errno.errorcode[exception.errno]})"
     finally:
         client.close()
     return Result(path, time.perf_counter_ns() - scheduled_ns, error)
@@ -196,10 +200,10 @@ def saturated(client_port: int, origin_port: int, proxied: bool, prefix: str, du
     return results, (time.perf_counter_ns() - start) / NS
 
 
-def run_capture(path: Path, origin_port: int, channel):
+def run_capture(path: Path, origin_port: int, engine: str, channel):
     project = Project(path)
     project.close()
-    session = CaptureSession(path, f"http://{HOST}:{origin_port}")
+    session = CaptureSession(path, f"http://{HOST}:{origin_port}", http_engine=engine)
     channel.send(session.start())
     try:
         channel.recv()
@@ -212,11 +216,11 @@ def run_capture(path: Path, origin_port: int, channel):
 
 
 class Capture:
-    def __init__(self, path: Path, origin_port: int):
+    def __init__(self, path: Path, origin_port: int, engine: str):
         self.path = path
         context = multiprocessing.get_context("spawn")
         self.channel, self.child_channel = context.Pipe()
-        self.child = context.Process(target=run_capture, args=(path, origin_port, self.child_channel))
+        self.child = context.Process(target=run_capture, args=(path, origin_port, engine, self.child_channel))
         self.port = 0
         self.status = {}
 
@@ -252,6 +256,9 @@ class Capture:
 
 
 def process_rss_kib(pid: int) -> int | None:
+    if platform.system() == "Darwin":
+        rss = system_command("ps", "-o", "rss=", "-p", str(pid))
+        return int(rss) if rss and rss.isdecimal() else None
     try:
         with Path(f"/proc/{pid}/status").open() as status:
             for line in status:
@@ -382,9 +389,9 @@ def compare(direct, proxy):
     }
 
 
-def run_trial(kind: str, origin_port: int, mode: str, profile: Profile, directory: Path):
+def run_trial(kind: str, origin_port: int, mode: str, profile: Profile, directory: Path, engine: str):
     with TemporaryDirectory(prefix="wiresift-bench-", dir=directory) as temporary:
-        fixture = Capture(Path(temporary) / "fixture.wiresift", origin_port) if mode == "proxy" else nullcontext()
+        fixture = Capture(Path(temporary) / "fixture.wiresift", origin_port, engine) if mode == "proxy" else nullcontext()
         with fixture as capture:
             prefix, summary, successes = measure(kind, origin_port, capture, profile)
         if capture is not None:
@@ -400,7 +407,7 @@ def system_command(*command: str):
         return None
 
 
-def environment(directory: Path):
+def environment(directory: Path, engine: str):
     def proc_value(file: str, field: str):
         try:
             with Path(file).open() as details:
@@ -422,6 +429,12 @@ def environment(directory: Path):
     digests = {}
     for path in sorted(Path("wiresift").glob("*.py")):
         digests[path.as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+    if engine == "rust":
+        native_spec = find_spec("wiresift._native_capture")
+        if native_spec is None or native_spec.origin is None:
+            raise RuntimeError("Build the native extension before benchmarking the Rust engine.")
+        native_module = Path(native_spec.origin)
+        digests[f"wiresift/{native_module.name}"] = hashlib.sha256(native_module.read_bytes()).hexdigest()
     return {
         "os": platform.platform(),
         "machine": platform.machine(),
@@ -432,7 +445,7 @@ def environment(directory: Path):
         "host_memory": proc_value("/proc/meminfo", "MemTotal"),
         "filesystem": filesystem,
         "git_commit": system_command("git", "rev-parse", "HEAD"),
-        "product_tree_status": system_command("git", "status", "--porcelain", "--", "wiresift"),
+        "product_tree_status": system_command("git", "status", "--porcelain", "--", "wiresift", "engine"),
         "product_file_sha256": digests,
         "harness_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "clock": str(time.get_clock_info("perf_counter")),
@@ -442,6 +455,7 @@ def environment(directory: Path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=PROFILES, default="baseline")
+    parser.add_argument("--http-engine", choices=("python", "rust"), default="python")
     parser.add_argument("--scratch", type=Path, default=Path.cwd(), help="Directory for disposable synthetic projects")
     args = parser.parse_args()
     settings = PROFILES[args.profile]
@@ -449,9 +463,10 @@ def main():
         "schema_version": SCHEMA_VERSION,
         "fixture_version": FIXTURE_VERSION,
         "profile": args.profile,
+        "http_engine": args.http_engine,
         "settings": asdict(settings),
         "targets": TARGETS,
-        "environment": environment(args.scratch),
+        "environment": environment(args.scratch, args.http_engine),
         "fixture": {
             "host": HOST,
             "http_version": "HTTP/1.1",
@@ -472,12 +487,15 @@ def main():
             trials = []
             for index in range(settings.repetitions):
                 modes = ("direct", "proxy") if index % 2 == 0 else ("proxy", "direct")
-                trial = {mode: run_trial(kind, origin.server_port, mode, settings, args.scratch) for mode in modes}
+                trial = {
+                    mode: run_trial(kind, origin.server_port, mode, settings, args.scratch, args.http_engine)
+                    for mode in modes
+                }
                 trial["order"] = modes
                 trial["comparison"] = compare(trial["direct"], trial["proxy"])
                 trials.append(trial)
             report["results"][kind] = trials
-        report["results"]["memory"] = run_trial("memory", origin.server_port, "proxy", settings, args.scratch)
+        report["results"]["memory"] = run_trial("memory", origin.server_port, "proxy", settings, args.scratch, args.http_engine)
     print(json.dumps(report, indent=2, sort_keys=True))
 
 

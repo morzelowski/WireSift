@@ -2,14 +2,14 @@
 
 ## Encrypted development builds
 
-The Linux builds use an ABI-specific add-on alongside the base package. The macOS, Windows, and Ubuntu builds below come from `349295b`. The Debian archive comes from `5603be3` and contains both verified packages and their SHA-256 checksums. All four builds are development artifacts.
+The builds below come from `b7eccaa`. Linux uses an ABI-specific add-on alongside the base package. The Debian archive contains both verified packages and their SHA-256 checksums. All four builds are development artifacts.
 
 | Platform | Download | What the job verified |
 | --- | --- | --- |
-| Ubuntu 24.04 x64 | [Base and CPython 3.12 add-on](https://github.com/morzelowski/WireSift/actions/runs/46604443878/artifacts/15464614604) | Installed launcher, replacement of the add-on with the same SQLCipher binary, project reopen and purge. [Job](https://github.com/morzelowski/WireSift/actions/runs/46604443878/job/142493544632) |
-| Debian 13 x64 | [Base and CPython 3.13 add-on](https://github.com/morzelowski/WireSift/actions/runs/46606351164/artifacts/15465544551) | The same checks with Debian's Python and Tcl/Tk. [Job](https://github.com/morzelowski/WireSift/actions/runs/46606351164/job/142500002322) |
-| macOS 15 Apple Silicon | [Ad-hoc signed DMG](https://github.com/morzelowski/WireSift/actions/runs/46604443769/artifacts/15465421734) | Verified native encrypted capture and reopen from source, then checked encryption and window launch from the mounted image and a temporary installed copy. [Job](https://github.com/morzelowski/WireSift/actions/runs/46604443769/job/142493546053) |
-| Windows Server 2025 x64 | [Unsigned Setup executable](https://github.com/morzelowski/WireSift/actions/runs/46604443769/artifacts/15464934677) | Verified native encrypted capture and reopen from source, then installed, checked encryption and window launch, and uninstalled. [Job](https://github.com/morzelowski/WireSift/actions/runs/46604443769/job/142493545634) |
+| Ubuntu 24.04 x64 | [Base and CPython 3.12 add-on](https://github.com/morzelowski/WireSift/actions/runs/46611022580/artifacts/15469036065) | Installed launcher, replacement of the add-on with the same SQLCipher binary, project reopen and purge. The Tk source run checked encrypted copy and backup. [Job](https://github.com/morzelowski/WireSift/actions/runs/46611022580/job/142515986692) |
+| Debian 13 x64 | [Base and CPython 3.13 add-on](https://github.com/morzelowski/WireSift/actions/runs/46611022580/artifacts/15467872218) | The same checks with Debian's Python and Tcl/Tk. [Job](https://github.com/morzelowski/WireSift/actions/runs/46611022580/job/142515987112) |
+| macOS 15 Apple Silicon | [Ad-hoc signed DMG](https://github.com/morzelowski/WireSift/actions/runs/46611022607/artifacts/15469115568) | Verified encrypted capture, copy and reopen from source, then checked encryption and window launch from the mounted image and a temporary installed copy. [Job](https://github.com/morzelowski/WireSift/actions/runs/46611022607/job/142515986966) |
+| Windows Server 2025 x64 | [Unsigned Setup executable](https://github.com/morzelowski/WireSift/actions/runs/46611022607/artifacts/15469351858) | Verified encrypted capture, copy and reopen from source, then installed, checked encryption and window launch, and uninstalled. [Job](https://github.com/morzelowski/WireSift/actions/runs/46611022607/job/142515987277) |
 
 ## Earlier prototype builds
 

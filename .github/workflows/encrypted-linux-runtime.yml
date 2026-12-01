@@ -12,6 +12,7 @@ on:
       - 'wiresift/project*.py'
       - 'wiresift/runtime_check.py'
       - 'tests/gui_encryption_smoke.py'
+      - 'tests/test_project_copy.py'
       - 'tests/test_project_encryption.py'
   workflow_dispatch:
     inputs:
@@ -47,7 +48,7 @@ jobs:
           CC=gcc WIRESIFT_BUILD_JOBS=2 bash packaging/encryption/build-linux-runtime.sh "$python" "$RUNNER_TEMP/wiresift-cipher"
           "$python" -m pip install --no-deps --no-index "$RUNNER_TEMP"/wiresift-cipher/release/sqlcipher3-*.whl
           "$python" -c 'from wiresift.project_cipher import require_sqlcipher; require_sqlcipher()'
-          "$python" -m unittest tests.test_project_encryption -v
+          "$python" -m unittest tests.test_project_encryption tests.test_project_copy -v
       - name: Run desktop capture and reopen test
         if: github.event_name == 'push' || inputs.desktop_smoke
         run: xvfb-run -a "$RUNNER_TEMP/wiresift-encrypted/bin/python" -m tests.gui_encryption_smoke
@@ -95,7 +96,7 @@ jobs:
           CC=gcc WIRESIFT_BUILD_JOBS=2 bash packaging/encryption/build-linux-runtime.sh "$python" "$RUNNER_TEMP/wiresift-cipher"
           "$python" -m pip install --no-deps --no-index "$RUNNER_TEMP"/wiresift-cipher/release/sqlcipher3-*.whl
           "$python" -c 'from wiresift.project_cipher import require_sqlcipher; require_sqlcipher()'
-          "$python" -m unittest tests.test_project_encryption -v
+          "$python" -m unittest tests.test_project_encryption tests.test_project_copy -v
       - name: Run desktop capture and reopen test under the Debian interpreter
         if: github.event_name == 'push' || inputs.desktop_smoke
         run: xvfb-run -a "$RUNNER_TEMP/wiresift-encrypted/bin/python" -m tests.gui_encryption_smoke

@@ -7,9 +7,11 @@ from collections.abc import Callable
 from tkinter import ttk
 
 
-def request_passphrase(parent: tk.Tk, translate: Callable[..., str], *, create: bool) -> str | None:
+def request_passphrase(
+    parent: tk.Tk, translate: Callable[..., str], *, create: bool, title: str | None = None,
+) -> str | None:
     window = tk.Toplevel(parent, name="project_passphrase")
-    window.title(translate("encrypted_set_password" if create else "encrypted_unlock"))
+    window.title(title or translate("encrypted_set_password" if create else "encrypted_unlock"))
     window.transient(parent)
     window.minsize(475, 0)
     window.columnconfigure(0, weight=1)

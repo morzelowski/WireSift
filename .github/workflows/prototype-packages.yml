@@ -10,6 +10,8 @@ on:
       - 'packaging/**'
       - 'wiresift/**'
       - 'tests/gui_encryption_smoke.py'
+      - 'tests/project_copy_fixture.py'
+      - 'tests/test_project_copy.py'
       - 'tests/test_project_encryption.py'
   workflow_dispatch:
 
@@ -42,8 +44,15 @@ jobs:
           test_env="$RUNNER_TEMP/wiresift-encryption-test"
           python3 -m venv "$test_env"
           "$test_env/bin/python" -m pip install --no-index --no-deps "$WIRESIFT_SQLCIPHER_WHEEL"
-          "$test_env/bin/python" -m unittest tests.test_project_encryption
+          "$test_env/bin/python" -m unittest tests.test_project_encryption tests.test_project_copy -v
           "$test_env/bin/python" -m tests.gui_encryption_smoke
+          "$test_env/bin/python" -m tests.project_copy_fixture write dist/portability/fixture.wiresiftx
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-synthetic-encrypted-copy
+          path: dist/portability/fixture.wiresiftx
+          if-no-files-found: error
+          retention-days: 2
       - name: Build ad-hoc signed Apple Silicon prototype
         run: |
           bash packaging/macos/build-dmg.sh . 0.1.0 "dist/macos" "$RUNNER_TEMP/wiresift-notices"
@@ -83,7 +92,15 @@ jobs:
           python -m pip install --no-deps --no-index --target $testRuntime dist/windows-sqlcipher/sqlcipher3-0.6.5-cp313-cp313-win_amd64.whl
           if ($LASTEXITCODE -ne 0) { throw 'Installing the verified wheel for desktop testing failed.' }
           $env:PYTHONPATH = $testRuntime
+          python -m unittest tests.test_project_encryption tests.test_project_copy -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m tests.gui_encryption_smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-encryption-runtime-for-portability
+          path: dist/windows-sqlcipher/sqlcipher3-0.6.5-cp313-cp313-win_amd64.whl
+          if-no-files-found: error
+          retention-days: 2
       - name: Build unsigned Windows installer with the verified SQLCipher wheel
         shell: pwsh
         run: ./packaging/windows/build.ps1 -SqlcipherWheel dist/windows-sqlcipher/sqlcipher3-0.6.5-cp313-cp313-win_amd64.whl
@@ -99,3 +116,29 @@ jobs:
             dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
             dist/windows/SHA256SUMS
           if-no-files-found: error
+
+  encrypted-copy-portability:
+    name: Open a macOS encrypted copy on Windows
+    needs: [macos-package, windows-package]
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.17'
+          architecture: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-synthetic-encrypted-copy
+          path: dist/portability
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-encryption-runtime-for-portability
+          path: dist/portability
+      - name: Verify the copy with the Windows SQLCipher runtime
+        shell: pwsh
+        run: |
+          python -m pip install --no-deps --no-index dist/portability/sqlcipher3-0.6.5-cp313-cp313-win_amd64.whl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m tests.project_copy_fixture read dist/portability/fixture.wiresiftx
