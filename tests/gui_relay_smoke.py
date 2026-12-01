@@ -1,6 +1,7 @@
 """Exercise a TCP half-close, bidirectional inspection, and project reopen in Tk."""
 
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -50,7 +51,7 @@ def select_relay_tab(desktop: Desktop):
 def inspect_flow(desktop: Desktop, upstream: str | None = None, *, select=True):
     history = desktop.app.relay_history
     desktop.until(history.get_children, "completed TCP connection in history")
-    (row,) = history.get_children()
+    row = history.get_children()[0]
     _, client_address, upstream_address, outcome, _ = history.item(row, "values")
     assert client_address.startswith("127.0.0.1:")
     assert upstream_address.startswith("127.0.0.1:")
@@ -71,21 +72,41 @@ def inspect_flow(desktop: Desktop, upstream: str | None = None, *, select=True):
 
 def record_project(path: Path):
     with closing(Desktop()) as desktop:
+        app = desktop.app
         with patch("wiresift.ui.filedialog.asksaveasfilename", return_value=str(path)):
-            desktop.app._new_button.invoke()
+            app._new_button.invoke()
         select_relay_tab(desktop)
         with socket.create_server(("127.0.0.1", 0)) as origin:
             upstream = f"127.0.0.1:{origin.getsockname()[1]}"
-            desktop.app.relay_destination.set(upstream)
-            desktop.app.relay_start_button.invoke()
-            desktop.until(lambda: desktop.app.relay_bound_port is not None, "TCP relay listener")
+            app.relay_destination.set(upstream)
+            app.relay_start_button.invoke()
+            desktop.until(lambda: app.relay_bound_port is not None, "TCP relay listener")
             with ThreadPoolExecutor(max_workers=2) as sockets:
-                received = sockets.submit(reply_after_client_fin, origin)
-                response = sockets.submit(send_then_half_close, desktop.app.relay_bound_port)
-                desktop.until(lambda: received.done() and response.done(), "bidirectional half-close exchange")
-                assert received.result() == CLIENT_BYTES
-                assert response.result() == UPSTREAM_BYTES
-            inspect_flow(desktop, upstream)
+                def capture():
+                    received = sockets.submit(reply_after_client_fin, origin)
+                    response = sockets.submit(send_then_half_close, app.relay_bound_port)
+                    desktop.until(lambda: received.done() and response.done(), "bidirectional half-close exchange")
+                    assert received.result() == CLIENT_BYTES
+                    assert response.result() == UPSTREAM_BYTES
+
+                capture()
+                inspect_flow(desktop, upstream)
+                (selected,) = app.relay_history.selection()
+                app.relay_client_text.tag_add("sel", "1.0", "1.9")
+                capture()
+                desktop.until(app._show_new_button.winfo_viewable, "pending TCP history entries")
+                assert app.relay_history.get_children() == (selected,)
+                assert app.relay_history.selection() == (selected,)
+                assert app.relay_client_text.get("sel.first", "sel.last") == "synthetic"
+
+                with patch("wiresift.project.Project.history", side_effect=sqlite3.OperationalError("synthetic read error")):
+                    app._capture_tabs.select(0)
+                    desktop.until(lambda: app._notice == "history_error", "HTTP tab history read error")
+                assert not app._show_new_button.winfo_viewable()
+                select_relay_tab(desktop)
+                assert len(app.relay_history.get_children()) == 2
+                assert app.relay_history.selection() == (selected,)
+                assert not app._show_new_button.winfo_viewable()
     assert path.is_file(), "The project file was not created"
     print("Recorded both TCP directions and FINs in a project, displayed the connection, and closed the desktop.")
 

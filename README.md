@@ -31,6 +31,8 @@ Use **View → Find in History**, `⌘F` on macOS, or `Ctrl+F` on Windows and Li
 
 In HTTP history, combine the status class with your search and bookmarks. Select **5xx** to show server error responses for the current search.
 
+While you inspect a selected HTTP exchange or TCP connection, new matching records stay queued for display. Choose **Show New Entries** to load the latest history. Capture keeps saving records while you read.
+
 The listener forwards to exactly one configured loopback origin. The HTTP view records forwarded headers and bounded body previews. A project may contain sensitive local traffic. Store it in a private location and copy it only after closing the application.
 
 ## Connect a local AI client

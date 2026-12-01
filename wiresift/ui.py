@@ -262,6 +262,9 @@ class WireSiftApp:
         self._newer_button.grid(row=0, column=4, padx=(0, 7))
         self._older_button = ttk.Button(paging, command=self._older)
         self._older_button.grid(row=0, column=5)
+        self._show_new_button = ttk.Button(paging, command=self._show_new_entries, takefocus=True, width=0)
+        self._show_new_button.grid(row=1, column=0, columnspan=6, sticky="w", pady=(4, 0))
+        self._show_new_button.grid_remove()
 
         footer = ttk.Frame(shell)
         footer.grid(row=6, column=0, sticky="ew", pady=(5, 0))
@@ -369,6 +372,7 @@ class WireSiftApp:
             (self.tls_details_button, "tls_details"),
             (self._client_button, "client_launch"),
             (self._newer_button, "newer"), (self._older_button, "older"),
+            (self._show_new_button, "show_new_entries"),
             (self._copy_cancel_button, "cancel"),
         ):
             widget.configure(text=self.tr(key))
@@ -931,8 +935,11 @@ class WireSiftApp:
             status = self._session.status
             if status != self._status or stopped:
                 self._report_capture_diagnostics(status, stopped)
-            if status.saved != self._status.saved and len(self._pages) == 1 and self._session_is_relay == self._relay_active:
-                self._refresh_history()
+            if (
+                status.saved != self._status.saved and len(self._pages) == 1
+                and self._session_is_relay == self._relay_active and self._search_job is None
+            ):
+                self._refresh_history(incoming=True)
             if status != self._status:
                 if status.writer_failed:
                     self._show_notice("writer_error")
@@ -991,12 +998,12 @@ class WireSiftApp:
             self.root.after_cancel(self._search_job)
         self._search_job = self.root.after(120, self._apply_search)
 
-    def _apply_search(self) -> bool:
+    def _apply_search(self, *, keep_pending_on_error: bool = False) -> bool:
         if self._search_job is not None:
             self.root.after_cancel(self._search_job)
         self._search_job = None
         self._pages = [None]
-        return self._refresh_history()
+        return self._refresh_history(keep_pending_on_error=keep_pending_on_error)
 
     def _older(self) -> None:
         if self._next_page is not None:
@@ -1008,7 +1015,20 @@ class WireSiftApp:
             self._pages.pop()
             self._refresh_history()
 
-    def _refresh_history(self) -> bool:
+    def _show_new_entries(self) -> None:
+        had_focus = self.root.focus_get() == self._show_new_button
+        if self._apply_search(keep_pending_on_error=self._search_job is None):
+            tree = self.relay_history if self._relay_active else self.history
+            tree.yview_moveto(0)
+            if had_focus:
+                tree.focus_set()
+                if not tree.selection() and (rows := tree.get_children()):
+                    tree.focus(rows[0])
+                    tree.selection_set(rows[0])
+
+    def _refresh_history(self, *, incoming: bool = False, keep_pending_on_error: bool = False) -> bool:
+        if not (incoming or keep_pending_on_error):
+            self._show_new_button.grid_remove()
         relay = self._relay_active
         tree = self.relay_history if relay else self.history
         query = self.search.get().strip()
@@ -1031,22 +1051,26 @@ class WireSiftApp:
         except PROJECT_ERRORS:
             self._show_notice("history_error")
             return False
-        self._next_page = rows[PAGE_SIZE - 1].id if len(rows) > PAGE_SIZE else None
+        page = rows[:PAGE_SIZE]
+        previous = tree.selection()
+        if incoming and previous and page != self._visible_rows.get(relay):
+            self._show_new_button.grid()
+            return True
+        self._show_new_button.grid_remove()
+        self._next_page = page[-1].id if len(rows) > PAGE_SIZE else None
         self._older_button.configure(state="normal" if self._next_page else "disabled")
         self._newer_button.configure(state="normal" if len(self._pages) > 1 else "disabled")
         empty_key = "history_no_match" if query or status_class else ("relay_empty" if relay else "history_empty")
         if not query and not status_class and not relay and self.bookmarked_only.get():
             empty_key = "bookmarks_empty"
         self._empty_label.configure(text="" if rows else self.tr(empty_key))
-        rows = rows[:PAGE_SIZE]
-        if rows == self._visible_rows.get(relay) and self.language == self._rendered_language.get(relay):
+        if page == self._visible_rows.get(relay) and self.language == self._rendered_language.get(relay):
             return True
-        self._visible_rows[relay] = rows
+        self._visible_rows[relay] = page
         self._rendered_language[relay] = self.language
-        previous = tree.selection()
         viewport = tree.yview()[0]
         tree.delete(*tree.get_children())
-        for row in rows:
+        for row in page:
             timestamp = datetime.fromtimestamp(row.started_ns / 1e9).strftime(DATE_FORMATS[self.language])
             duration = self.tr("duration_value", value=number(self.language, row.duration_ns / 1e6, 1))
             if isinstance(row, RelayRow):

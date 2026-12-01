@@ -48,12 +48,12 @@ def serve_origin():
             worker.join()
 
 
-def request_through_proxy(port: int, origin: str) -> tuple[int, bytes]:
+def request_through_proxy(port: int, origin: str, *, fixture: str = "inventory") -> tuple[int, bytes]:
     client = HTTPConnection("127.0.0.1", port, timeout=5)
     try:
         client.request(
             "POST", f"{origin}{REQUEST_PATH}", REQUEST_BODY,
-            {"Content-Type": "application/json", "X-Fixture": "inventory"},
+            {"Content-Type": "application/json", "X-Fixture": fixture},
         )
         with client.getresponse() as response:
             return response.status, response.read()

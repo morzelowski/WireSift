@@ -88,6 +88,20 @@ class Desktop:
             assert not history.get_children()
             assert self.root.focus_get() == entry
 
+    def show_new_history_with_keyboard(self, history):
+        button = self.app._show_new_button
+        self.until(button.winfo_viewable, "visible Show New Entries button")
+        assert button.cget("text") == self.app.tr("show_new_entries")
+        self.root.focus_force()
+        previous = button.tk_focusPrev()
+        previous.focus_set()
+        previous.event_generate("<Tab>")
+        self.until(lambda: self.root.focus_get() == button, "keyboard focus on Show New Entries")
+        button.event_generate("<KeyPress-space>")
+        button.event_generate("<KeyRelease-space>")
+        self.until(lambda: self.root.focus_get() == history, "history keyboard focus after showing new entries")
+        assert not button.winfo_viewable()
+
     def close(self):
         if not self.root.tk.call("info", "commands", "."):
             return
@@ -98,20 +112,73 @@ class Desktop:
 
 
 def record_project(path: Path):
-    with closing(Desktop()) as desktop:
+    with closing(Desktop()) as desktop, patch("wiresift.ui.PAGE_SIZE", 2):
+        app = desktop.app
         with patch("wiresift.ui.filedialog.asksaveasfilename", return_value=str(path)):
-            desktop.app._new_button.invoke()
-        with serve_origin() as origin:
-            desktop.app.origin.set(origin)
-            desktop.app.start_button.invoke()
-            desktop.until(lambda: desktop.app.bound_port is not None, "proxy listener")
-            with ThreadPoolExecutor(max_workers=1) as clients:
-                exchange = clients.submit(request_through_proxy, desktop.app.bound_port, origin)
+            app._new_button.invoke()
+        with serve_origin() as origin, ThreadPoolExecutor(max_workers=1) as clients:
+            app.origin.set(origin)
+            app.start_button.invoke()
+            desktop.until(lambda: app.bound_port is not None, "proxy listener")
+
+            def capture(saved):
+                exchange = clients.submit(request_through_proxy, app.bound_port, origin, fixture=f"history-entry-{saved}")
                 desktop.until(exchange.done, "HTTP response through the actual proxy")
                 assert exchange.result() == (201, RESPONSE_BODY)
+                desktop.until(lambda: app._status.saved == saved, f"{saved} committed HTTP exchanges")
+
+            capture(1)
             desktop.inspect_exchange()
+            check_live_history(desktop, capture)
     assert path.is_file(), "The project file was not created"
-    print("Created project, captured POST 201, displayed both bodies, and closed the desktop.")
+    print("Captured HTTP traffic, kept the inspector selection during live review, and showed new entries by keyboard.")
+
+
+def check_live_history(desktop: Desktop, capture):
+    app = desktop.app
+    history, body, button = app.history, app.response_text, app._show_new_button
+    (first,) = history.get_children()
+    app._project.save_annotation(int(first), Annotation(bookmarked=True))
+    app._bookmark_filter.invoke()
+    desktop.root.update()
+    body.tag_add("sel", "1.0", "1.4")
+    capture(2)
+    assert history.get_children() == (first,) and history.selection() == (first,)
+    assert body.get("sel.first", "sel.last") == "HTTP"
+    assert not button.winfo_viewable(), "An unbookmarked exchange produced a pending button"
+
+    app._bookmark_filter.invoke()
+    second, _ = history.get_children()
+    history.selection_set(second)
+    desktop.root.update()
+    body.tag_add("sel", "1.0", "1.4")
+    body.focus_set()
+    capture(3)
+    assert history.get_children() == (second, first) and history.selection() == (second,)
+    assert body.get("sel.first", "sel.last") == "HTTP"
+    with patch("wiresift.project.Project.history", side_effect=sqlite3.OperationalError("synthetic read error")):
+        button.invoke()
+    assert button.winfo_viewable() and history.selection() == (second,)
+    desktop.show_new_history_with_keyboard(history)
+    third, remaining = history.get_children()
+    assert remaining == second and history.selection() == (second,)
+
+    desktop.root.update()
+    body.tag_add("sel", "1.0", "1.4")
+    capture(4)
+    assert history.get_children() == (third, second) and history.selection() == (second,)
+    assert body.get("sel.first", "sel.last") == "HTTP"
+    assert app._next_page == int(second), "Incoming entries changed the displayed page's cursor"
+    desktop.show_new_history_with_keyboard(history)
+    fourth, remaining = history.get_children()
+    assert int(fourth) > int(third) and remaining == third
+    assert history.focus() == fourth and history.selection() == (fourth,)
+    desktop.until(lambda: "history-entry-4" in app.request_text.get("1.0", "end"), "newest HTTP request in inspector")
+    history.event_generate("<Down>")
+    assert history.focus() == third and history.selection() == (third,)
+    desktop.until(lambda: "history-entry-3" in app.request_text.get("1.0", "end"), "next HTTP request in inspector")
+    app._older_button.invoke()
+    assert history.get_children() == (second, first)
 
 
 def filter_status_with_keyboard(desktop: Desktop, path: Path, exchange_id: str):

@@ -82,6 +82,7 @@ MESSAGES = {
     "duration_value": "{value} ms",
     "newer": "Neuere",
     "older": "Ältere",
+    "show_new_entries": "Neue Einträge anzeigen",
     "request": "Anfrage",
     "response": "Antwort",
     "inspector_empty": "Wählen Sie einen Eintrag, um Anfrage und Antwort zu prüfen.",
