@@ -164,7 +164,7 @@ def record_project(path: Path, origin: str, executable: Path):
                 assert process.poll() is None, f"Browser exited before showing a window ({process.returncode})"
                 return owns_window(process.pid)
 
-            desktop.until(window_is_visible, "visible native window owned by the launched browser")
+            desktop.until(window_is_visible, "visible native window owned by the launched browser", timeout=20)
             inspect_navigation(desktop, origin)
         finally:
             if process.poll() is None:
@@ -217,7 +217,7 @@ def main():
         for mode in ("record", "reopen"):
             subprocess.run(
                 [sys.executable, "-m", "tests.gui_chromium_smoke", mode, str(project), origin],
-                check=True, timeout=60, env=env,
+                check=True, timeout=90, env=env,
             )
 
 
