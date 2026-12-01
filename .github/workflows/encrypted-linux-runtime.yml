@@ -76,7 +76,7 @@ jobs:
           /usr/bin/python3 engine/build_extension.py
           /usr/bin/python3 engine/collect_notices.py "$native_notices"
           bash packaging/linux/build-native-deb.sh wiresift/_native_capture.abi3.so "$native_notices" \
-            "$WIRESIFT_DEB_VERSION+abi3" "$WIRESIFT_DEB_VERSION" "$artifact_dir"
+            "$WIRESIFT_DEB_VERSION+ubuntu2404+abi3" "$WIRESIFT_DEB_VERSION" "$artifact_dir"
           bash packaging/encryption/smoke-installed-linux.sh "$artifact_dir"/wiresift_*_all.deb \
             "$artifact_dir"/wiresift-encryption-runtime_*_amd64.deb \
             "$baseline_dir"/wiresift-encryption-runtime_*_amd64.deb \
@@ -135,7 +135,7 @@ jobs:
           /usr/bin/python3 engine/build_extension.py
           /usr/bin/python3 engine/collect_notices.py "$native_notices"
           bash packaging/linux/build-native-deb.sh wiresift/_native_capture.abi3.so "$native_notices" \
-            "$WIRESIFT_DEB_VERSION+abi3" "$WIRESIFT_DEB_VERSION" "$artifact_dir"
+            "$WIRESIFT_DEB_VERSION+debian13+abi3" "$WIRESIFT_DEB_VERSION" "$artifact_dir"
           bash packaging/encryption/smoke-installed-linux.sh "$artifact_dir"/wiresift_*_all.deb \
             "$artifact_dir"/wiresift-encryption-runtime_*_amd64.deb \
             "$baseline_dir"/wiresift-encryption-runtime_*_amd64.deb \
