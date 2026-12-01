@@ -9,7 +9,7 @@
 
 ## Commercial release gate
 
-- WireSift must ship a built-in Model Context Protocol (MCP) server for AI clients on every supported desktop platform. Treat MCP integration as a required release feature. Start with read-only access to an explicitly selected authorized project, bounded search, and redacted diagnostic evidence. Reuse the product's project and analysis mechanisms, document the tool contract, and verify interoperability with an actual MCP client from each installed build.
+- WireSift must ship a built-in Model Context Protocol (MCP) server for AI clients on every supported desktop platform. Treat MCP integration as a required release feature. Start with read-only access. The user selects an authorized project and approves the local client. Bound search and redact sensitive data from returned evidence. Reuse the product's project and analysis mechanisms, document the tool contract, and verify interoperability with an actual MCP client from each installed build.
 
 ## Before promoting a change to `main`
 
