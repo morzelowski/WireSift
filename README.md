@@ -14,6 +14,10 @@ python3 -m wiresift
 
 Open an existing project directly with `python3 -m wiresift path/to/project.wiresift`.
 
+## HTML desktop preview on macOS
+
+The Apple Silicon preview opens closed, unencrypted projects in the current format. Use **Proxy** to search their recorded HTTP history. Use **Target → Site map** to browse the observed origins and paths on the current page. Selecting a resource shows its matching exchanges and the selected request and response. Use the capture workspace for live recording and project editing. [Package and smoke commands](packaging/macos/README.md#html-desktop-preview)
+
 ## Capture a synthetic exchange
 
 1. On a local test machine, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory tests`.

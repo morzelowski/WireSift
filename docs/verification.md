@@ -110,6 +110,12 @@ The native Target view keeps its resizable resource tree beside the selected exc
 
 Pretty, Raw and Hex are available independently in Request and Response. The smoke checks real binary body bytes, incomplete bodies, JSON token preservation, keyboard selection and detached panes. The Python and Rust selectors use the same project inspection path. [Message modes smoke](../tests/gui_message_modes_smoke.py)
 
+### Resource browsing in the packaged HTML workspace
+
+The macOS HTML development build exercises its own origin and path tree, matching exchanges and the shared message panels. The built-in smoke opens a disposable project through the bridge, searches its Proxy history, chooses a different origin in Target, checks the selected response, and returns to the original search and exchange. Other smoke cases cover a busy project, a missing project and an encrypted extension. [Packaged workspace smoke](../packaging/macos/smoke-html-app.py)
+
+The resource response contains observations from a bounded scan page. It omits URL credentials, query strings and fragments and returns exact grouping keys for retained origins and paths. The unit test forces the 512 KiB transport limit, counts dropped observations and uses the returned cursor to reach the next scan page. It also checks the unchanged directory and rejects a replaced selected project. [Bridge regression tests](../tests/test_desktop_project.py)
+
 ### Installed preview restoration
 
 The Ubuntu development DEB from `192bcf4` ran `/usr/bin/wiresift` as an unprivileged user on private Xvfb in a network-disabled Ubuntu 24.04.5 amd64 container. The package SHA-256 `d1af4097c3dfcf19b04906eb0bd2e9829c61b36a1235298ebfb808773c8a2a40` matched the manifest. The later `cf564a8` commit changes only the source GUI test. [Ubuntu artifact and manifest](https://github.com/morzelowski/WireSift/actions/runs/46705488583/artifacts/15519395325) · [Package job](https://github.com/morzelowski/WireSift/actions/runs/46705488583/job/142850342469)

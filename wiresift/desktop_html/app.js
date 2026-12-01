@@ -12,15 +12,27 @@
     "invalid_request", "project_read_failed", "project_busy", "project_changed", "unsupported_project",
     "encrypted_project", "not_found", "no_project", "busy", "bridgeUnavailable",
   ]);
-  const state = {
-    locale: "en", project: "", query: "", pages: [null], nextBefore: null, rows: [], selected: null, message: null,
-    opening: false, readingHistory: false, readingMessage: false, pendingQuery: false, error: "",
-    display: { request: "pretty", response: "pretty" },
-  };
+  function workspaceState(display = { request: "pretty", response: "pretty" }) {
+    return {
+      query: "", pages: [null], nextBefore: null, rows: [], selected: null, message: null,
+      version: 0, loaded: false, readingPage: false, readingMessage: false, error: "",
+      display, focus: null, scrollTop: 0,
+    };
+  }
+
+  function resourceState() {
+    return { roots: new Map(), items: new Map(), selected: null, focus: null, expanded: new Set(), omittedCount: 0, visible: [] };
+  }
+
+  const state = { locale: "en", project: "", view: "proxy", opening: false, pendingQuery: false, error: "" };
+  let proxy = workspaceState();
+  let target = workspaceState();
+  let resources = resourceState();
+  const current = () => state.view === "proxy" ? proxy : target;
+  const shownRows = () => state.view === "proxy" ? proxy.rows : resources.items.get(resources.selected)?.rows ?? [];
   const rowButtons = new Map();
   const bridgeQueue = new Map();
   let nativeReading = false;
-  let historyVersion = 0;
   let messageVersion = 0;
   let queryTimer;
 
@@ -80,12 +92,120 @@
     }).format(date);
   }
 
+  function buildResources() {
+    const previous = resources;
+    resources = resourceState();
+    resources.omittedCount = previous.omittedCount;
+    const query = target.query.trim().toLowerCase();
+    function add(items, parent, kind, origin, path, title, row) {
+      const key = JSON.stringify([kind, origin, path]);
+      let item = items.get(key);
+      if (!item) {
+        item = { key, kind, parent, title, origin, fullLabel: path || origin, children: new Map(), rows: [] };
+        items.set(key, item);
+        resources.items.set(key, item);
+      }
+      item.rows.push(row);
+      return item;
+    }
+
+    for (const row of target.rows) {
+      if (query && !`${row.origin} ${row.path}`.toLowerCase().includes(query)) continue;
+      let item = add(resources.roots, null, "origin", row.origin, "", row.origin, row);
+      let start = 1;
+      // Collapse any deeper suffix into the exact path leaf to bound the number of tree items.
+      for (let depth = 0; depth < 8; depth++) {
+        const slash = row.path.indexOf("/", start);
+        if (slash < 0) break;
+        const exactPrefix = row.path.slice(0, slash + 1);
+        item = add(item.children, item, "directory", row.origin, exactPrefix, row.path.slice(start, slash + 1), row);
+        start = slash + 1;
+      }
+      add(item.children, item, "path", row.origin, row.path, row.path.slice(start) || "/", row);
+    }
+
+    resources.expanded = new Set([...previous.expanded].filter(key => resources.items.has(key)));
+    const selected = resources.items.get(previous.selected) ?? resources.roots.values().next().value;
+    resources.selected = selected?.key ?? null;
+    resources.focus = resources.items.has(previous.focus) ? previous.focus : resources.selected;
+    for (let item = selected; item; item = item.parent) {
+      if (item.children.size) resources.expanded.add(item.key);
+    }
+    if (query) {
+      for (const item of resources.items.values()) if (item.children.size) resources.expanded.add(item.key);
+    }
+  }
+
+  function renderTree(takeFocus = false) {
+    const tree = $("resource-tree");
+    const restoreFocus = takeFocus || tree.contains(document.activeElement);
+    const list = document.createDocumentFragment();
+    resources.visible = [];
+    function append(items, depth) {
+      let position = 0;
+      for (const item of items.values()) {
+        const button = node("button", "", "tree-item");
+        button.type = "button";
+        button.dataset.resourceKey = item.key;
+        button.dataset.resourceKind = item.kind;
+        button.dataset.resourceLabel = item.fullLabel;
+        button.title = item.fullLabel;
+        button.style.setProperty("--depth", String(depth));
+        button.setAttribute("role", "treeitem");
+        button.setAttribute("aria-level", String(depth + 1));
+        button.setAttribute("aria-posinset", String(++position));
+        button.setAttribute("aria-setsize", String(items.size));
+        button.setAttribute("aria-selected", String(resources.selected === item.key));
+        const expanded = resources.expanded.has(item.key);
+        const arrow = node("span", "", "tree-expander");
+        arrow.setAttribute("aria-hidden", "true");
+        if (item.children.size) {
+          button.setAttribute("aria-expanded", String(expanded));
+          arrow.textContent = expanded ? "▾" : "▸";
+          arrow.dataset.expand = "true";
+        }
+        button.append(arrow, node("span", item.title, "tree-label"));
+        resources.visible.push({ item, button });
+        list.append(button);
+        if (expanded) append(item.children, depth + 1);
+      }
+    }
+    append(resources.roots, 0);
+    tree.replaceChildren(list);
+    tree.tabIndex = resources.visible.length ? -1 : 0;
+    const focused = resources.visible.find(entry => entry.item.key === resources.focus) ?? resources.visible[0];
+    focusResource(focused, restoreFocus);
+    const empty = $("tree-empty");
+    const loadError = !target.loaded && (target.error || state.error);
+    const text = !state.project ? "openPrompt" : target.readingPage ? "resourceLoading"
+      : loadError || (target.query ? "resourceNoMatches" : "resourceEmpty");
+    empty.hidden = resources.visible.length > 0;
+    empty.textContent = tr(text);
+    $("retry-resources").hidden = !state.project || !loadError || target.readingPage || state.opening;
+    const omitted = $("resources-omitted");
+    omitted.hidden = resources.omittedCount === 0;
+    omitted.textContent = tr("resourceOmitted", { count: humanNumber(resources.omittedCount) });
+  }
+
+  function focusResource(entry, takeFocus = true) {
+    resources.focus = entry?.item.key ?? null;
+    for (const { button } of resources.visible) button.tabIndex = button === entry?.button ? 0 : -1;
+    if (takeFocus) (entry?.button ?? $("resource-tree")).focus();
+  }
+
+  function toggleResource(item) {
+    if (resources.expanded.has(item.key)) resources.expanded.delete(item.key);
+    else resources.expanded.add(item.key);
+    resources.focus = item.key;
+    renderTree(true);
+  }
+
   function renderRows() {
     const container = $("history-rows");
     const restoreFocus = container.contains(document.activeElement);
     const list = document.createDocumentFragment();
     rowButtons.clear();
-    for (const row of state.rows) {
+    for (const row of shownRows()) {
       const trNode = node("tr");
       trNode.dataset.rowId = row.id;
       const button = node("button", row.id, "row-button");
@@ -100,38 +220,45 @@
       const status = Number.isInteger(row.status) ? row.status : null;
       const statusClass = status >= 500 ? "status-error" : status >= 400 ? "status-warn" : status >= 200 && status < 300 ? "status-good" : "";
       cell(trNode, status === null ? "—" : String(status), statusClass);
-      cell(trNode, bodySize(row.bodyBytes));
-      cell(trNode, Number.isFinite(row.durationMs) ? `${humanNumber(row.durationMs, 1)} ms` : "—");
-      cell(trNode, timestamp(literal(row.startedAt)));
-      const marker = cell(trNode, row.bookmarked === true ? "★" : "", "marker");
-      if (row.bookmarked === true) marker.setAttribute("aria-label", tr("bookmarked"));
+      if (state.view === "proxy") {
+        cell(trNode, bodySize(row.bodyBytes));
+        cell(trNode, Number.isFinite(row.durationMs) ? `${humanNumber(row.durationMs, 1)} ms` : "—");
+        cell(trNode, timestamp(literal(row.startedAt)));
+        const marker = cell(trNode, row.bookmarked === true ? "★" : "", "marker");
+        if (row.bookmarked === true) marker.setAttribute("aria-label", tr("bookmarked"));
+      }
       list.append(trNode);
     }
     container.replaceChildren(list);
     highlightRow();
-    if (restoreFocus) rowButtons.get(state.selected)?.focus();
+    if (restoreFocus) rowButtons.get(current().selected)?.focus();
     const empty = $("history-empty");
-    empty.hidden = state.rows.length > 0;
+    empty.hidden = shownRows().length > 0;
     empty.textContent = tr(state.project ? "noExchanges" : "openPrompt");
-    $("page-count").textContent = state.project ? tr("onPage", { count: humanNumber(state.rows.length) }) : "";
+    $("page-count").textContent = state.project ? tr("onPage", { count: humanNumber(shownRows().length) }) : "";
+    if (state.view === "target") {
+      const item = resources.items.get(resources.selected);
+      const label = item ? item.kind === "origin" ? item.origin : item.origin + item.fullLabel : "";
+      $("resource-selection").textContent = $("resource-selection").title = label;
+    }
   }
 
   function highlightRow() {
     for (const [id, button] of rowButtons) {
-      const selected = id === state.selected;
+      const selected = id === current().selected;
       button.closest("tr").dataset.selected = String(selected);
       button.setAttribute("aria-current", String(selected));
-      button.tabIndex = selected || (state.selected === null && id === state.rows[0]?.id) ? 0 : -1;
+      button.tabIndex = selected || (current().selected === null && id === shownRows()[0]?.id) ? 0 : -1;
     }
   }
 
   function renderMessage(sideName) {
-    const selected = state.message?.[sideName];
-    const active = state.display[sideName];
+    const selected = current().message?.[sideName];
+    const active = current().display[sideName];
     const pre = $(`${sideName}-message`);
     const text = selected ? literal(selected[active]) : "";
     pre.classList.toggle("is-empty", !text);
-    const emptyState = selected ? "emptyMessage" : state.readingMessage ? "messageInProgress" : "chooseExchange";
+    const emptyState = selected ? "emptyMessage" : current().readingMessage ? "messageInProgress" : "chooseExchange";
     pre.textContent = text || tr(emptyState);
     $(`${sideName}-size`).textContent = selected ? bodySize(selected.bodyBytes) : "";
     const notice = $(`${sideName}-notice`);
@@ -169,9 +296,9 @@
 
   function renderDetails() {
     const panel = $("details-content");
-    const message = state.message;
+    const message = current().message;
     if (!message) {
-      panel.replaceChildren(node("p", tr(state.readingMessage ? "messageInProgress" : "chooseExchange"), "empty"));
+      panel.replaceChildren(node("p", tr(current().readingMessage ? "messageInProgress" : "chooseExchange"), "empty"));
       return;
     }
     const groups = [detailGroup(tr("readOnly"), [
@@ -195,20 +322,24 @@
   }
 
   function syncControls() {
-    const pagingBlocked = state.opening || state.readingHistory || state.pendingQuery;
+    const active = current();
+    const error = state.error || active.error;
+    const pagingBlocked = state.opening || active.readingPage || (active === proxy && state.pendingQuery);
     $("open-project").disabled = state.opening;
     $("search").disabled = !state.project || state.opening;
-    $("newer").disabled = pagingBlocked || state.pages.length < 2;
-    $("older").disabled = pagingBlocked || state.nextBefore === null;
+    $("resource-search").disabled = !target.loaded || state.opening;
+    $("workspace-proxy").disabled = $("workspace-target").disabled = state.opening;
+    $("newer").disabled = pagingBlocked || active.pages.length < 2;
+    $("older").disabled = pagingBlocked || active.nextBefore === null;
     $("project-name").textContent = state.project || tr("noProject");
     $("project-name").title = state.project;
     let status;
-    if (state.error) status = tr(state.error);
+    if (error) status = tr(error);
     else if (state.opening) status = tr("openInProgress");
-    else if (state.readingHistory) status = tr("historyInProgress");
-    else if (state.readingMessage) status = tr("messageInProgress");
+    else if (active.readingPage) status = tr(active === proxy ? "historyInProgress" : "resourceLoading");
+    else if (active.readingMessage) status = tr("messageInProgress");
     else status = state.project ? tr("selectedProject", { project: state.project }) : tr("noProject");
-    $("status-indicator").dataset.state = state.error ? "error" : state.project ? "open" : "idle";
+    $("status-indicator").dataset.state = error ? "error" : state.project ? "open" : "idle";
     $("status-text").textContent = status;
   }
 
@@ -220,6 +351,7 @@
     for (const item of document.querySelectorAll("[data-i18n]")) item.textContent = tr(item.dataset.i18n);
     for (const item of document.querySelectorAll("[data-placeholder]")) item.placeholder = tr(item.dataset.placeholder);
     for (const item of document.querySelectorAll("[data-aria]")) item.setAttribute("aria-label", tr(item.dataset.aria));
+    if (state.view === "target") renderTree();
     renderRows();
     renderMessages();
     syncControls();
@@ -273,63 +405,80 @@
       && Array.isArray(response.rows);
   }
 
-  function setPage(response) {
-    state.project = response.project;
+  function setPage(space, response) {
     const seen = new Set();
-    state.rows = response.rows.slice(0, rowLimit).filter(row => {
+    space.rows = response.rows.slice(0, rowLimit).filter(row => {
       if (!row || typeof row.id !== "string" || !idPattern.test(row.id) || seen.has(row.id)) return false;
+      if (space === target && (typeof row.origin !== "string" || !row.origin || typeof row.path !== "string" || !row.path.startsWith("/"))) {
+        return false;
+      }
       seen.add(row.id);
       return true;
     });
-    state.nextBefore = typeof response.nextBefore === "string" && idPattern.test(response.nextBefore) ? response.nextBefore : null;
+    space.nextBefore = typeof response.nextBefore === "string" && idPattern.test(response.nextBefore) ? response.nextBefore : null;
+    space.loaded = true;
+    if (space === target) {
+      resources.omittedCount = Number.isSafeInteger(response.omittedCount) && response.omittedCount > 0 ? response.omittedCount : 0;
+      buildResources();
+    }
   }
 
   async function selectExchange(id) {
-    if (state.opening || !rowButtons.has(id) || (id === state.selected && (state.message || state.readingMessage))) return;
+    const space = current();
+    if (state.opening || !rowButtons.has(id) || (id === space.selected && (space.message || space.readingMessage))) return;
     const version = ++messageVersion;
-    state.selected = id;
-    state.message = null;
-    state.error = "";
-    state.readingMessage = true;
+    space.selected = id;
+    space.message = null;
+    state.error = space.error = "";
+    space.readingMessage = true;
     highlightRow();
     renderMessages();
     syncControls();
     const result = await send({ action: "message", id }, () => version === messageVersion);
     if (version !== messageVersion) return;
-    state.readingMessage = false;
+    space.readingMessage = false;
     if (result.ok === true && result.id === id && result.request && typeof result.request === "object"
         && result.response && typeof result.response === "object") {
-      state.message = result;
+      space.message = result;
     } else {
-      state.error = reportedError(result, "not_found");
+      space.error = reportedError(result, "not_found");
     }
     renderMessages();
     syncControls();
   }
 
-  function showPage(result, preserveSelection) {
-    const previous = state.selected;
-    setPage(result);
-    if (!preserveSelection || !state.rows.some(row => row.id === previous)) {
+  function showPage(retryMessage = false) {
+    const space = current();
+    if (!shownRows().some(row => row.id === space.selected)) {
       ++messageVersion;
-      state.selected = null;
-      state.message = null;
-      state.readingMessage = false;
+      space.selected = null;
+      space.message = null;
+      space.readingMessage = false;
     }
+    if (space === target) renderTree();
     renderRows();
-    if (!state.selected && state.rows.length) void selectExchange(state.rows[0].id);
+    if (!space.selected && shownRows().length) void selectExchange(shownRows()[0].id);
+    else if (retryMessage && space.selected && !space.message && !space.readingMessage) void selectExchange(space.selected);
     else renderMessages();
     syncControls();
   }
 
-  function dropChangedProject() {
+  function resetWorkspaces() {
     clearTimeout(queryTimer);
-    ++historyVersion;
-    state.pendingQuery = state.readingHistory = false;
-    state.query = $("search").value = "";
-    state.pages = [null];
+    ++messageVersion;
+    state.pendingQuery = false;
+    $("search").value = $("resource-search").value = "";
+    proxy = workspaceState(proxy.display);
+    target = workspaceState(target.display);
+    resources = resourceState();
+    $("history-scroll").scrollTop = 0;
+  }
+
+  function dropChangedProject() {
+    resetWorkspaces();
+    state.project = "";
     state.error = "project_changed";
-    showPage({ project: "", rows: [] }, false);
+    showPage();
     if (document.activeElement === document.body) $("open-project").focus();
   }
 
@@ -339,72 +488,147 @@
     state.pendingQuery = false;
     state.opening = true;
     state.error = "";
-    state.readingHistory = state.readingMessage = false;
-    ++historyVersion;
+    for (const space of [proxy, target]) {
+      space.readingPage = space.readingMessage = false;
+      ++space.version;
+    }
     ++messageVersion;
     syncControls();
     renderMessages();
     const result = await send({ action: "open" });
     state.opening = false;
     if (result.ok === true && result.cancelled === true) {
-      $("search").value = state.query;
+      $("search").value = proxy.query;
       syncControls();
-      if (state.selected && !state.message) void selectExchange(state.selected);
+      if (current().selected && !current().message) void selectExchange(current().selected);
+      if (state.project && current() === target && !target.loaded) void readPage(target, [null]);
       return;
     }
     if (!usablePage(result)) {
-      $("search").value = state.query;
+      $("search").value = proxy.query;
       state.error = reportedError(result);
+      if (current() === target) renderTree();
       syncControls();
       $("open-project").focus();
       return;
     }
-    state.query = $("search").value = "";
-    state.pages = [null];
+    resetWorkspaces();
+    state.project = result.project;
     state.error = "";
-    $("history-scroll").scrollTop = 0;
-    showPage(result, false);
-    (rowButtons.get(state.selected) ?? $("search")).focus();
+    setPage(proxy, result);
+    showPage();
+    if (current() === target) void readPage(target, [null]);
+    focusWorkspace();
   }
 
-  async function readHistory(query, pages, control) {
+  async function readPage(space, pages, query = space.query, control) {
     if (!state.project || state.opening) return;
     const restoreFocus = document.activeElement === control;
-    const version = ++historyVersion;
-    state.readingHistory = true;
-    state.error = "";
+    const version = ++space.version;
+    const isCurrent = () => (space === proxy || space === target) && space.version === version;
+    const history = space === proxy;
+    const before = pages[pages.length - 1];
+    space.readingPage = true;
+    state.error = space.error = "";
+    if (!history && space === current()) renderTree();
     syncControls();
-    const result = await send({ action: "history", query, before: pages[pages.length - 1] }, () => version === historyVersion);
-    if (version !== historyVersion) return;
-    state.readingHistory = false;
+    const result = await send(history ? { action: "history", query, before } : { action: "resources", before }, isCurrent);
+    if (!isCurrent()) return;
+    space.readingPage = false;
     if (!usablePage(result)) {
-      $("search").value = state.query;
-      state.error = reportedError(result);
-      syncControls();
-      if (restoreFocus && document.activeElement === document.body) control.focus();
+      if (history) $("search").value = proxy.query;
+      space.error = reportedError(result);
+      if (space === current()) {
+        if (!history) renderTree();
+        syncControls();
+        if (restoreFocus && document.activeElement === document.body) control.focus();
+      }
       return;
     }
-    state.query = query;
-    state.pages = pages;
-    showPage(result, result.project === state.project);
+    if (history) proxy.query = query;
+    space.pages = pages;
+    space.scrollTop = 0;
+    setPage(space, result);
+    if (space !== current()) return;
+    showPage();
     $("history-scroll").scrollTop = 0;
     if (restoreFocus && document.activeElement === document.body) {
-      (control.disabled ? rowButtons.get(state.selected) ?? $("search") : control).focus();
+      if (control.disabled || control.hidden) focusWorkspace();
+      else control.focus();
     }
   }
 
   function scheduleSearch(immediate = false) {
     clearTimeout(queryTimer);
     if (!state.project || state.opening) return;
-    ++historyVersion;
+    ++proxy.version;
     state.pendingQuery = true;
     syncControls();
     const submit = () => {
       state.pendingQuery = false;
-      void readHistory($("search").value.trim(), [null]);
+      void readPage(proxy, [null], $("search").value.trim());
     };
     if (immediate) submit();
     else queryTimer = setTimeout(submit, 160);
+  }
+
+  function focusWorkspace() {
+    const space = current();
+    let control = space.focus;
+    if (control === "row") control = rowButtons.get(space.selected);
+    if (control === "tree") control = resources.visible.find(entry => entry.item.key === resources.focus)?.button;
+    if (!control?.isConnected || control.disabled || control.closest("[hidden]")) {
+      control = space === target ? resources.visible.find(entry => entry.button.tabIndex === 0)?.button ?? $("resource-tree")
+        : rowButtons.get(space.selected) ?? (state.project ? $("search") : $("open-project"));
+    }
+    control.focus();
+  }
+
+  function switchWorkspace(view) {
+    if (state.opening || view === state.view) return;
+    const leaving = current();
+    leaving.scrollTop = $("history-scroll").scrollTop;
+    leaving.readingMessage = false;
+    ++messageVersion;
+    state.view = view;
+    const isTarget = view === "target";
+    document.querySelector(".workspace").dataset.view = view;
+    for (const name of ["proxy", "target"]) {
+      const control = $(`workspace-${name}`);
+      if (name === view) control.setAttribute("aria-current", "page");
+      else control.removeAttribute("aria-current");
+    }
+    const title = $("workspace-title");
+    title.dataset.i18n = isTarget ? "siteMap" : "history";
+    title.textContent = tr(title.dataset.i18n);
+    for (const id of ["history-panel", "history-scroll"]) {
+      const area = $(id);
+      area.dataset.aria = isTarget ? "resourceMatches" : "history";
+      area.setAttribute("aria-label", tr(area.dataset.aria));
+    }
+    $("search").closest("label").hidden = isTarget;
+    for (const id of ["resource-search-label", "resources-panel", "resource-divider", "resource-exchanges"]) $(id).hidden = !isTarget;
+    showPage(true);
+    $("history-scroll").scrollTop = current().scrollTop;
+    if (isTarget && state.project && !target.loaded && !target.readingPage) void readPage(target, [null]);
+    focusWorkspace();
+  }
+
+  function chooseResource(item) {
+    resources.selected = resources.focus = item.key;
+    state.error = target.error = "";
+    $("history-scroll").scrollTop = 0;
+    showPage();
+    focusResource(resources.visible.find(entry => entry.item === item));
+  }
+
+  function filterResources() {
+    if (!target.loaded || state.opening) return;
+    target.query = $("resource-search").value;
+    state.error = target.error = "";
+    buildResources();
+    showPage();
+    $("history-scroll").scrollTop = 0;
   }
 
   function revealDetails(visible, useToolbarFocus = false) {
@@ -460,28 +684,71 @@
   $("search").addEventListener("keydown", event => {
     if (!event.isComposing && event.key === "Enter") scheduleSearch(true);
   });
-  $("newer").addEventListener("click", event => void readHistory(state.query, state.pages.slice(0, -1), event.currentTarget));
-  $("older").addEventListener("click", event => void readHistory(state.query, [...state.pages, state.nextBefore], event.currentTarget));
+  $("workspace-proxy").addEventListener("click", () => switchWorkspace("proxy"));
+  $("workspace-target").addEventListener("click", () => switchWorkspace("target"));
+  $("resource-search").addEventListener("input", filterResources);
+  $("retry-resources").addEventListener("click", event => void readPage(target, [null], target.query, event.currentTarget));
+  $("newer").addEventListener("click", event => {
+    const space = current();
+    void readPage(space, space.pages.slice(0, -1), space.query, event.currentTarget);
+  });
+  $("older").addEventListener("click", event => {
+    const space = current();
+    void readPage(space, [...space.pages, space.nextBefore], space.query, event.currentTarget);
+  });
+  $("resource-tree").addEventListener("click", event => {
+    const button = event.target.closest("[data-resource-key]");
+    const item = resources.items.get(button?.dataset.resourceKey);
+    if (!item || state.opening) return;
+    if (event.target.closest("[data-expand]")) toggleResource(item);
+    else chooseResource(item);
+  });
+  $("resource-tree").addEventListener("keydown", event => {
+    const entries = resources.visible;
+    const index = entries.findIndex(entry => entry.button === event.target);
+    if (index < 0 || state.opening) return;
+    const item = entries[index].item;
+    const expanded = resources.expanded.has(item.key);
+    const adjacent = { ArrowUp: index - 1, ArrowDown: index + 1, Home: 0, End: entries.length - 1 }[event.key];
+    if (typeof adjacent === "number") {
+      event.preventDefault();
+      focusResource(entries[Math.max(0, Math.min(adjacent, entries.length - 1))]);
+    } else if (event.key === "ArrowRight" && item.children.size) {
+      event.preventDefault();
+      if (expanded) focusResource(entries[index + 1]);
+      else toggleResource(item);
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      if (expanded) toggleResource(item);
+      else if (item.parent) focusResource(entries.find(entry => entry.item === item.parent));
+    }
+  });
+  document.querySelector(".workspace").addEventListener("focusin", event => {
+    const control = event.target;
+    if (control.closest("[data-row-id]")) current().focus = "row";
+    else if (control.closest("#resource-tree")) current().focus = "tree";
+    else current().focus = control;
+  });
   $("history-rows").addEventListener("click", event => {
     const id = event.target.closest("[data-row-id]")?.dataset.rowId;
     if (id) void selectExchange(id);
   });
   $("history-scroll").addEventListener("keydown", event => {
-    if (state.opening || !state.rows.length || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    if (state.opening || !shownRows().length || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
-    const current = state.rows.findIndex(row => row.id === state.selected);
-    const advance = event.key === "ArrowUp" ? current - 1 : current + 1;
-    const index = event.key === "Home" ? 0 : event.key === "End" ? state.rows.length - 1 : Math.max(0, Math.min(advance, state.rows.length - 1));
-    const id = state.rows[index].id;
+    const rowIndex = shownRows().findIndex(row => row.id === current().selected);
+    const advance = event.key === "ArrowUp" ? rowIndex - 1 : rowIndex + 1;
+    const index = event.key === "Home" ? 0 : event.key === "End" ? shownRows().length - 1 : Math.max(0, Math.min(advance, shownRows().length - 1));
+    const id = shownRows()[index].id;
     void selectExchange(id);
     rowButtons.get(id)?.focus();
   });
   for (const toolbar of document.querySelectorAll(".message-modes")) {
     toolbar.addEventListener("click", event => {
       const button = event.target.closest("button[data-mode]");
-      if (!state.message || !button || !modes.has(button.dataset.mode)) return;
+      if (!current().message || !button || !modes.has(button.dataset.mode)) return;
       const side = toolbar.dataset.side;
-      state.display[side] = button.dataset.mode;
+      current().display[side] = button.dataset.mode;
       renderMessage(side);
     });
   }
@@ -494,14 +761,17 @@
     if (event.key.toLowerCase() === "o") {
       event.preventDefault();
       void openProject();
-    } else if (event.key.toLowerCase() === "f" && !$("search").disabled) {
+    } else if (event.key.toLowerCase() === "f") {
+      const search = $(state.view === "proxy" ? "search" : "resource-search");
+      if (search.disabled) return;
       event.preventDefault();
-      $("search").focus();
-      $("search").select();
+      search.focus();
+      search.select();
     }
   });
 
   bindSplitter($("work-area"), 43, 20, 72);
+  bindSplitter($("workspace-body"), 23, 16, 40);
   bindSplitter($("message-pair"), 50, 25, 75);
   bindSplitter($("message-area"), 76, 51, 82);
   setTheme(preference("theme") ?? window.wiresiftTheme);

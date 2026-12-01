@@ -14,7 +14,7 @@ private func failure(_ code: String) -> [String: Any] {
 }
 
 private struct Request: Encodable, Sendable {
-    enum Action: String, Encodable, Sendable { case open, history, message }
+    enum Action: String, Encodable, Sendable { case open, history, resources, message }
 
     let action: Action
     var query: String?
@@ -29,8 +29,9 @@ private struct Request: Encodable, Sendable {
         switch action {
         case .open:
             guard keys == ["action"] else { return nil }
-        case .history:
-            guard keys.isSubset(of: ["action", "query", "before"]) else { return nil }
+        case .history, .resources:
+            let allowed: Set<String> = action == .history ? ["action", "query", "before"] : ["action", "before"]
+            guard keys.isSubset(of: allowed) else { return nil }
             if let value = fields["query"] {
                 guard let query = value as? String, query.unicodeScalars.count <= 256, !query.contains("\0") else { return nil }
                 self.query = query
@@ -263,8 +264,12 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             const bridge = window.webkit.messageHandlers.wiresift;
             const noProject = await bridge.postMessage({action: 'history'});
             if (noProject.ok || noProject.error !== 'no_project') return false;
-            const invalid = await bridge.postMessage({action: 'open', query: 'unexpected'});
-            if (invalid.ok || invalid.error !== 'invalid_request') return false;
+            for (const invalidRequest of [{action: 'open', query: 'unexpected'},
+                                          {action: 'resources', query: 'unexpected'},
+                                          {action: 'resources', before: '01'}]) {
+                const invalid = await bridge.postMessage(invalidRequest);
+                if (invalid.ok || invalid.error !== 'invalid_request') return false;
+            }
             if (expectedError) {
                 const opened = await bridge.postMessage({action: 'open'});
                 const history = await bridge.postMessage({action: 'history'});
@@ -293,8 +298,36 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             const message = await bridge.postMessage({action: 'message', id});
             if (!message.ok || !message.response?.hex) return false;
             hex.click();
-            return await waitFor(() => hex.getAttribute('aria-pressed') === 'true' &&
-                                       response.textContent === message.response.hex);
+            if (!await waitFor(() => hex.getAttribute('aria-pressed') === 'true' &&
+                                    response.textContent === message.response.hex)) return false;
+            const resources = await bridge.postMessage({action: 'resources', before: null});
+            if (!resources.ok || '_projectStamp' in resources || !Array.isArray(resources.rows)) return false;
+            const observed = resources.rows.find(row => row.id === id);
+            if (!observed || observed.path !== '/inventory' || observed.origin !== 'http://127.0.0.1') return false;
+            if (JSON.stringify(resources).includes('synthetic-query-marker')) return false;
+            const alternate = resources.rows.find(row => row.origin === 'https://assets.test' && row.path === '/catalog');
+            const proxy = find('#workspace-proxy');
+            const target = find('#workspace-target');
+            const search = find('#search');
+            const rows = () => [...document.querySelectorAll('#history-rows tr[data-row-id]')];
+            const only = rowId => rows().length === 1 && rows()[0].dataset.rowId === rowId;
+            if (!alternate || !proxy || !target || !search) return false;
+            search.value = 'synthetic-query-marker';
+            search.dispatchEvent(new Event('input', { bubbles: true }));
+            if (!await waitFor(() => only(id))) return false;
+            target.click();
+            const origin = () => [...document.querySelectorAll('#resource-tree button[data-resource-kind="origin"]')]
+                .find(button => button.dataset.resourceLabel === 'https://assets.test');
+            if (!await waitFor(origin)) return false;
+            origin().click();
+            if (!await waitFor(() => only(alternate.id) && !hex.disabled)) return false;
+            const pretty = find('[data-side="response"] [data-mode="pretty"]');
+            if (!pretty) return false;
+            pretty.click();
+            if (!await waitFor(() => response.textContent.includes('alternate'))) return false;
+            proxy.click();
+            return await waitFor(() => search.value === 'synthetic-query-marker' && only(id) &&
+                                       rows()[0].dataset.selected === 'true');
             """, arguments: ["expectedError": selfTest.expectedError ?? ""], in: nil, in: .page) { [weak self] result in
                 guard let self else { return }
                 self.finishTest((try? result.get()) as? Bool == true)

@@ -2,6 +2,7 @@
 
 import plistlib
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 import subprocess
 import sys
@@ -27,10 +28,13 @@ def main(app: Path) -> None:
         path = Path(temporary).resolve() / "Inventory review żółć.wiresift"
         response = b'{"fixture":"inventory"}'
         fixture = Exchange(
-            1, 2, "GET", "http://127.0.0.1/inventory", 200, (("Accept", "application/json"),),
+            1, 2, "GET", "http://127.0.0.1/inventory?synthetic-query-marker=1", 200, (("Accept", "application/json"),),
             (("Content-Type", "application/json"),), b"", response, 0, len(response),
         )
         with closing(Project(path)) as project:
+            alternate = b'{"fixture":"alternate"}'
+            project.append(replace(fixture, url="https://assets.test/catalog", response_preview=alternate,
+                                   response_bytes=len(alternate)))
             project.append(fixture)
         before = path.read_bytes()
         original = set(path.parent.iterdir())

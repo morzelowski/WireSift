@@ -65,6 +65,33 @@ def _history(project: Project, path: Path, query: str, before: int | None) -> di
     return {"ok": True, "project": visible_text(path.name, multiline=False), "rows": visible, "nextBefore": next_before}
 
 
+def _resources(project: Project, path: Path, before: int | None) -> dict:
+    page = project.http_resource_page(before_id=before)
+    rows = []
+    reply = {
+        "ok": True, "project": visible_text(path.name, multiline=False), "rows": rows,
+        "nextBefore": None if page.next_before_id is None else str(page.next_before_id),
+        "omittedCount": page.omitted_count + len(page.observations),
+    }
+    # Reserve room for the original cursor, the maximum omitted count and the terminating newline.
+    remaining = _REPLY_BYTES - len(_encode_reply(reply)) - 1
+    for observation in page.observations:
+        # A display escape or truncation would change the resource grouping key.
+        if not observation.path.isprintable():
+            continue
+        row = {
+            "id": str(observation.exchange_id), "method": observation.method, "origin": observation.origin.label,
+            "host": observation.origin.host, "path": observation.path, "status": observation.status,
+            "bodyBytes": None, "durationMs": None, "startedAt": "", "bookmarked": False,
+        }
+        size = len(_encode_reply(row)) + (1 if rows else 0)  # Delimiter between adjacent rows.
+        if size <= remaining:
+            rows.append(row)
+            remaining -= size
+            reply["omittedCount"] -= 1
+    return reply
+
+
 def _message(first_line: str, preview: HttpMessagePreview) -> dict:
     headers = tuple(
         (_clip(name, 128), _clip(value, _HEADER_VALUE_LENGTH)) for name, value in (preview.headers or ())[:_HEADER_COUNT]
@@ -109,7 +136,9 @@ def read_project(path: Path, command: object, *, expected_stamp: str | None = No
     action = command.get("action")
     query = command.get("query", "")
     cursor = command.get("before")
-    if action not in ("open", "history", "message") or not isinstance(query, str) or len(query) > _QUERY_LIMIT:
+    if action not in ("open", "history", "resources", "message") or not isinstance(query, str) or len(query) > _QUERY_LIMIT:
+        return {"ok": False, "error": "invalid_request"}
+    if action == "resources" and not command.keys() <= {"action", "before"}:
         return {"ok": False, "error": "invalid_request"}
     try:
         before = None if cursor is None else _id(cursor)
@@ -127,10 +156,12 @@ def read_project(path: Path, command: object, *, expected_stamp: str | None = No
         if expected_stamp is not None and expected_stamp != stamp:
             return {"ok": False, "error": "project_changed"}
         with closing(Project(path, create=False, read_only=True)) as project:
-            if exchange_id is None:
-                result = _history(project, path, query, before)
-            else:
+            if action == "resources":
+                result = _resources(project, path, before)
+            elif exchange_id is not None:
                 result = _selected_exchange(project, exchange_id)
+            else:
+                result = _history(project, path, query, before)
         if closed_project_signature(path) != before_read:
             return {"ok": False, "error": "project_changed"}
         if action == "open":
@@ -144,6 +175,10 @@ def read_project(path: Path, command: object, *, expected_stamp: str | None = No
         return {"ok": False, "error": "unsupported_project"}
     except (*PROJECT_ERRORS, TypeError, RecursionError, OverflowError):
         return {"ok": False, "error": "project_read_failed"}
+
+
+def _encode_reply(reply: dict) -> bytes:
+    return json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 def main() -> None:
@@ -160,7 +195,7 @@ def main() -> None:
                 if is_open == (len(sys.argv) == 3):
                     stamp = sys.argv[3] if len(sys.argv) == 4 else None
                     reply = read_project(Path(sys.argv[2]), command, expected_stamp=stamp)
-    data = json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    data = _encode_reply(reply)
     if len(data) + 1 > _REPLY_BYTES:
         data = b'{"ok":false,"error":"project_read_failed"}'
     sys.stdout.buffer.write(data + b"\n")

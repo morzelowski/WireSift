@@ -22,12 +22,18 @@
       <select id="locale" data-aria="language" aria-label="Language"><option value="en">English</option><option value="pl">Polski</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="pt-BR">Português (Brasil)</option></select>
     </label>
   </header>
-  <nav class="tools" data-aria="workspace" aria-label="Workspace"><span class="tool current" aria-current="page" data-i18n="proxy">Proxy</span></nav>
-  <main class="workspace">
-    <header class="subbar"><h1 data-i18n="history">HTTP history</h1></header>
+  <nav class="tools" data-aria="workspace" aria-label="Workspace">
+    <button id="workspace-proxy" type="button" class="tool" aria-current="page" data-i18n="proxy">Proxy</button>
+    <button id="workspace-target" type="button" class="tool" data-i18n="target">Target</button>
+  </nav>
+  <main class="workspace" data-view="proxy">
+    <header class="subbar"><h1 id="workspace-title" data-i18n="history">HTTP history</h1></header>
     <div class="toolbar">
       <label class="search"><span class="sr-only" data-i18n="search">Search HTTP history</span>
         <input id="search" type="search" autocomplete="off" data-placeholder="searchPlaceholder" placeholder="Search method, host, or path" disabled>
+      </label>
+      <label id="resource-search-label" class="search" hidden><span class="sr-only" data-i18n="resourceSearch">Filter observed resources</span>
+        <input id="resource-search" type="search" autocomplete="off" maxlength="200" data-placeholder="resourceSearch" placeholder="Filter observed resources" disabled>
       </label>
       <span class="spacer"></span>
       <output id="page-count" class="muted"></output>
@@ -35,15 +41,29 @@
       <button id="older" type="button" data-i18n="older" disabled>Older</button>
       <button id="details-toggle" type="button" data-i18n="details" aria-pressed="true" aria-controls="details">Details</button>
     </div>
-    <div id="work-area" class="split stack" data-split="history">
+    <div id="workspace-body" class="split workspace-body">
+      <aside id="resources-panel" class="surface resources" aria-labelledby="resources-title" hidden>
+        <header class="panel-header"><h2 id="resources-title" data-i18n="resources">Observed resources</h2></header>
+        <p id="tree-empty" class="empty" hidden></p>
+        <button id="retry-resources" type="button" class="resource-retry" data-i18n="retry" hidden>Retry</button>
+        <div id="resource-tree" role="tree" tabindex="0" aria-labelledby="resources-title"></div>
+        <p id="resources-note" class="resources-note" data-i18n="resourceScope">Current page only. Query, fragment and user info are omitted.</p>
+        <p id="resources-omitted" class="resources-note" hidden></p>
+      </aside>
+      <div id="resource-divider" class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="resources-panel" data-aria="resizeResources" aria-label="Resize resources and exchanges" hidden></div>
+      <div id="work-area" class="split stack" data-split="history">
       <section id="history-panel" class="surface history" data-aria="history" aria-label="HTTP history">
+        <header id="resource-exchanges" class="panel-header" hidden>
+          <h2 data-i18n="resourceMatches">Matching exchanges</h2>
+          <span id="resource-selection" class="muted"></span>
+        </header>
         <div class="table-scroll" id="history-scroll" tabindex="0" data-aria="history" aria-label="HTTP history">
           <table id="history" class="history-table">
             <thead><tr>
               <th scope="col">#</th><th scope="col" data-i18n="host">Host</th><th scope="col" data-i18n="method">Method</th>
               <th scope="col" data-i18n="path">Path</th><th scope="col" data-i18n="status">Status</th>
-              <th scope="col" data-i18n="length">Length</th><th scope="col" data-i18n="duration">Duration</th><th scope="col" data-i18n="time">Time</th>
-              <th scope="col" data-i18n="bookmark">Bookmark</th>
+              <th scope="col" data-history-only data-i18n="length">Length</th><th scope="col" data-history-only data-i18n="duration">Duration</th><th scope="col" data-history-only data-i18n="time">Time</th>
+              <th scope="col" data-history-only data-i18n="bookmark">Bookmark</th>
             </tr></thead>
             <tbody id="history-rows"></tbody>
           </table>
@@ -82,6 +102,7 @@
           </div>
           <div id="details-content" class="details-content"></div>
         </aside>
+      </div>
       </div>
     </div>
   </main>

@@ -27,7 +27,7 @@ The build produces a read-only DMG with `WireSift.app` and a Finder shortcut to 
 
 ## HTML desktop preview
 
-Build the HTML preview on Apple Silicon with macOS 13 or later, Xcode Command Line Tools, CPython and the locked build wheels. The preview has a native file chooser and uses system WebKit to show the packaged interface. Its bridge reads closed, unencrypted `.wiresift` projects in the current format, including paged HTTP history and message views. Close any other WireSift window using the project before opening it in the preview. The app bundle contains a separate read-only project runtime. Keep the normal WireSift build for recording traffic, encrypted projects, older formats and MCP.
+Build the HTML preview on Apple Silicon with macOS 13 or later, Xcode Command Line Tools, CPython and the locked build wheels. The preview has a native file chooser and uses system WebKit to show the packaged interface. Its bridge reads closed, unencrypted `.wiresift` projects in the current format, including paged HTTP history and message views. Close any other WireSift window using the project before opening it in the preview. Choose **Target → Site map** to browse the origins and paths recorded on a bounded page. Selecting a resource filters that page’s exchanges. The selected exchange opens in the shared message panels. Returning to **Proxy** restores its own search and selection. The app bundle contains a separate read-only project runtime. Keep the normal WireSift build for recording traffic, encrypted projects, older formats and MCP.
 
 ```bash
 bash packaging/macos/build-html-app.sh . 0.1.0 dist/html "$notices"
