@@ -264,10 +264,12 @@ class WireSiftApp:
         heading.columnconfigure(1, weight=1)
         brand = ttk.Label(heading, text="WireSift", style="Brand.TLabel")
         brand.grid(row=0, column=0, sticky="w", padx=(0, 14))
-        self._project_label = ttk.Label(heading, style="Project.TLabel", width=1)
+        self._project_label = ttk.Label(heading, style="Project.TLabel", anchor="w", width=1)
         self._project_label.grid(row=0, column=1, sticky="ew", padx=(0, 12))
         self._project_label.bind(
-            "<Configure>", lambda event: self._project_label.configure(wraplength=max(1, event.width)),
+            "<Configure>", lambda event: self._project_label.configure(
+                wraplength=0 if self._compact_proxy_layout else max(1, event.width),
+            ),
         )
         self._new_button = ttk.Button(heading, command=self.new_project)
         self._new_button.grid(row=0, column=2, padx=(0, 7))
@@ -479,6 +481,7 @@ class WireSiftApp:
                 brand.grid_remove()
             else:
                 brand.grid()
+            self._project_label.configure(wraplength=0 if compact else max(1, self._project_label.winfo_width()))
             navigation.grid_configure(
                 row=0 if compact else 1, column=1 if compact else 0,
                 columnspan=1 if compact else 2, pady=0 if compact else (1, 6),
@@ -547,7 +550,7 @@ class WireSiftApp:
         show_details = preference.get()
         show_messages = not (narrow and show_details)
         panes = workbench.panes()
-        focused = self.root.focus_get()
+        focused = self.root.focus_get() or self.root.focus_lastfor()
         for pane, visible, weight, position in (
             (self._http_messages, show_messages, 1, 0),
             (self._http_details, show_details, 0, "end"),
@@ -555,9 +558,10 @@ class WireSiftApp:
             if visible and str(pane) not in panes:
                 workbench.insert(position, pane, weight=weight)
             elif not visible and str(pane) in panes:
-                workbench.forget(pane)
                 if focused is pane or str(focused).startswith(f"{pane}."):
-                    self._schedule_workspace_focus(0, self._details_toggle)
+                    # Move focus while both the pane and toggle are still mapped.
+                    self._details_toggle.focus_set()
+                workbench.forget(pane)
         if workbench.panes() != panes:
             resizable = show_messages and show_details
             workbench.configure(takefocus=resizable)
@@ -1062,12 +1066,11 @@ class WireSiftApp:
         self._stop_capture(open_when_ready)
 
     def _show_project_label(self) -> None:
-        if self._path is None:
-            title = self.tr("project_none")
-        elif self._project is not None and self._project.encrypted:
-            title = self.tr("encrypted_project_label", name=self._path.name)
-        else:
-            title = self._path.name
+        title = self.tr("project_none")
+        if self._path is not None:
+            title = visible_text(self._path.name, multiline=False)
+            if self._project is not None and self._project.encrypted:
+                title = self.tr("encrypted_project_label", name=title)
         self._project_label.configure(text=title)
 
     def _toggle_capture(self, *, relay: bool = False) -> None:

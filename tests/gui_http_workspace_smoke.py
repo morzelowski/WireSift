@@ -39,6 +39,7 @@ def open_project(desktop: Desktop, path: Path) -> None:
     with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
         app._open_button.invoke()
     desktop.until(lambda: app._path == path and len(app.history.get_children()) == 2, "real project history loads")
+    assert root.title() == "WireSift"
 
 
 def focus_by_tab(desktop: Desktop, widget) -> None:
@@ -101,6 +102,7 @@ def check_narrow_locales(desktop: Desktop) -> None:
     assert width == 720
     root.geometry(f"{width}x{height}")
     desktop.until(lambda: (root.winfo_width(), root.winfo_height()) == (width, height), "720 px workspace at minimum size")
+    assert app._project_label.winfo_viewable() and int(app._project_label.cget("wraplength")) == 0
     try:
         for language in LANGUAGES:
             app._language.set(language)

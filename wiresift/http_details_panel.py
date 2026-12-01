@@ -75,6 +75,9 @@ class HttpDetailsPanel(ttk.Frame):
 
     def set_compact(self, compact: bool) -> None:
         self.configure(padding=4 if compact else 8)
+        self.headers.configure(style="Compact.Treeview" if compact else "Treeview")
+        self._summary.grid_configure(pady=(1, 2) if compact else (2, 5))
+        self._value_entry.master.grid_configure(pady=(2, 0) if compact else (5, 0))
         for label in (self._heading, self._size):
             if compact:
                 label.grid_remove()

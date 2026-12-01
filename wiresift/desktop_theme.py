@@ -97,7 +97,7 @@ def apply_desktop_theme(root: tk.Tk, theme: str) -> None:
         bordercolor=[("disabled", palette.canvas), ("focus", palette.accent), ("selected", palette.accent),
                      ("!selected", palette.surface)],
     )
-    style.configure("PreviewMode.Workspace.Toolbutton", padding=(6, 2))
+    style.configure("PreviewMode.Workspace.Toolbutton", padding=(4, 2))
     style.configure(
         "Accent.TButton", background=palette.accent, foreground=palette.accent_ink,
         focuscolor=palette.accent_ink, focusthickness=2,
@@ -171,6 +171,7 @@ def apply_desktop_theme(root: tk.Tk, theme: str) -> None:
     style.map(
         "Treeview.Heading", background=[("active", palette.hover)], foreground=[("active", palette.ink)],
     )
+    style.configure("Compact.Treeview.Heading", padding=(9, 2))
     for scrollbar in ("Vertical.TScrollbar", "Horizontal.TScrollbar"):
         style.configure(
             scrollbar, arrowsize=11, borderwidth=1, background=palette.control,

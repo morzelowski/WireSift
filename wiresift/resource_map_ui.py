@@ -74,7 +74,7 @@ class ResourceMapPanel(ttk.Frame):
         self._newer = ttk.Button(actions, name="newer", command=self._show_newer, style="PreviewAction.TButton", width=0)
         self._older = ttk.Button(actions, name="older", command=self._show_older, style="PreviewAction.TButton", width=0)
         for column, button in enumerate((self._refresh, self._newer, self._older)):
-            button.grid(row=0, column=column, padx=(5, 0))
+            button.grid(row=0, column=column, padx=(5, 0), sticky="e")
         self.bind("<Configure>", self._wrap_labels)
         self.retranslate()
         self._sync_buttons()
@@ -107,11 +107,23 @@ class ResourceMapPanel(ttk.Frame):
         for button, key in ((self._refresh, "diag_refresh"), (self._newer, "newer"), (self._older, "older")):
             button.configure(text=self._tr(key))
         self._update_notice()
+        self.after_idle(self._layout_actions)
 
     def _wrap_labels(self, event: tk.Event) -> None:
         width = max(120, event.width - 6)
         self._scope.configure(wraplength=width)
         self._notice.configure(wraplength=width)
+        self._layout_actions()
+
+    def _layout_actions(self) -> None:
+        buttons = self._refresh, self._newer, self._older
+        wrap = sum(button.winfo_reqwidth() + 5 for button in buttons) > self.winfo_width()
+        self._refresh.grid_configure(columnspan=2 if wrap else 1)
+        for column, button in enumerate((self._newer, self._older)):
+            button.grid_configure(
+                row=1 if wrap else 0, column=column if wrap else column + 1,
+                pady=(4, 0) if wrap else 0,
+            )
 
     def _show_older(self) -> None:
         if self._page is not None and self._page.next_before_id is not None:

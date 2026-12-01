@@ -72,13 +72,16 @@ def check_minimum_geometry(desktop: Desktop) -> None:
     width, height = root.minsize()
     details = app._http_details
     toggle = app._details_toggle
+    desktop.until(details.winfo_viewable, "wide Target starts with Details visible")
     details.headers.focus_set()
+    desktop.until(lambda: root.focus_get() == details.headers, "Details headers receive focus before narrowing")
     root.geometry(f"{width}x{height}")
+    desktop.until(lambda: (root.winfo_width(), root.winfo_height()) == (width, height), "minimum Target window size")
     desktop.until(
-        lambda: (root.winfo_width(), root.winfo_height()) == (width, height)
-        and root.focus_get() == toggle and not details.winfo_viewable(),
-        "minimum Target shows both messages and preserves usable focus",
+        lambda: app.request_text.winfo_viewable() and app.response_text.winfo_viewable() and not details.winfo_viewable(),
+        "minimum Target shows both messages",
     )
+    desktop.until(lambda: root.focus_get() == toggle, "minimum Target moves focus to the Details toggle")
     try:
         for language in LANGUAGES:
             app._language.set(language)
@@ -130,19 +133,19 @@ def check_minimum_geometry(desktop: Desktop) -> None:
         press_space(desktop, toggle)
         desktop.until(details.winfo_viewable, "open compact Details before widening")
         details.headers.focus_set()
+        desktop.until(lambda: root.focus_get() == details.headers, "compact Details headers receive focus before widening")
         root.geometry(previous_geometry)
         desktop.until(
-            lambda: app.request_text.winfo_viewable() and app.response_text.winfo_viewable()
-            and root.focus_get() == details.headers,
-            "widening keeps focus inside the visible Details panel",
+            lambda: app.request_text.winfo_viewable() and app.response_text.winfo_viewable(),
+            "widening shows both messages alongside Details",
         )
+        desktop.until(lambda: root.focus_get() == details.headers, "widening keeps focus inside Details")
         mode = app.response_text.master.nametowidget("modes.raw")
         mode.focus_set()
+        desktop.until(lambda: root.focus_get() == mode, "message mode receives focus before narrowing")
         root.geometry(f"{width}x{height}")
-        desktop.until(
-            lambda: not mode.winfo_viewable() and details.winfo_viewable() and root.focus_get() == toggle,
-            "narrowing restores the Details choice and focuses the toggle",
-        )
+        desktop.until(lambda: not mode.winfo_viewable() and details.winfo_viewable(), "narrowing restores the Details choice")
+        desktop.until(lambda: root.focus_get() == toggle, "narrowing moves focus from the hidden mode to the Details toggle")
         press_space(desktop, toggle)
     finally:
         app._language.set(previous_language)
