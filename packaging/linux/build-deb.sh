@@ -62,6 +62,7 @@ EOF_LAUNCHER
 chmod 0755 "$package_dir/usr/bin/wiresift"
 install -D -m 0644 -- "$packaging_dir/wiresift.desktop" "$package_dir/usr/share/applications/wiresift.desktop"
 install -D -m 0644 -- "$packaging_dir/copyright" "$package_dir/usr/share/doc/wiresift/copyright"
+install -D -m 0644 -- "$source_dir/LICENSE" "$package_dir/usr/share/doc/wiresift/LICENSE"
 chmod 0755 "$package_dir"
 find "$package_dir" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 

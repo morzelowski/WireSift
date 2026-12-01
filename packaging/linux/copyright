@@ -1,5 +1,6 @@
 WireSift is a development prototype. The WireSift Free Use License 1.0
-governs the WireSift code in this package.
+governs the WireSift code in this package. The full text is installed
+alongside this notice as LICENSE.
 https://github.com/morzelowski/WireSift/blob/main/LICENSE
 
 This package contains WireSift source and launch metadata. It depends on

@@ -74,10 +74,11 @@ PY
 PYTHONHASHSEED=0 PYINSTALLER_CONFIG_DIR="$work/pyinstaller" \
     "$python" -m PyInstaller --clean --noconfirm --onedir --windowed --noupx \
     --name WireSift --target-architecture arm64 --osx-bundle-identifier io.github.morzelowski.WireSift \
-    --paths "$source_root" --add-data "$notice_dir:ThirdPartyNotices" \
+    --paths "$source_root" --add-data "$notice_dir:ThirdPartyNotices" --add-data "$source_root/LICENSE:." \
     --specpath "$work" --workpath "$work/build" --distpath "$work/dist" "$@" "$work/WireSift.py"
 
 app="$work/dist/WireSift.app"
+cmp "$source_root/LICENSE" "$app/Contents/Resources/LICENSE"
 "$python" - "$app/Contents/Info.plist" "$version" <<'PY'
 import plistlib
 from pathlib import Path

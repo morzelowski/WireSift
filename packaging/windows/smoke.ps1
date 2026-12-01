@@ -73,6 +73,8 @@ $destination = Join-Path $testRoot 'WireSift Install'
 $launcher = Join-Path $destination 'WireSift.exe'
 $mcpLauncher = Join-Path $destination 'WireSiftMCP.exe'
 $uninstaller = Join-Path $destination 'unins000.exe'
+$projectLicense = Join-Path $PSScriptRoot '..\..\LICENSE'
+$installedLicense = Join-Path $destination 'LICENSE.txt'
 $nativeModule = Join-Path $destination '_internal\wiresift\_native_capture.pyd'
 $nativeNotices = Join-Path $destination 'licenses\RustCapture'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\morzelowski.WireSift_is1'
@@ -94,6 +96,11 @@ try {
     if (-not (Test-Path -LiteralPath $mcpLauncher -PathType Leaf)) { throw 'Installed MCP launcher is missing.' }
     if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'Installed uninstaller is missing.' }
     if (-not (Test-Path -LiteralPath $uninstallKey)) { throw 'Per-user uninstall registration is missing.' }
+    if (-not (Test-Path -LiteralPath $installedLicense -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $installedLicense -Algorithm SHA256).Hash -ne
+        (Get-FileHash -LiteralPath $projectLicense -Algorithm SHA256).Hash) {
+        throw 'The installed WireSift license differs from the checkout LICENSE.'
+    }
     if ($RequireNativeCapture -and (
         -not (Test-Path -LiteralPath $nativeModule -PathType Leaf) -or
         -not (Test-Path -LiteralPath (Join-Path $nativeNotices 'dependencies.json') -PathType Leaf)
@@ -147,6 +154,7 @@ try {
     if ($remove.ExitCode -ne 0) { throw "Uninstaller exit code $($remove.ExitCode)." }
     if (Test-Path -LiteralPath $launcher) { throw 'The launcher remains after uninstall.' }
     if (Test-Path -LiteralPath $mcpLauncher) { throw 'The MCP launcher remains after uninstall.' }
+    if (Test-Path -LiteralPath $installedLicense) { throw 'The WireSift license remains after uninstall.' }
     if (Test-Path -LiteralPath $uninstallKey) { throw 'The per-user registration remains after uninstall.' }
     if ((Test-Path -LiteralPath $nativeModule) -or (Test-Path -LiteralPath $nativeNotices)) {
         throw 'Rust capture files remain after uninstall.'

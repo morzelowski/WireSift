@@ -108,9 +108,11 @@ jobs:
           xvfb-run -a packaging/linux/smoke-deb.sh "$previous" --installed
           sudo apt-get install -y "$next"
           test "$(dpkg-query --showformat='${Version}' --show wiresift)" = "$WIRESIFT_DEB_VERSION"
+          cmp LICENSE /usr/share/doc/wiresift/LICENSE
           xvfb-run -a packaging/linux/smoke-deb.sh "$next" --installed
           sudo apt-get remove -y wiresift
           test ! -x /usr/bin/wiresift
+          test ! -e /usr/share/doc/wiresift/LICENSE
       - working-directory: dist
         run: sha256sum -- *.deb > SHA256SUMS
       - uses: actions/upload-artifact@v4

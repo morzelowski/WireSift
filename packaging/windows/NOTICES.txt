@@ -1,6 +1,7 @@
 WireSift Windows prototype
 
-The WireSift Free Use License 1.0 governs WireSift's own code.
+The WireSift Free Use License 1.0 governs WireSift's own code. The full text
+is installed alongside this notice as LICENSE.txt.
 https://github.com/morzelowski/WireSift/blob/main/LICENSE
 
 The runtime contains CPython and its bundled components. PYTHON-LICENSE.txt

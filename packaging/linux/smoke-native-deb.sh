@@ -7,6 +7,7 @@ if [[ $# -ne 2 ]]; then
 fi
 
 script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+installed_license=/usr/share/doc/wiresift/LICENSE
 base_package=$(realpath -- "$1")
 native_package=$(realpath -- "$2")
 native_name=wiresift-native-capture
@@ -56,8 +57,11 @@ verify_native_absent() {
 }
 
 trap cleanup EXIT
-"${root_command[@]}" apt-get install -y --no-install-recommends "$base_package"
+# Include the project license even on container images that omit documentation.
+"${root_command[@]}" apt-get -o "DPkg::Options::=--path-include=$installed_license" \
+    install -y --no-install-recommends "$base_package"
 [[ $(dpkg-query -W -f='${Version}' wiresift) == "$(dpkg-deb --field "$base_package" Version)" ]]
+cmp "$script_dir/../../LICENSE" "$installed_license"
 verify_native_absent
 # Keep this package's notices even on container images that omit documentation.
 "${root_command[@]}" apt-get -o 'DPkg::Options::=--path-include=/usr/share/doc/wiresift-native-capture/*' \
@@ -74,6 +78,6 @@ verify_native_absent
 env -i HOME="${HOME:-/tmp}" PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
     xvfb-run -a bash "$script_dir/smoke-deb.sh" "$base_package" --installed
 "${root_command[@]}" apt-get purge -y wiresift
-[[ ! -e /usr/bin/wiresift && ! -L /usr/bin/wiresift ]]
+[[ ! -e /usr/bin/wiresift && ! -L /usr/bin/wiresift && ! -e $installed_license && ! -L $installed_license ]]
 "${root_command[@]}" runuser -u nobody -- rm -rf -- "$probe_dir"
 trap - EXIT
