@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from struct import unpack, unpack_from
 from typing import BinaryIO, Iterator, Literal
@@ -114,9 +115,12 @@ CaptureEvent = CaptureInterface | CapturePacket | InterfaceStatistics | CaptureN
 
 
 class _Reader:
-    def __init__(self, source: BinaryIO, limits: ImportLimits):
+    def __init__(
+        self, source: BinaryIO, limits: ImportLimits, observe_tcp: Callable[[CapturePacket, memoryview], None] | None,
+    ):
         self.source = source
         self.limits = limits
+        self.observe_tcp = observe_tcp
         self.offset = 0
         self.packet_count = 0
 
@@ -163,9 +167,12 @@ class _Reader:
         return self.packet_count
 
 
-def read_capture(source: BinaryIO, *, limits: ImportLimits = ImportLimits()) -> Iterator[CaptureEvent]:
+def read_capture(
+    source: BinaryIO, *, limits: ImportLimits = ImportLimits(),
+    observe_tcp: Callable[[CapturePacket, memoryview], None] | None = None,
+) -> Iterator[CaptureEvent]:
     """Read from the current stream position and leave stream ownership to the caller."""
-    reader = _Reader(source, limits)
+    reader = _Reader(source, limits, observe_tcp)
     magic = reader.take(4, eof=True)
     if magic in _PCAP_MAGIC:
         yield from _classic(reader, *_PCAP_MAGIC[magic])
@@ -183,16 +190,19 @@ def _timestamp(ticks: int, interface: CaptureInterface) -> int:
 
 
 def _packet(
-    number: int, interface: CaptureInterface, offset: int, ticks: int | None,
+    reader: _Reader, number: int, interface: CaptureInterface, offset: int, ticks: int | None,
     payload: memoryview, original: int, *,
     direction: Literal["inbound", "outbound"] | None = None,
     drops: int | None = None,
 ) -> CapturePacket:
     tcp, issue = inspect_tcp(payload, interface.link_type, interface.byte_order)
-    return CapturePacket(
+    packet = CapturePacket(
         number, interface, offset, ticks, None if ticks is None else _timestamp(ticks, interface),
         len(payload), original, direction, drops, tcp, issue,
     )
+    if tcp is not None and reader.observe_tcp is not None:
+        reader.observe_tcp(packet, payload[tcp.payload_offset:tcp.payload_offset + tcp.captured_payload_bytes])
+    return packet
 
 
 def _check_snapshot(captured: int, snapshot: int, offset: int) -> None:
@@ -216,7 +226,7 @@ def _classic(
         number = reader.packet_number(offset, captured)
         _check_snapshot(captured, snapshot, offset)
         payload = memoryview(reader.take(captured))
-        yield _packet(number, interface, offset + 16, secs * ticks_per_second + fraction, payload, original)
+        yield _packet(reader, number, interface, offset + 16, secs * ticks_per_second + fraction, payload, original)
 
 
 def _padded(length: int) -> int:
@@ -343,7 +353,7 @@ def _block(
         number = reader.packet_number(offset, captured)
         if len(body) != 4 + _padded(captured):
             raise CaptureError(offset, "simple packet length conflicts with its block")
-        return _packet(number, interface, offset + 12, None, body[4:4 + captured], original)
+        return _packet(reader, number, interface, offset + 12, None, body[4:4 + captured], original)
     if kind == _STATISTICS:
         interface_id, high, low = unpack_from(f"{endian}III", body)
         interface = _interface(interfaces, interface_id, offset)
@@ -369,6 +379,6 @@ def _block(
     options = _options(body[end:], endian, offset + 8 + end, wanted)
     direction = {1: "inbound", 2: "outbound"}.get(options.get(2, 0) & 3)
     return _packet(
-        number, interface, offset + 28, (high << 32) | low, body[20:20 + captured], original,
+        reader, number, interface, offset + 28, (high << 32) | low, body[20:20 + captured], original,
         direction=direction, drops=options.get(4, drops),
     )

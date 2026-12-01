@@ -27,6 +27,8 @@ _DISPLAY_NAME_LENGTH = 180
 _TCP_PAIR_FIRST = "min(source_endpoint, destination_endpoint)"
 _TCP_PAIR_SECOND = "max(source_endpoint, destination_endpoint)"
 _TCP_PAIR_ROWS = "source_endpoint IS NOT NULL AND destination_endpoint IS NOT NULL"
+_TCP_OBSERVATION_LIMIT = 8192
+_TCP_PAYLOAD_LIMIT = 16 * 1024**2
 _SOURCE_COUNTERS = """
     interface_count, packet_count, tcp_packet_count, truncated_packets, inconsistent_length_packets,
     inbound_packets, outbound_packets, packet_drop_reports, reported_packet_drops, statistics_count,
@@ -74,6 +76,12 @@ class TcpEndpointPair:
 
 
 @dataclass(frozen=True, slots=True)
+class TcpObservation:
+    packet: CapturePacket
+    payload: bytes
+
+
+@dataclass(frozen=True, slots=True)
 class PacketRow:
     id: int
     section: int
@@ -117,7 +125,11 @@ class StatisticsRow:
 
 
 class PacketImportCancelled(ValueError):
-    """The user cancelled the transaction before packet import finished."""
+    """The user cancelled an offline capture operation."""
+
+
+class PacketSourceMismatch(ValueError):
+    """The selected file did not match the recorded capture."""
 
 
 @dataclass(slots=True)
@@ -147,12 +159,15 @@ class _Tally:
 
 
 class _DigestReader(BufferedReader):
-    def __init__(self, source):
+    def __init__(self, source, cancelled: Callable[[], bool] | None):
         super().__init__(source)
+        self._cancelled = cancelled
         self.digest = hashlib.sha256()
         self.input_bytes = 0
 
     def read(self, size: int = -1) -> bytes:
+        if self._cancelled is not None and self._cancelled():
+            raise PacketImportCancelled()
         data = super().read(size)
         self.digest.update(data)
         self.input_bytes += len(data)
@@ -160,7 +175,7 @@ class _DigestReader(BufferedReader):
 
 
 @contextmanager
-def _open_source(path: Path) -> Iterator[_DigestReader]:
+def _open_source(path: Path, *, cancelled: Callable[[], bool] | None = None) -> Iterator[_DigestReader]:
     if not path.is_file():
         raise OSError("Choose a regular capture file.")
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
@@ -173,7 +188,7 @@ def _open_source(path: Path) -> Iterator[_DigestReader]:
     with raw:
         if not stat.S_ISREG(os.fstat(raw.fileno()).st_mode):
             raise OSError("Choose a regular capture file.")
-        with _DigestReader(raw) as stream:
+        with _DigestReader(raw, cancelled) as stream:
             yield stream
 
 
@@ -186,6 +201,42 @@ def _endpoint(value: Endpoint) -> str:
     if value.address.version == 6:
         return f"[{value.address}]:{value.port}"
     return f"{value.address}:{value.port}"
+
+
+def read_tcp_pair_source(
+    path: Path, source: ImportSummary, pair: TcpEndpointPair, *, cancelled: Callable[[], bool] | None = None,
+) -> list[TcpObservation]:
+    """Reparse the selected pair and return its payloads only after verifying the source."""
+    observations: list[TcpObservation] = []
+    endpoints = sorted((pair.first, pair.second))
+    payload_bytes = 0
+
+    def observe(packet: CapturePacket, payload: memoryview) -> None:
+        nonlocal payload_bytes
+        if (packet.interface.section, packet.interface.interface_id) != (pair.section, pair.interface_id):
+            return
+        tcp = packet.tcp
+        assert tcp is not None
+        if sorted((_endpoint(tcp.source), _endpoint(tcp.destination))) != endpoints:
+            return
+        if len(observations) >= _TCP_OBSERVATION_LIMIT or payload_bytes + len(payload) > _TCP_PAYLOAD_LIMIT:
+            raise CaptureLimitError(packet.data_offset, "TCP pair observation limit exceeded")
+        observations.append(TcpObservation(packet, bytes(payload)))
+        payload_bytes += len(payload)
+
+    with _open_source(Path(path), cancelled=cancelled) as stream:
+        initial = os.fstat(stream.fileno())
+        if initial.st_size != source.input_bytes:
+            raise PacketSourceMismatch()
+        for _event in read_capture(stream, observe_tcp=observe):
+            pass
+        final = os.fstat(stream.fileno())
+        if (
+            stream.input_bytes != source.input_bytes or final.st_size != initial.st_size
+            or final.st_mtime_ns != initial.st_mtime_ns or stream.digest.hexdigest() != source.sha256
+        ):
+            raise PacketSourceMismatch()
+    return observations
 
 
 def _decimal(value: int | None) -> str | None:

@@ -3,6 +3,7 @@
 mod http;
 #[cfg(feature = "python")]
 mod python;
+pub mod tcp_stream;
 mod tls;
 
 use std::io;

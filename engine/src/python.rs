@@ -5,10 +5,21 @@ use std::sync::{Arc, Mutex};
 
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyTuple};
+use pyo3::types::{PyBytes, PyList, PyTuple};
 use tokio::sync::mpsc;
 
-use crate::{Capture, Counters, Exchange, Origin, http::Header, tls::ConfigError};
+use crate::{Capture, Counters, Exchange, Origin, http::Header, tcp_stream, tls::ConfigError};
+
+const TCP_BRIDGE_PAYLOAD_LIMIT: usize = 16 * 1024 * 1024;
+type ArchivedFrame<'py> = (u64, u32, u16, u32, Bound<'py, PyBytes>);
+type ArchivedSpan<'py> = (
+    u32,
+    u32,
+    &'static str,
+    Option<u64>,
+    Option<u64>,
+    Option<Bound<'py, PyBytes>>,
+);
 
 #[pyclass(module = "wiresift._native_capture")]
 struct Listener {
@@ -125,7 +136,93 @@ fn headers(headers: Vec<Header>) -> Vec<(String, String)> {
         .collect()
 }
 
+#[pyfunction]
+fn assemble_tcp_direction<'py>(
+    py: Python<'py>,
+    anchor: u32,
+    frames: &Bound<'py, PyList>,
+    max_span: u32,
+) -> PyResult<Bound<'py, PyTuple>> {
+    if frames.len() > tcp_stream::MAX_SEGMENTS {
+        return Err(PyValueError::new_err(
+            "TCP direction contains too many archived frames.",
+        ));
+    }
+
+    let mut payload_bytes = 0usize;
+    let mut owned = Vec::with_capacity(frames.len());
+    for item in frames.iter() {
+        let (frame, sequence, flags, declared, payload) = item.extract::<ArchivedFrame<'_>>()?;
+        // Reset diagnostics are separate from the stream payload.
+        if flags & 0x04 != 0 {
+            continue;
+        }
+        let payload = payload.as_bytes();
+        if payload.len() > TCP_BRIDGE_PAYLOAD_LIMIT - payload_bytes {
+            return Err(PyValueError::new_err(
+                "TCP direction contains too many captured bytes.",
+            ));
+        }
+        payload_bytes += payload.len();
+        owned.push((frame, sequence, flags, declared, payload.to_vec()));
+    }
+
+    let assembly = py
+        .detach(|| {
+            let segments: Vec<_> = owned
+                .iter()
+                .map(
+                    |(frame, sequence, flags, declared, payload)| tcp_stream::Segment {
+                        frame: *frame,
+                        sequence: *sequence,
+                        syn: flags & 0x02 != 0,
+                        fin: flags & 0x01 != 0,
+                        declared_payload_len: *declared,
+                        captured_payload: payload,
+                    },
+                )
+                .collect();
+            tcp_stream::assemble(anchor, &segments, max_span)
+        })
+        .map_err(|error| {
+            PyValueError::new_err(format!("Unable to reconstruct TCP direction: {error:?}"))
+        })?;
+
+    let spans: Vec<ArchivedSpan<'_>> = assembly
+        .spans
+        .into_iter()
+        .map(|span| {
+            use tcp_stream::SpanKind::*;
+            let (kind, first, second, bytes) = match span.kind {
+                Missing => ("missing", None, None, None),
+                Truncated { frame } => ("truncated", Some(frame), None, None),
+                Known { frame, bytes } => {
+                    ("known", Some(frame), None, Some(PyBytes::new(py, &bytes)))
+                }
+                Conflict {
+                    first_frame,
+                    other_frame,
+                } => ("conflict", Some(first_frame), Some(other_frame), None),
+            };
+            (span.start, span.end, kind, first, second, bytes)
+        })
+        .collect();
+    let fin = match assembly.fin {
+        tcp_stream::Fin::Unobserved => ("unobserved", None, None),
+        tcp_stream::Fin::Declared { offset, frame } => ("declared", Some(offset), Some(frame)),
+        tcp_stream::Fin::Conflicting => ("conflicting", None, None),
+    };
+    (
+        spans,
+        assembly.observed_extent,
+        assembly.policy_limited,
+        fin,
+    )
+        .into_pyobject(py)
+}
+
 #[pymodule]
 fn _native_capture(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_class::<Listener>()
+    module.add_class::<Listener>()?;
+    module.add_function(wrap_pyfunction!(assemble_tcp_direction, module)?)
 }

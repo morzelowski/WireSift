@@ -7,9 +7,12 @@ import sqlite3
 from struct import pack
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tests.test_pcap import block, enhanced_packet, interface, ipv4, ipv6, option, section_header, tcp_segment
-from wiresift.packet_archive import PAGE_SIZE, PacketArchive, TcpEndpointPair
+from wiresift.packet_archive import (
+    PAGE_SIZE, PacketArchive, PacketImportCancelled, PacketSourceMismatch, TcpEndpointPair, read_tcp_pair_source,
+)
 from wiresift.pcap import CaptureError, CaptureLimitError, ImportLimits
 
 
@@ -98,6 +101,44 @@ class PacketArchiveTest(unittest.TestCase):
         self.assertEqual(packets[2].captured_payload_bytes, 7)
         stats, = reopened.statistics(saved.source_id)
         self.assertEqual((stats.interface_drops, stats.operating_system_drops), (7, None))
+
+    def test_reads_pair_payloads_from_one_verified_capture(self):
+        forward = ipv4(segment=tcp_segment(payload=b"first stream"))
+        reverse = ipv4(reverse=True, segment=tcp_segment(reverse=True, payload=b"reply"))
+        data = (
+            section_header("<") + interface("<", 101) + interface("<", 101)
+            + enhanced_packet("<", 0, 100, forward[:-6], original=len(forward))
+            + enhanced_packet("<", 1, 101, forward)
+            + enhanced_packet("<", 0, 102, reverse)
+            + section_header(">") + interface(">", 101)
+            + enhanced_packet(">", 0, 103, forward)
+        )
+        source = self.archive.import_capture(self.write(data))
+        pair = TcpEndpointPair(0, 0, "192.0.2.20:4000", "192.0.2.10:32170")
+        copy = self.write(data, path=self.directory / "another name.pcapng")
+        first, second = read_tcp_pair_source(copy, source, pair)
+        self.assertEqual((first.packet.number, second.packet.number), (1, 3))
+        self.assertEqual((first.payload, second.payload), (b"first ", b"reply"))
+        self.assertEqual((first.packet.tcp.payload_bytes, first.packet.tcp.captured_payload_bytes), (12, 6))
+        self.assertEqual((first.packet.tcp.source.port, second.packet.tcp.source.port), (32170, 4000))
+        self.assertEqual(self.archive.sources(), [source])
+
+    def test_verified_pair_rejects_replaced_source_and_honors_budgets(self):
+        data = self.fixture()
+        source = self.archive.import_capture(self.write(data))
+        pair = TcpEndpointPair(0, 0, "192.0.2.10:32170", "192.0.2.20:4000")
+        with self.assertRaises(PacketImportCancelled):
+            read_tcp_pair_source(self.path, source, pair, cancelled=lambda: True)
+        with patch("wiresift.packet_archive._TCP_OBSERVATION_LIMIT", 1), self.assertRaises(CaptureLimitError):
+            read_tcp_pair_source(self.path, source, pair)
+        changed = data.replace(b"SYNTHET", b"CHANGED")
+        self.assertEqual(len(changed), len(data))
+        self.assertNotEqual(data, changed)
+        with self.assertRaises(PacketSourceMismatch):
+            read_tcp_pair_source(self.write(changed), source, pair)
+        with self.assertRaises(PacketSourceMismatch):
+            read_tcp_pair_source(self.write(data + b"\x00"), source, pair)
+        self.assertEqual(self.archive.sources(), [source])
 
     def test_literal_filter_and_pages_are_source_scoped(self):
         body = self.fixture()
