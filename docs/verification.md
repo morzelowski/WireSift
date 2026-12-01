@@ -25,6 +25,8 @@ The project component tests cover rollback, concurrent reads and writes, migrati
 
 These runs are scripted observations. The [research](research.md) records public workflow evidence, hypotheses and the method for trials with representative participants. Participant trials and timed, keyboard-only and screen-reader workflows remain open.
 
+The HTTP evidence exercise reopens the bookmarked exchange in a second desktop process, previews its allowed metadata, and enters a separate Unicode note for the report. It checks JSON preview-to-file equality, cancellation, existing-file protection and focus return. Component tests exercise plaintext and SQLCipher projects with synthetic secrets in URLs, headers, bodies, certificate metadata and annotations. The tests verify the exact exported fields and compare project bytes after closing the reader. A separate exercise will verify the report from installed builds. [Desktop smoke](../tests/gui_annotation_smoke.py) · [Report tests](../tests/test_http_evidence.py)
+
 ## Friction observed and changes
 
 The initial history pane filled most of the window, placing the body of a small response below the fold. The app now starts with more vertical space for the request and response panes and keeps the sash adjustable. Polish text rendered correctly in the distro Tk 8.6 window. Some glyphs displayed incorrectly in the available Tk 9.0.4 X11 runtime, so the Debian package and Linux GUI CI use distro Tk. The bookmark scenario verifies selection through language switches and restart. Search and transport selection of an identical application message await explicit connection links.

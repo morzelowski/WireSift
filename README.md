@@ -112,6 +112,12 @@ Select an HTTP exchange, open **Note and Bookmark**, enter context, check **Book
 The **Language** menu offers English, Polish, German, French, and Brazilian Portuguese. The interface remembers the selected locale across projects and launches.
 
 
+## Export reviewed exchange evidence
+
+Select a saved HTTP exchange and choose **View → Preview Exchange Evidence**. The preview shows the exact JSON for export. It includes a recognized method, status, duration in whole milliseconds, and recorded request and response body sizes. Missing or unsupported values appear as `null`. You can add a short note for this report, which starts blank and stays separate from the project annotation.
+
+Choose **Save Evidence…** and enter a new JSON filename. The file is unencrypted and contains only the previewed fields. The original URL, headers, bodies and project notes stay in the project. WireSift preserves existing output files and returns focus to the selected exchange when you close the preview.
+
 ## Prepare a diagnostic report
 
 Open **Support → Diagnostics**. The report preview shows the local operational event log with UTC time, event, module, severity, opaque session ID and count. Select a severity, refresh the view, and use **Export visible rows** to save JSON containing the filtered events and stable event codes. The diagnostic store is separate from project history and retains the most recent 1,024 events within a 1 MiB database. WireSift never adds captured URLs, payloads, headers, certificate paths or process arguments to these events.

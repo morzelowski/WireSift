@@ -4,9 +4,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic
 
+from .model import HTTP_METHODS
 from .project import ProjectFormatError, _configure_project_encryption, _project_backend, _project_version
 
-HTTP_METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE")
 MAX_RESULTS = 25
 _WINDOW_SIZE = 10_000
 _SQLITE_INT_MAX = 2**63 - 1

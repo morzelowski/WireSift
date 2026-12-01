@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+HTTP_METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE")
+
 
 @dataclass(frozen=True, slots=True)
 class TlsMetadata:
@@ -41,6 +43,15 @@ class HttpExchangePreview:
     request: HttpMessagePreview
     response: HttpMessagePreview
     has_tls: bool
+
+
+@dataclass(frozen=True, slots=True)
+class HttpExchangeMetrics:
+    method: str | None
+    status: int | None
+    duration_ns: int | None
+    request_bytes: int | None
+    response_bytes: int | None
 
 
 @dataclass(frozen=True, slots=True)
