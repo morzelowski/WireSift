@@ -9,9 +9,21 @@ script_dir=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/wiresift-mac-smoke.XXXXXXXX")
 mkdir -p "$work/mounted" "$work/install/Applications"
 mounted=0
+detach_image() {
+    local attempt
+    for attempt in 1 2 3 4 5; do
+        if hdiutil detach -quiet "$work/mounted"; then
+            mounted=0
+            return
+        fi
+        sleep 1
+    done
+    hdiutil detach "$work/mounted" || return
+    mounted=0
+}
 cleanup() {
     if [[ $mounted == 1 ]]; then
-        hdiutil detach -quiet "$work/mounted" || return
+        detach_image || return
     fi
     rm -rf -- "$work"
 }
@@ -52,8 +64,7 @@ installed_app="$work/install/Applications/WireSift.app"
 check_installed_runtimes "$mounted_app"
 python3 "$script_dir/smoke-app.py" "$mounted_app"
 ditto "$mounted_app" "$installed_app"
-hdiutil detach -quiet "$work/mounted"
-mounted=0
+detach_image
 /usr/bin/codesign --verify --deep --strict "$installed_app"
 check_installed_runtimes "$installed_app"
 python3 "$script_dir/smoke-app.py" "$installed_app"

@@ -59,7 +59,9 @@ trap cleanup EXIT
 "${root_command[@]}" apt-get install -y --no-install-recommends "$base_package"
 [[ $(dpkg-query -W -f='${Version}' wiresift) == "$(dpkg-deb --field "$base_package" Version)" ]]
 verify_native_absent
-"${root_command[@]}" apt-get install -y --no-install-recommends "$native_package"
+# Keep this package's notices even on container images that omit documentation.
+"${root_command[@]}" apt-get -o 'DPkg::Options::=--path-include=/usr/share/doc/wiresift-native-capture/*' \
+    install -y --no-install-recommends "$native_package"
 [[ $(dpkg-query -W -f='${Version}' "$native_name") == "$(dpkg-deb --field "$native_package" Version)" ]]
 [[ $(dpkg-query -S "$extension") == "$native_name: $extension" && -s $extension ]]
 [[ -s $notice_dir/dependencies.json && -s $notice_dir/THIRD-PARTY-NOTICES.txt ]]
