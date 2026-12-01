@@ -30,11 +30,11 @@ python3 -m venv "$mcp_test"
 "$mcp_test/bin/python" -m tests.mcp_sdk_smoke
 ```
 
-To verify discovery from an installed build, pass `--launcher` followed by the absolute path to the command in the platform table.
+To verify discovery from an installed build, pass `--launcher` followed by the absolute path to the command in the platform table. The hosted Windows package smoke also drives the native file chooser and approves access from the installed console launcher with the official SDK.
 
 ## Development verification
 
 - Ubuntu 24.04 and Debian 13 ran the installed `/usr/bin/wiresift` in disposable emulated amd64 environments at `cf79025`. The SDK discovered the tool, exercised native consent and scope, and observed revocation. Debian also exercised wrong and correct passphrases with the installed SQLCipher add-on and verified the encrypted project file bytes before and after the read.
 - The checksum-verified Apple Silicon DMG from `9364542` passed installed SDK discovery, native file selection, approval, pagination, and redaction for synthetic plaintext and encrypted projects. The SDK observed the plaintext session close after explicit revocation. Both project files stayed byte-identical. [macOS artifact](https://github.com/morzelowski/WireSift/actions/runs/46636178743/artifacts/15480029932)
-- The Windows installer at `9364542` installed the console launcher, verified discovery and exit on EOF, and removed the launcher on uninstall. The hosted source test also exercised plaintext and encrypted approval. The full installed Windows SDK test has its own check. [Windows installer job](https://github.com/morzelowski/WireSift/actions/runs/46636178743/job/142603155484)
+- The Windows installer at `0034b2b` installed the console launcher, verified discovery and exit on EOF, and removed the launcher on uninstall. The official SDK also exercised the installed native file chooser, separate approval, scoped and redacted results, pagination, and revocation without changing the synthetic project. [Windows installer job](https://github.com/morzelowski/WireSift/actions/runs/46639132806/job/142613379543) · [Installer](https://github.com/morzelowski/WireSift/actions/runs/46639132806/artifacts/15484128309)
 - The official SDK source workflow at `9364542` passed on Ubuntu, macOS, and Windows. [SDK checks](https://github.com/morzelowski/WireSift/actions/runs/46636179345)
