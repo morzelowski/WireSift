@@ -1,0 +1,81 @@
+"""Adapt the optional Rust HTTP listener to the desktop capture session."""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from os import PathLike
+
+from .model import Exchange, TlsMetadata
+from .proxy import TrustAnchorError, _parse_origin
+
+
+class NativeProxyUnavailable(OSError):
+    """The selected native listener could not be imported."""
+
+
+class NativeProxy:
+    def __init__(
+        self, origin: str, on_exchange: Callable[[Exchange], None], *, port: int = 0,
+        ca_file: str | PathLike[str] | None = None,
+    ):
+        self._origin = _parse_origin(origin)
+        if not isinstance(port, int) or not 0 <= port <= 65535:
+            raise ValueError("Enter a port between 0 and 65535.")
+        if ca_file is not None and self._origin.scheme != "https":
+            raise TrustAnchorError("A PEM trust anchor requires an HTTPS origin.")
+        try:
+            from ._native_capture import Listener
+        except ImportError:
+            raise NativeProxyUnavailable("The Rust HTTP capture engine is unavailable.") from None
+
+        self._listener_type = Listener
+        self._record = on_exchange
+        self._port = port
+        self._ca_file = ca_file
+        self._lock = threading.Lock()
+        self._listener = None
+        self._reader = None
+        self._final_counts = (0, 0, 0, 0)
+
+    @property
+    def counts(self) -> tuple[int, int, int, int]:
+        listener = self._listener
+        return listener.counts() if listener is not None else self._final_counts
+
+    def start(self) -> int:
+        with self._lock:
+            if self._listener is not None:
+                return self._listener.port
+            try:
+                listener = self._listener_type(
+                    self._origin.scheme, self._origin.host, self._origin.port, self._port, self._ca_file,
+                )
+            except ValueError:
+                raise TrustAnchorError("Unable to load the PEM trust anchor.") from None
+            reader = threading.Thread(target=self._receive, args=(listener,), name="WireSift native records")
+            try:
+                reader.start()
+            except RuntimeError as error:
+                listener.stop()
+                raise OSError("Unable to start the native capture reader.") from error
+            self._listener, self._reader = listener, reader
+            return listener.port
+
+    def stop(self) -> None:
+        with self._lock:
+            listener, reader = self._listener, self._reader
+            if listener is None:
+                return
+            listener.stop()
+            reader.join()
+            self._final_counts = listener.counts()
+            self._listener = self._reader = None
+
+    def _receive(self, listener) -> None:
+        while (record := listener.receive()) is not None:
+            started, duration, method, url, status, request_headers, response_headers, request, response, sent, received, tls = record
+            self._record(Exchange(
+                started, duration, method, url, status, tuple(request_headers), tuple(response_headers),
+                request, response, sent, received, TlsMetadata(*tls) if tls else None,
+            ))

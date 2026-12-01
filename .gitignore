@@ -25,3 +25,6 @@ build/
 *.pfx
 .env
 .env.*
+/engine/target/
+/wiresift/_native_capture.abi3.so
+/wiresift/_native_capture.pyd

@@ -15,6 +15,7 @@ from .runtime_check import verify_project_encryption
 def main() -> None:
     parser = argparse.ArgumentParser(description="Open the WireSift desktop capture workspace.")
     parser.add_argument("project", metavar="PROJECT", nargs="?", type=Path, help="existing WireSift project")
+    parser.add_argument("--http-engine", choices=("python", "rust"), default="python", help="select the HTTP capture engine")
     parser.add_argument(
         "--check-project-encryption", action="store_true", help="verify encrypted storage using a disposable project",
     )
@@ -32,7 +33,7 @@ def main() -> None:
             print("The encrypted project runtime check passed.")
         return
     root = tk.Tk(className="WireSift")
-    WireSiftApp(root, args.project)
+    WireSiftApp(root, args.project, http_engine=args.http_engine)
     root.mainloop()
 
 

@@ -91,6 +91,7 @@ MESSAGES = {
     "tls_unknown": "Nicht verfügbar",
     "tls_count": "TLS-Fehler am Ursprung {count}",
     "proxy_error": "Der Proxy konnte nicht gestartet werden. Prüfen Sie, ob die Loopback-Adresse verfügbar ist.",
+    "native_proxy_unavailable": "Dieser Build enthält keine Rust-HTTP-Engine. Starten Sie WireSift mit der Python-Engine neu.",
     "writer_error": "Einige Einträge konnten nicht gespeichert werden. Prüfen Sie den Projektzugriff und den freien Speicherplatz.",
     "capture_error": "Einige Verbindungen sind fehlgeschlagen. Prüfen Sie, ob der lokale HTTP-Server läuft.",
     "support": "Support",

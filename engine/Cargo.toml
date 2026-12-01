@@ -1,0 +1,21 @@
+[package]
+name = "wiresift-capture"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "_native_capture"
+crate-type = ["rlib", "cdylib"]
+
+[features]
+python = ["dep:pyo3"]
+
+[dependencies]
+httparse = "1.10.1"
+pyo3 = { version = "0.30.1", optional = true, features = ["abi3-py312"] }
+ring = "0.17.14"
+rustls-native-certs = "0.8.5"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+x509-parser = "0.18.1"

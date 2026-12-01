@@ -1,0 +1,70 @@
+name: Rust capture
+
+on:
+  push:
+    paths:
+      - '.github/workflows/rust-capture.yml'
+      - 'engine/**'
+      - 'wiresift/**'
+      - 'tests/**'
+  pull_request:
+    paths:
+      - '.github/workflows/rust-capture.yml'
+      - 'engine/**'
+      - 'wiresift/**'
+      - 'tests/**'
+
+permissions:
+  contents: read
+
+jobs:
+  native-capture:
+    name: Rust capture (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python: /usr/bin/python3
+            display: xvfb-run -a
+          - os: macos-15
+            python: python
+            display: ''
+          - os: windows-2025
+            python: python
+            display: ''
+    env:
+      PYO3_PYTHON: ${{ matrix.python }}
+      WIRESIFT_TEST_HTTP_ENGINE: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        if: runner.os != 'Linux'
+        with:
+          python-version: '3.12'
+      - name: Install Linux desktop and Python dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssl python3-dev python3-tk xvfb xauth xfonts-base
+      - name: Install the pinned Rust toolchain
+        working-directory: engine
+        run: rustup toolchain install --profile minimal --component 'clippy,rustfmt' --no-self-update --no-update
+      - name: Check Rust formatting, tests and lints
+        working-directory: engine
+        run: |
+          cargo fmt --check
+          cargo test --locked --features python
+          cargo clippy --locked --all-targets --features python -- -D warnings
+      - name: Build and verify the source extension
+        run: |
+          ${{ matrix.python }} engine/build_extension.py
+          ${{ matrix.python }} -c "from wiresift import _native_capture"
+          ${{ matrix.python }} -c "from tests.tls_fixture import openssl_path; assert openssl_path(), 'OpenSSL is required for TLS fixtures'"
+          ${{ matrix.python }} -m unittest tests.test_native_capture -v
+      - name: Verify native HTTP and HTTPS capture and reopen in Tk
+        run: |
+          ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_smoke
+          ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_https_smoke

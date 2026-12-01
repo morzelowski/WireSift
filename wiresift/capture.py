@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .model import Exchange, RelayConnection
+from .native_proxy import NativeProxy
 from .project import PROJECT_ERRORS, Project
 from .proxy import Proxy
 from .relay import Relay
@@ -32,12 +33,17 @@ class CaptureStatus:
 class CaptureSession:
     def __init__(
         self, path: Path, target: str, *, relay: bool = False,
-        ca_file: Path | None = None, password: str | None = None,
+        ca_file: Path | None = None, password: str | None = None, http_engine: str = "python",
     ):
         self._path = path
         self._password = password
         self._pending: queue.Queue[Exchange | RelayConnection] = queue.Queue(maxsize=128)
-        self._listener = Relay(target, self._record) if relay else Proxy(target, self._record, ca_file=ca_file)
+        if relay:
+            self._listener = Relay(target, self._record)
+        elif http_engine == "rust":
+            self._listener = NativeProxy(target, self._record, ca_file=ca_file)
+        else:
+            self._listener = Proxy(target, self._record, ca_file=ca_file)
         self._finished = threading.Event()
         self._drained = threading.Event()
         self._lock = threading.Lock()
@@ -69,15 +75,22 @@ class CaptureSession:
     @property
     def status(self) -> CaptureStatus:
         with self._lock:
-            listener_drops = self._listener.dropped_connections
+            listener = self._listener
+            if isinstance(listener, NativeProxy):
+                listener_drops, failed, tls_failed, event_drops = listener.counts
+            else:
+                listener_drops, failed = listener.dropped_connections, listener.failed_connections
+                tls_failed = listener.tls_failed_connections if isinstance(listener, Proxy) else 0
+                event_drops = 0
+            queue_drops = self._queue_drops + event_drops
             return CaptureStatus(
                 saved=self._saved,
-                skipped=self._queue_drops + listener_drops,
-                failed=self._failed + self._listener.failed_connections,
+                skipped=queue_drops + listener_drops,
+                failed=self._failed + failed,
                 writer_failed=self._writer_failed,
                 listener_drops=listener_drops,
-                queue_drops=self._queue_drops,
-                tls_failed=self._listener.tls_failed_connections if isinstance(self._listener, Proxy) else 0,
+                queue_drops=queue_drops,
+                tls_failed=tls_failed,
                 write_failures=self._failed,
             )
 

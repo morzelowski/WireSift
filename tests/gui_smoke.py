@@ -1,79 +1,32 @@
 """Exercise the Tk application and an HTTP exchange across two process runs."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
-from http.client import HTTPConnection
-from http.server import BaseHTTPRequestHandler
+from contextlib import closing
 from pathlib import Path
-from threading import Thread
 from unittest.mock import patch
 import faulthandler
+import os
 import subprocess
 import sys
 import tempfile
 import time
 import tkinter as tk
 
-from tests.http_fixture import NumericHTTPServer
+from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
+from tests.http_fixture import SyntheticOrigin as SyntheticOrigin
 from wiresift.ui import WireSiftApp
-
-
-REQUEST_PATH = "/synthetic/inventory-check"
-REQUEST_BODY = b'{"fixture":"wire-check-request"}'
-RESPONSE_BODY = b'{"fixture":"wire-check-response"}'
-
-
-class SyntheticOrigin(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-
-    def do_POST(self):
-        length = int(self.headers.get("Content-Length", 0))
-        if self.path != REQUEST_PATH or self.rfile.read(length) != REQUEST_BODY:
-            self.send_error(400)
-            return
-        self.send_response(201)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(RESPONSE_BODY)))
-        self.end_headers()
-        self.wfile.write(RESPONSE_BODY)
-
-    def log_message(self, *_):
-        pass
-
-
-@contextmanager
-def serve_origin():
-    with NumericHTTPServer(("127.0.0.1", 0), SyntheticOrigin) as origin:
-        worker = Thread(target=origin.serve_forever, daemon=True)
-        worker.start()
-        try:
-            yield f"http://127.0.0.1:{origin.server_port}"
-        finally:
-            origin.shutdown()
-            worker.join()
-
-
-def request_through_proxy(port: int, origin: str) -> tuple[int, bytes]:
-    client = HTTPConnection("127.0.0.1", port, timeout=5)
-    try:
-        client.request(
-            "POST", f"{origin}{REQUEST_PATH}", REQUEST_BODY,
-            {"Content-Type": "application/json", "X-Fixture": "inventory"},
-        )
-        with client.getresponse() as response:
-            return response.status, response.read()
-    finally:
-        client.close()
 
 
 class Desktop:
     def __init__(self):
+        engine = os.environ.get("WIRESIFT_TEST_HTTP_ENGINE", "python")
+        assert engine in ("python", "rust"), f"Unknown HTTP capture engine: {engine}"
         print(f"Creating Tk {tk.TkVersion} root", flush=True)
         self.root = tk.Tk(className="WireSift")
-        print(f"Creating WireSift workspace ({self.root.tk.call('tk', 'windowingsystem')})", flush=True)
+        print(f"Creating WireSift workspace ({self.root.tk.call('tk', 'windowingsystem')}, {engine})", flush=True)
         self.callback_errors: list[BaseException] = []
         self.root.report_callback_exception = self.report_callback_exception
-        self.app = WireSiftApp(self.root)
+        self.app = WireSiftApp(self.root, http_engine=engine)
         self.until(self.root.winfo_viewable, "visible Tk window")
 
     def report_callback_exception(self, _error_type, error, _traceback):

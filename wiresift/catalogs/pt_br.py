@@ -93,6 +93,7 @@ MESSAGES = {
     "tls_unknown": "Indisponível",
     "tls_count": "Falhas de TLS com a origem {count}",
     "proxy_error": "Não foi possível iniciar o proxy. Confira se o endereço de loopback está disponível.",
+    "native_proxy_unavailable": "Esta compilação não inclui o mecanismo HTTP em Rust. Reinicie o WireSift com o mecanismo Python.",
     "writer_error": "Não foi possível salvar alguns registros. Confira o acesso ao projeto e o espaço livre em disco.",
     "capture_error": "Algumas conexões falharam. Confira se o servidor HTTP local está em execução.",
     "support": "Suporte",

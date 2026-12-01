@@ -91,6 +91,7 @@ MESSAGES = {
     "tls_unknown": "Indisponible",
     "tls_count": "Échecs TLS vers l’origine {count}",
     "proxy_error": "Impossible de démarrer le proxy. Vérifiez que l’adresse de bouclage est disponible.",
+    "native_proxy_unavailable": "Cette version ne contient pas le moteur HTTP en Rust. Relancez WireSift avec le moteur Python.",
     "writer_error": "Échec de l’enregistrement de certains éléments. Vérifiez l’accès au projet et l’espace disque disponible.",
     "capture_error": "Certaines connexions ont échoué. Vérifiez que le serveur HTTP local est en cours d’exécution.",
     "support": "Assistance",

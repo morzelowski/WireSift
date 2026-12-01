@@ -15,6 +15,7 @@ from tkinter import filedialog, font, ttk
 from uuid import uuid4
 
 from .capture import CaptureSession, CaptureStatus
+from .native_proxy import NativeProxyUnavailable
 from .client_launch import BrowserLaunch, launch_chromium, launch_client
 from .client_launch_ui import ClientLaunchDialog
 from .diagnostic_ui import DiagnosticWindow
@@ -49,7 +50,8 @@ ACCENT = "#2255bb"
 
 
 class WireSiftApp:
-    def __init__(self, root: tk.Tk, project_path: Path | None = None):
+    def __init__(self, root: tk.Tk, project_path: Path | None = None, *, http_engine: str = "python"):
+        self._http_engine = http_engine
         self.root = root
         self.origin = tk.StringVar(root, "http://127.0.0.1:8000")
         self.relay_destination = tk.StringVar(root, "127.0.0.1:8001")
@@ -483,6 +485,7 @@ class WireSiftApp:
                 ca_file = self._ca_file if not relay and self._https_origin else None
                 session = CaptureSession(
                     self._path, target.strip(), relay=relay, ca_file=ca_file, password=self._project_password,
+                    http_engine=self._http_engine,
                 )
                 port = session.start()
             except TrustAnchorError:
@@ -492,6 +495,10 @@ class WireSiftApp:
             except ValueError:
                 self._record_diagnostic(Event.RELAY_CONFIG_INVALID if relay else Event.PROXY_CONFIG_INVALID)
                 self._show_notice("relay_port_error" if relay else "origin_error")
+                return
+            except NativeProxyUnavailable:
+                self._record_diagnostic(Event.PROXY_CONFIG_INVALID)
+                self._show_notice("native_proxy_unavailable")
                 return
             except OSError:
                 self._record_diagnostic(Event.RELAY_BIND_FAILED if relay else Event.PROXY_BIND_FAILED)

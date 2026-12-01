@@ -66,6 +66,8 @@ The desktop smoke needs a graphical display. On headless Linux with Xvfb install
 
 The current verification and the next task are in [HANDOFF.md](HANDOFF.md).
 
+Developers can build and select the optional [Rust HTTP capture engine](engine/README.md) from the source checkout.
+
 ## Inspect a TCP relay connection
 
 1. Start a TCP service on loopback. Use a disposable service with synthetic traffic during verification.
