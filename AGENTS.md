@@ -7,6 +7,11 @@
 - Treat bounded resource use, observable failure, recoverable project writes, and reliable start and stop behavior as architecture requirements. Preserve authorization and the loopback defaults for local capture.
 - Keep user-facing text in the application's five locale catalogs and support the same five languages in installer text controlled by WireSift. Preserve English in repository documentation, pull requests, CI labels, and commit messages.
 
+## Product research and desktop UX
+
+- Assign a product researcher to compare documented diagnostic workflows across multiple tools and check their equivalents against the running application and tests. Maintain [the feature matrix](docs/feature-matrix.md) with user-facing outcomes, acceptance criteria, release priorities, and platform evidence. A survey result can identify a gap. Runtime evidence determines feature status.
+- Assign a dedicated GUI architect to guide workspace navigation, visual design, panel behavior, keyboard operation, and accessibility. Prototype substantial toolkit and interaction changes with existing project data and use the findings to review desktop changes. Keep this role separate from the independent quality reviewer.
+
 ## Commercial release gate
 
 - WireSift must ship a built-in Model Context Protocol (MCP) server for AI clients on every supported desktop platform. Treat MCP integration as a required release feature. Start with read-only access. The user selects an authorized project and approves the local client. Bound search and redact sensitive data from returned evidence. Reuse the product's project and analysis mechanisms, document the tool contract, and verify interoperability with an actual MCP client from each installed build.
