@@ -32,6 +32,24 @@ def recorded_header_text(headers: tuple[tuple[str, str], ...] | None, tr: Callab
     )
 
 
+def body_size_text(message: HttpMessagePreview, language: str, tr: Callable[..., str]) -> str:
+    total = number(language, message.body_bytes)
+    if message.body_bytes and not message.body:
+        return tr("message_preview_missing", total=total)
+    size = "message_preview_truncated" if len(message.body) < message.body_bytes else "inspect_size"
+    return tr(size, shown=number(language, len(message.body)), total=total)
+
+
+def body_preview_text(
+    message: HttpMessagePreview, language: str, tr: Callable[..., str], *, as_hex: bool,
+) -> str:
+    if not message.body:
+        return tr("inspect_empty") if message.body_bytes == 0 else body_size_text(message, language, tr)
+    if as_hex:
+        return "\n".join(message.body[offset:offset + 16].hex(" ") for offset in range(0, len(message.body), 16))
+    return message.body.decode("utf-8", errors="backslashreplace")
+
+
 def open_message_inspector(
     parent: tk.Tk, exchange: HttpExchangePreview, *, language: str, tr: Callable[..., str],
     on_close: Callable[[], None],
@@ -76,7 +94,6 @@ def _build_message(
     *, summary_truncated: bool,
 ) -> None:
     tabs = page.master
-    preview, total = message.body, message.body_bytes
     page.columnconfigure(0, weight=1)
     page.rowconfigure(2, weight=1)
     heading = ttk.Entry(page, name="summary", width=58, style="Inspector.TEntry")
@@ -93,7 +110,7 @@ def _build_message(
     header_section = ttk.LabelFrame(panes, name="headers", padding=6, text=tr("message_headers"))
     header_section.rowconfigure(0, weight=1)
     panes.add(header_section, weight=0)
-    header_text = _text_panel(header_section, tabs, row=0, height=4)
+    header_text = preview_panel(header_section, tabs, row=0, height=4)
     recorded = recorded_header_text(message.headers, tr)
     set_preview_text(header_text, recorded or tr("message_no_headers"))
 
@@ -104,32 +121,18 @@ def _build_message(
                         values=(tr("message_text"), tr("message_hex")))
     mode.current(0)
     mode.grid(row=0, column=0, sticky="w", pady=(0, 6))
-    shown = number(language, len(preview))
-    total_bytes = number(language, total)
-    empty_preview = tr("message_preview_missing", total=total_bytes) if total else tr("inspect_empty")
-    if total and not preview:
-        size = empty_preview
-    elif len(preview) < total:
-        size = tr("message_preview_truncated", shown=shown, total=total_bytes)
-    else:
-        size = tr("inspect_size", shown=shown, total=total_bytes)
+    size = body_size_text(message, language, tr)
     ttk.Label(body, name="size", text=size, wraplength=260, justify="right", style="Muted.TLabel").grid(
         row=0, column=1, columnspan=2, sticky="e", padx=(8, 0), pady=(0, 6),
     )
-    body_text = _text_panel(body, tabs, row=1, height=4, content_columns=2)
+    body_text = preview_panel(body, tabs, row=1, height=4, content_columns=2)
     _bind_message_sash(panes, header_text, body_text)
 
     def render(_event: tk.Event | None = None) -> None:
-        if not preview:
-            text = empty_preview
-        elif mode.current() == 1:
-            text = "\n".join(preview[offset:offset + 16].hex(" ") for offset in range(0, len(preview), 16))
-        else:
-            text = preview.decode("utf-8", errors="backslashreplace")
-        set_preview_text(body_text, text)
+        set_preview_text(body_text, body_preview_text(message, language, tr, as_hex=mode.current() == 1))
 
     mode.bind("<<ComboboxSelected>>", render)
-    if not preview:
+    if not message.body:
         mode.configure(state="disabled")
     render()
 
@@ -166,7 +169,7 @@ def _bind_message_sash(panes: ttk.Panedwindow, headers: tk.Text, body: tk.Text) 
     panes.bind("<Configure>", keep_previews_visible)
 
 
-def _text_panel(
+def preview_panel(
     parent: ttk.LabelFrame, tabs: ttk.Notebook, *, row: int, height: int, content_columns: int = 1,
 ) -> tk.Text:
     parent.columnconfigure(content_columns - 1, weight=1)

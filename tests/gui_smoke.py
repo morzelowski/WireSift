@@ -18,8 +18,9 @@ from tkinter import ttk
 from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
 from tests.http_fixture import SyntheticOrigin as SyntheticOrigin
 from wiresift.desktop_theme import INSPECTOR_SASH_THICKNESS, PALETTES
-from wiresift.l10n import number
+from wiresift.l10n import LANGUAGES, number
 from wiresift.model import Annotation
+from wiresift.project import Project
 from wiresift.proxy import PREVIEW_LIMIT
 from wiresift.ui import WireSiftApp
 
@@ -469,6 +470,160 @@ def check_binary_inspector(desktop: Desktop, source: str, path: Path):
     assert app._project.get(int(other)) == oversized
 
 
+def check_saved_comparison(desktop: Desktop, path: Path):
+    app = desktop.app
+    history, menu = app.history, app._view_menu
+    desktop.search_with_keyboard("inspector-binary", history, matches=True)
+    selected, baseline = history.get_children()
+    assert menu.entrycget(5, "state") == "disabled"
+    history.selection_set(baseline)
+    desktop.root.update()
+    menu.invoke(4)
+    assert menu.entrycget(5, "label") == app.tr("compare_with_id", id=baseline)
+    assert menu.entrycget(5, "state") == "disabled"
+    history.selection_set(selected)
+    desktop.root.update()
+    assert menu.entrycget(5, "state") == "normal"
+    app._capture_tabs.select(1)
+    desktop.until(lambda: app._relay_active, "relay tab active")
+    assert menu.entrycget(4, "state") == menu.entrycget(5, "state") == "disabled"
+    app._capture_tabs.select(0)
+    desktop.until(lambda: not app._relay_active, "HTTP tab active")
+    desktop.search_with_keyboard("inspector-binary", history, matches=True)
+    original = app._project.get(int(selected))
+    menu.invoke(5)
+    window = desktop.root.nametowidget("exchange_comparison")
+    desktop.until(window.winfo_viewable, "saved comparison window visible")
+    assert window.nametowidget("content.project").get().endswith(path.name)
+    tabs = window.nametowidget("content.messages")
+    request = tabs.nametowidget("request")
+    left = request.nametowidget("panes.baseline.content")
+    right = request.nametowidget("panes.selected.content")
+    assert left.master.cget("text") == app.tr("compare_baseline_id", id=baseline)
+    assert right.master.cget("text") == app.tr("compare_selected_id", id=selected)
+    assert left.cget("state") == right.cget("state") == "disabled"
+    assert app.tr("message_summary_truncated") in left.get("1.0", "end")
+    assert app.tr("message_headers_omitted") in left.get("1.0", "end")
+    assert app.tr("message_preview_missing", total=number(app.language, 4)) in left.get("1.0", "end")
+    assert app.tr(
+        "message_preview_truncated", shown=number(app.language, PREVIEW_LIMIT),
+        total=number(app.language, original.request_bytes),
+    ) in right.get("1.0", "end")
+    assert request.nametowidget("results.compare_target").cget("text") == app.tr("compare_different")
+    assert request.nametowidget("results.message_headers").cget("text") == app.tr("compare_incomplete")
+    assert request.nametowidget("results.message_body").cget("text") == app.tr("compare_different")
+    language = app.language
+    header_label = app.tr("message_headers")
+    app._language.set("fr" if language != "fr" else "en")
+    app._translate()
+    request.nametowidget("hex").invoke()
+    hex_preview = right.get("1.0", "end")
+    assert "41 ff 00 80" in hex_preview
+    assert header_label in hex_preview and app.tr("message_headers") not in hex_preview
+    app._language.set(language)
+    app._translate()
+    left.focus_set()
+    desktop.until(lambda: desktop.root.focus_get() == left, "comparison panel keyboard focus")
+    left.event_generate("<Control-Tab>")
+    response = tabs.nametowidget("response")
+    desktop.until(lambda: tabs.select() == str(response), "response comparison selected by keyboard")
+    assert response.nametowidget("results.message_body").cget("text") == app.tr("compare_match")
+    desktop.until(lambda: desktop.root.focus_get() == tabs, "comparison notebook keyboard focus")
+    desktop.root.update()
+    tabs.event_generate("<Escape>")
+    desktop.until(lambda: not window.winfo_exists(), "saved comparison closed by Escape")
+    desktop.until(lambda: desktop.root.focus_get() == history, "history keyboard focus after comparison")
+    assert history.selection() == (selected,) and history.focus() == selected
+    assert app._project.get(int(selected)) == original
+    check_comparison_layouts(desktop, selected)
+
+    menu.invoke(5)
+    window = desktop.root.nametowidget("exchange_comparison")
+    other_path = path.with_name("comparison-second.wiresift")
+    with closing(Project(other_path)) as other:
+        for exchange_id in range(1, int(selected) + 1):
+            assert other.append(original) == exchange_id
+    with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(other_path)):
+        app._open_button.invoke()
+    desktop.until(lambda: not window.winfo_exists(), "old comparison closed on project switch")
+    history.selection_set(selected)
+    desktop.root.update()
+    assert menu.entrycget(5, "state") == "disabled"
+    assert menu.entrycget(5, "label") == app.tr("compare_with_baseline")
+
+
+def check_large_comparison_ids(desktop: Desktop, path: Path):
+    app = desktop.app
+    history, menu = app.history, app._view_menu
+    (selected,) = history.selection()
+    exchange = app._project.get(int(selected))
+    prefix = exchange.url + "/" + "x" * 8192
+    fixture_path = path.with_name("comparison-large-ids.wiresift")
+    with closing(Project(fixture_path)) as fixture:
+        first = fixture.append(replace(exchange, url=prefix + "first"))
+        second = fixture.append(replace(exchange, url=prefix + "second"))
+    baseline, candidate = 2 ** 53, 2 ** 53 + 1
+    with closing(sqlite3.connect(fixture_path)) as db, db:
+        db.executemany("UPDATE exchanges SET id = ? WHERE id = ?", ((baseline, first), (candidate, second)))
+    with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(fixture_path)):
+        app._open_button.invoke()
+    history.selection_set(str(baseline))
+    desktop.root.update()
+    menu.invoke(4)
+    assert menu.entrycget(5, "label") == app.tr("compare_with_id", id=str(baseline))
+    history.selection_set(str(candidate))
+    desktop.root.update()
+    menu.invoke(5)
+    window = desktop.root.nametowidget("exchange_comparison")
+    request = window.nametowidget("content.messages.request")
+    assert request.nametowidget("panes.baseline").cget("text") == app.tr("compare_baseline_id", id=str(baseline))
+    assert request.nametowidget("panes.selected").cget("text") == app.tr("compare_selected_id", id=str(candidate))
+    assert request.nametowidget("results.compare_target").cget("text") == app.tr("compare_incomplete")
+    window.nametowidget("content.close").invoke()
+    assert history.selection() == (str(candidate),)
+
+
+def check_comparison_layouts(desktop: Desktop, selected: str):
+    app = desktop.app
+    original_language = app.language
+    for language in LANGUAGES:
+        app._language.set(language)
+        app._translate()
+        app._view_menu.invoke(5)
+        window = desktop.root.nametowidget("exchange_comparison")
+        assert window.title() == app.tr("compare_title")
+        width, height = window.minsize()
+        window.geometry(f"{width}x{height}")
+        desktop.until(
+            lambda: window.winfo_viewable() and (window.winfo_width(), window.winfo_height()) == (width, height),
+            f"minimum comparison window geometry in {language}",
+        )
+        tabs = window.nametowidget("content.messages")
+        for direction in ("request", "response"):
+            tabs.select(tabs.nametowidget(direction))
+            desktop.root.update()
+            page = tabs.nametowidget(direction)
+            panels = [page.nametowidget(f"panes.{side}.content") for side in ("baseline", "selected")]
+            assert all(panel.winfo_viewable() and panel.winfo_width() >= 120 for panel in panels)
+            assert all(panel.winfo_height() >= 100 for panel in panels)
+            assert panels[0].winfo_rootx() + panels[0].winfo_width() <= panels[1].winfo_rootx()
+            results = page.nametowidget("results")
+            for label in results.winfo_children():
+                column = int(label.grid_info()["column"])
+                assert label.winfo_reqwidth() <= results.grid_bbox(column, 0)[2]
+        close = window.nametowidget("content.close")
+        close.focus_set()
+        desktop.until(lambda: desktop.root.focus_get() == close, "comparison Close button keyboard focus")
+        close.event_generate("<KeyPress-space>")
+        if close.winfo_exists():
+            close.event_generate("<KeyRelease-space>")
+        desktop.until(lambda: not window.winfo_exists(), "comparison closed by the focused button")
+        desktop.until(lambda: desktop.root.focus_get() == app.history, "history focus after layout check")
+        assert app.history.selection() == (selected,)
+    app._language.set(original_language)
+    app._translate()
+
+
 def reopen_project(path: Path):
     with closing(Desktop()) as desktop:
         with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
@@ -491,7 +646,9 @@ def reopen_project(path: Path):
         assert desktop.app.history.selection() == (selected,)
         filter_status_with_keyboard(desktop, path, selected)
         check_binary_inspector(desktop, selected, path)
-    print("Reopened the project, filtered HTTP history, and inspected captured and binary messages by keyboard.")
+        check_saved_comparison(desktop, path)
+        check_large_comparison_ids(desktop, path)
+    print("Reopened the project, filtered HTTP history, inspected messages and compared saved exchanges by keyboard.")
 
 
 def run_phase(phase, path: Path):
