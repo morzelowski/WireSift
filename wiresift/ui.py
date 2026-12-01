@@ -276,12 +276,14 @@ class WireSiftApp:
         self.history.bind("<Return>", self._open_message_inspector)
         self.history.bind("<KP_Enter>", self._open_message_inspector)
         self._http_history_menu = tk.Menu(self.history, name="exchange_actions", tearoff=False)
-        if self.root.tk.call("tk", "windowingsystem") == "aqua":
+        windowing_system = self.root.tk.call("tk", "windowingsystem")
+        if windowing_system == "aqua":
             self.history.bind("<Button-2>", self._show_history_actions_at_pointer)
             self.history.bind("<Control-Button-1>", self._show_history_actions_at_pointer)
         else:
             self.history.bind("<Button-3>", self._show_history_actions_at_pointer)
-        self.history.bind("<Menu>", self._show_history_actions_at_selection)
+        if windowing_system == "x11":
+            self.history.bind("<Menu>", self._show_history_actions_at_selection)
         self.history.bind("<Shift-F10>", self._show_history_actions_at_selection)
         tcp_panes, self.relay_history = self._history_surface(RELAY_COLUMNS, (153, 170, 170, 157, 110), relay=True)
         self._capture_tabs.bind("<<NotebookTabChanged>>", self._change_tab)

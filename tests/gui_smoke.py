@@ -215,7 +215,8 @@ def check_live_history(desktop: Desktop, capture):
 def check_history_actions(desktop: Desktop, first: str, second: str) -> None:
     root, app = desktop.root, desktop.app
     history, menu = app.history, app._http_history_menu
-    aqua = root.tk.call("tk", "windowingsystem") == "aqua"
+    windowing_system = root.tk.call("tk", "windowingsystem")
+    aqua = windowing_system == "aqua"
     pointer = "<Button-2>" if aqua else "<Button-3>"
     root.focus_force()
     history.focus_set()
@@ -254,9 +255,10 @@ def check_history_actions(desktop: Desktop, first: str, second: str) -> None:
 
         history.selection_set(second)
         history.focus(second)
-        popup.reset_mock()
-        history.event_generate("<Menu>")
-        popup.assert_called_once()
+        if windowing_system == "x11":
+            popup.reset_mock()
+            history.event_generate("<Menu>")
+            popup.assert_called_once()
         extra_rows = [history.insert("", "end") for _ in range(25)]
         try:
             history.yview_moveto(1)
