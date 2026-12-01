@@ -105,3 +105,17 @@ The third run uses `9d0d1009a3c3e3d69d81df0d2f80c41909f654cc` in a clean checkou
 Compared with the batched-writer run, proxy throughput increased from 27.88–56.28 MiB/s to 76.30–82.53 MiB/s. Measured client errors fell from 22,420 to 837. All 11,988 successful responses in the previous run persisted. In the fixed-pool run, 8,230 of 19,307 successful measured responses missed persistence, with zero duplicates. Listener and queue counters include warm-up.
 
 At 250 requests/s all 6,000 exchanges persisted with zero errors and drops. Added median latency ranged from 0.288 to 0.427 ms, added p95 from 0.126 to 1.195 ms, and paired p99 differences from −11.912 to +2.197 ms. The short 20-second engine RSS p95 and peak were both 23.73 MiB. The comparison uses a shared executor and short windows. The recurring-load target, persistence under saturation, long-running memory and Burp comparison remain open.
+
+## Coalesced HTTP writes
+
+Run `865eaaf626ed97fcf9e9dc0464abbf371b7c8dd2` repeats the baseline for `9d0d100` on the same Linux executor and ext4 filesystem. It uses a clean detached checkout, the same harness SHA-256, three alternating pairs, and the same fixed worker/admission limits. The newer writer allows up to 3 ms to collect an HTTP batch, up to 32 rows, and uses one SQLite `executemany` call per transaction. Both runs use project schema v3 and SQLite WAL with full synchronization. The [coalesced run JSON](../benchmarks/linux-x86_64-coalesced-v1.json) records the source fingerprints, counts and histograms.
+
+| Pair | Fixed pool direct / proxy MiB/s | Coalesced direct / proxy MiB/s | Coalesced proxy / direct | Coalesced completed / offered | Fixed pool → coalesced missing | Coalesced client errors | Coalesced listener / save queue drops |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 101.07 / 81.57 | 95.44 / 79.98 | 83.8% | 6,421 / 6,628 | 2,700 → 0 | 207 | 265 / 0 |
+| 2 | 98.08 / 82.53 | 98.10 / 78.51 | 80.0% | 6,310 / 6,600 | 2,836 → 0 | 290 | 342 / 0 |
+| 3 | 102.13 / 76.30 | 104.18 / 80.59 | 77.4% | 6,474 / 6,703 | 2,694 → 0 | 229 | 271 / 0 |
+
+The measured share of successful responses missing from storage moved from 8,230/19,307 (42.6%) to 0/19,205 (0.0%). Client failures moved from 837 to 726. The coalesced run reported 0 duplicate measured rows and 0 writer failures. Drop counters include warm-up, and missing rows use only the measured interval.
+
+At 250 requests/s the coalesced run persisted 6,000 of 6,000 successful responses with 0 client errors. Added p50 ranged +0.417 to +0.488 ms, p95 +0.374 to +1.279 ms, and p99 -11.137 to +0.605 ms. The 20-second engine RSS p95/peak was 24.35/24.36 MiB. The shared executor, fresh connections, short durations and client failures leave the commercial throughput, latency, persistence and soak criteria open. No Burp Suite Professional comparison is available.
