@@ -89,3 +89,9 @@ The **Language** menu offers English, Polish, German, French, and Brazilian Port
 ## Prepare a diagnostic report
 
 Open **Support → Diagnostics**. The report preview shows the local operational event log with UTC time, event, module, severity, opaque session ID and count. Select a severity, refresh the view, and use **Export visible rows** to save JSON containing the filtered events and stable event codes. The diagnostic store is separate from project history and retains the most recent 1,024 events within a 1 MiB database. WireSift never adds captured URLs, payloads, headers, certificate paths or process arguments to these events.
+
+## Import a packet capture
+
+Open **Project → Packet captures**, select **Import capture**, and choose a PCAP or PCAPNG file. Inspect saved packet metadata by frame and timestamp. Select a TCP row and use **Find source endpoint** to see either direction for that endpoint within the same source. The details show TCP flags, sequence and acknowledgment numbers, and captured body length when it can be decoded. Capture-reported loss and truncation are shown separately.
+
+Packet metadata is saved in the project. WireSift retains the source basename and file hash, along with packet and interface metadata. The original file is needed for payload analysis. The importer accepts files up to 256 MiB along with bounded interface, block and packet counts. Stop any running capture before importing. [Packet formats and limits](docs/packets.md)

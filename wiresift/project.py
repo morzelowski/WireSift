@@ -7,10 +7,11 @@ from pathlib import Path
 
 from . import project_cipher
 from .model import Annotation, Exchange, HistoryRow, RelayConnection, RelayRow, TlsMetadata
+from .packet_archive import PacketArchive
 from .project_cipher import ENCRYPTED_PROJECT_SUFFIX, ProjectEncryptionUnavailable, ProjectUnlockError
 
 APPLICATION_ID = 0x57534946  # WSIF
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 HISTORY_PAGE_SIZE = 500
 NOTE_LIMIT = 4096
 PROJECT_ERRORS = (OSError, sqlite3.Error, ValueError, *project_cipher.SQLCIPHER_ERRORS)
@@ -72,6 +73,7 @@ class Project:
                 created = True
 
         self._db = backend.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=1.0)
+        self.packet_archive = PacketArchive(self._db)
         try:
             if phrase is not None:
                 try:
@@ -120,6 +122,7 @@ class Project:
             self._create_relay_table()
             self._create_annotation_table()
             self._add_tls_columns()
+            self.packet_archive.initialize()
             self._db.execute(f"PRAGMA application_id = {APPLICATION_ID}")
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -172,6 +175,7 @@ class Project:
         self._db.execute(f"SELECT id, {_EXCHANGE_COLUMNS} FROM exchanges LIMIT 0")
         self._db.execute(f"SELECT id, {_RELAY_COLUMNS} FROM relay_connections LIMIT 0")
         self._db.execute("SELECT exchange_id, note, bookmarked FROM exchange_annotations LIMIT 0")
+        self.packet_archive.validate()
 
     def _migrate(self) -> None:
         with self._db:
@@ -189,7 +193,11 @@ class Project:
                 self._create_annotation_table()
             else:
                 self._db.execute("SELECT exchange_id, note, bookmarked FROM exchange_annotations LIMIT 0")
-            self._add_tls_columns()
+            if version < 4:
+                self._add_tls_columns()
+            else:
+                self._db.execute(f"SELECT id, {_EXCHANGE_COLUMNS} FROM exchanges LIMIT 0")
+            self.packet_archive.initialize()
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def append(self, exchange: Exchange) -> int:

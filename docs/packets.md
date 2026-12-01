@@ -1,0 +1,9 @@
+# Offline packet metadata
+
+The Packet captures window imports local PCAP and PCAPNG files into the open WireSift project. Import runs on a separate thread and adds the source, interface and packet rows in one transaction. Reading the packet browser can continue during import. Closing the workspace cancels work in progress. Malformed files or limits roll back the source and all of its rows.
+
+The parser supports both byte orders and microsecond or nanosecond legacy PCAP. PCAPNG import retains section and interface boundaries, interface timestamp conversion, packet flags and drop counters supplied by the file. The packet view decodes supported Ethernet, loopback, Linux cooked and raw IP link types and IPv4/IPv6 TCP headers. Unsupported or incomplete data keeps its recorded timing and length fields when available. It labels the decode issue independently from reported drop counts.
+
+A project stores packet metadata only. The source basename, SHA-256 digest and offsets allow future analysis to verify the original input. The packet bytes, decrypted payload, embedded secrets, absolute input path and arbitrary capture option text remain outside the project. TCP sequence, acknowledgment and flags are recorded observations. Retransmission inference, bidirectional stream reconstruction, live interface capture and application correlation remain to be verified in later increments.
+
+The parser caps the input at 256 MiB, each block and packet at 16 MiB, and total records across interfaces, packets and auxiliary blocks. See [the parser](../wiresift/pcap.py) for exact configured ceilings and [the Linux smoke](../tests/gui_packet_smoke.py) for the import, cancel and reopen flow. Formats are described by the [PCAPNG specification](https://datatracker.ietf.org/doc/draft-ietf-opsawg-pcapng/) and [PCAP specification](https://datatracker.ietf.org/doc/draft-ietf-opsawg-pcap/).

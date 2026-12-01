@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import queue
 import sqlite3
 import subprocess
 import sys
+import threading
 import tkinter as tk
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tkinter import filedialog, font, ttk
@@ -18,6 +21,8 @@ from .diagnostic_ui import DiagnosticWindow
 from .diagnostics import DiagnosticLog, Event
 from .l10n import DATE_FORMATS, LANGUAGES, MESSAGES, configuration_path, load_language, number, save_language
 from .model import Annotation, Exchange, HistoryRow, RelayRow
+from .packet_archive import ImportSummary, PacketImportCancelled
+from .packet_ui import PacketWindow
 from .project import (
     ENCRYPTED_PROJECT_SUFFIX,
     NOTE_LIMIT,
@@ -54,6 +59,10 @@ class WireSiftApp:
         self._project: Project | None = None
         self._path: Path | None = None
         self._project_password: str | None = None
+        self._packet_window: PacketWindow | None = None
+        self._packet_results: queue.Queue[tuple[ImportSummary | None, str | None]] | None = None
+        self._packet_cancel = threading.Event()
+        self._close_after_import = False
         self._session: CaptureSession | None = None
         self._session_is_relay = False
         self._relay_active = False
@@ -313,7 +322,8 @@ class WireSiftApp:
         self._project_menu.delete(0, "end")
         for key, suffix, action in (
             ("new", "N", self.new_project), ("open", "O", self.open_project),
-            ("encrypted_new", "", lambda: self.new_project(encrypted=True)), ("close", "W", self.close),
+            ("encrypted_new", "", lambda: self.new_project(encrypted=True)),
+            ("packets_window", "", self._open_packets), ("close", "W", self.close),
         ):
             accelerator = self._shortcut + suffix if suffix else ""
             self._project_menu.add_command(label=self.tr(key), accelerator=accelerator, command=action)
@@ -342,6 +352,8 @@ class WireSiftApp:
         self._inspect()
         self._inspect(relay=True)
         self._show_notice(self._notice)
+        if self._packet_window is not None and self._packet_window.window.winfo_exists():
+            self._packet_window.retranslate()
 
     def _change_language(self) -> None:
         self._translate()
@@ -366,7 +378,7 @@ class WireSiftApp:
         ]
 
     def new_project(self, *, encrypted: bool = False) -> None:
-        if self._stopping:
+        if self._stopping or self._packet_results is not None:
             return
         if encrypted:
             try:
@@ -389,7 +401,7 @@ class WireSiftApp:
             self._open_path(filename, create=True)
 
     def open_project(self) -> None:
-        if self._stopping:
+        if self._stopping or self._packet_results is not None:
             return
         path = filedialog.askopenfilename(parent=self.root, title=self.tr("project_open"), filetypes=self._file_types())
         if path:
@@ -417,6 +429,10 @@ class WireSiftApp:
             except PROJECT_ERRORS:
                 self._show_notice("project_error")
                 return
+            if self._packet_window is not None:
+                if self._packet_window.window.winfo_exists():
+                    self._packet_window.window.destroy()
+                self._packet_window = None
             if self._project is not None:
                 self._project.close()
             self._project = new_project
@@ -454,6 +470,9 @@ class WireSiftApp:
         self._project_label.configure(text=title)
 
     def _toggle_capture(self, *, relay: bool = False) -> None:
+        if self._packet_results is not None:
+            self._show_notice("packets_work_in_progress")
+            return
         if self._session is not None:
             self._stop_capture()
         elif self._path is not None:
@@ -488,6 +507,72 @@ class WireSiftApp:
             self._record_diagnostic(Event.RELAY_STARTED if relay else Event.PROXY_STARTED)
             self._sync_capture_controls()
             self._render_status()
+
+    def _open_packets(self) -> None:
+        if self._project is None:
+            return
+        current = self._packet_window
+        if current is not None and current.window.winfo_exists():
+            current.window.lift()
+            return
+        self._packet_window = PacketWindow(
+            self.root, self._project.packet_archive, self._start_packet_import, self.tr,
+            number=lambda value: number(self.language, value), database_errors=PROJECT_ERRORS,
+        )
+        if self._packet_results is not None:
+            self._packet_window.set_importing(True)
+            self._packet_window.show_notice("packets_importing")
+
+    def _start_packet_import(self, source: Path) -> None:
+        window, path = self._packet_window, self._path
+        if window is None or path is None or self._packet_results is not None:
+            return
+        if self._session is not None or self._stopping:
+            window.show_notice("packets_stop_first")
+            return
+        password = self._project_password
+        results: queue.Queue[tuple[ImportSummary | None, str | None]] = queue.Queue(maxsize=1)
+        self._packet_cancel.clear()
+
+        def import_file() -> None:
+            try:
+                with closing(Project(path, create=False, password=password)) as project:
+                    summary = project.packet_archive.import_capture(source, cancelled=self._packet_cancel.is_set)
+            except PacketImportCancelled:
+                results.put((None, None))
+            except PROJECT_ERRORS:
+                results.put((None, "packets_import_error"))
+            else:
+                results.put((summary, "packets_imported"))
+
+        worker = threading.Thread(target=import_file, name="WireSift packet import")
+        try:
+            worker.start()
+        except RuntimeError:
+            window.show_notice("packets_import_error")
+            return
+        self._packet_results = results
+        self._sync_capture_controls()
+        window.set_importing(True)
+        window.show_notice("packets_importing")
+
+    def _poll_packet_import(self) -> None:
+        if self._packet_results is None:
+            return
+        try:
+            summary, message = self._packet_results.get_nowait()
+        except queue.Empty:
+            return
+        self._packet_results = None
+        self._sync_capture_controls()
+        current = self._packet_window
+        if current is not None and current.window.winfo_exists():
+            current.set_importing(False)
+            if summary is not None:
+                current.refresh(source_id=summary.source_id)
+            current.show_notice(message)
+        if self._close_after_import:
+            self.root.after_idle(self.close)
 
     def _ensure_diagnostics(self) -> DiagnosticLog:
         if self._diagnostic_log is None:
@@ -546,6 +631,7 @@ class WireSiftApp:
             self._render_status()
 
     def _sync_capture_controls(self) -> None:
+        importing = self._packet_results is not None
         controls = (
             (False, self._origin_label, self._origin_entry, self.start_button),
             (True, self._relay_target_label, self._relay_destination_entry, self.relay_start_button),
@@ -557,7 +643,7 @@ class WireSiftApp:
                 else:
                     widget.grid_remove()
             running = self._session is not None and self._session_is_relay == relay
-            enabled = self._project is not None and not self._stopping and (running or self._session is None)
+            enabled = self._project is not None and not self._stopping and not importing and (running or self._session is None)
             button.configure(text=self.tr("stop" if running else "start"), state="normal" if enabled else "disabled")
             entry.configure(state="normal" if self._session is None else "disabled")
         self._history_title.configure(text=self.tr("relay_history" if self._relay_active else "history"))
@@ -568,10 +654,11 @@ class WireSiftApp:
             else:
                 widget.grid()
         for index, button in enumerate((self._new_button, self._open_button)):
-            state = "disabled" if self._stopping else "normal"
+            state = "disabled" if self._stopping or importing else "normal"
             button.configure(state=state)
             self._project_menu.entryconfigure(index, state=state)
-        self._project_menu.entryconfigure(2, state="disabled" if self._stopping else "normal")
+        self._project_menu.entryconfigure(2, state="disabled" if self._stopping or importing else "normal")
+        self._project_menu.entryconfigure(3, state="normal" if self._project is not None else "disabled")
         self._refresh_tls_controls()
         self._refresh_client_controls()
 
@@ -686,6 +773,7 @@ class WireSiftApp:
 
     def _poll(self) -> None:
         self._reap_clients()
+        self._poll_packet_import()
         if self._session is not None:
             stopped = self._session.stopped
             status = self._session.status
@@ -972,6 +1060,11 @@ class WireSiftApp:
         widget.configure(state="disabled")
 
     def close(self) -> None:
+        if self._packet_results is not None:
+            self._close_after_import = True
+            self._packet_cancel.set()
+            return
+
         def close_when_ready() -> None:
             self._reap_clients()
             if self._project is not None:
