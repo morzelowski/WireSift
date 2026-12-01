@@ -112,7 +112,7 @@ Pretty, Raw and Hex are available independently in Request and Response. The smo
 
 ### Resource browsing in the packaged HTML workspace
 
-The macOS HTML development build exercises its own origin and path tree, matching exchanges and the shared message panels. The built-in smoke opens a disposable project through the bridge, searches its Proxy history, chooses a different origin in Target, checks the selected response, and returns to the original search and exchange. Other smoke cases cover a busy project, a missing project and an encrypted extension. [Packaged workspace smoke](../packaging/macos/smoke-html-app.py)
+The macOS HTML development build exercises its own origin and path tree, matching exchanges and the shared message panels. The built-in smoke opens a disposable project through the bridge, searches its Proxy history, chooses a different origin in Target, checks the selected response, and returns to the original search and exchange. Other smoke cases cover a busy project, a missing project and encrypted project reads. [Packaged workspace smoke](../packaging/macos/smoke-html-app.py)
 
 The resource response contains observations from a bounded scan page. It omits URL credentials, query strings and fragments and returns exact grouping keys for retained origins and paths. The unit test forces the 512 KiB transport limit, counts dropped observations and uses the returned cursor to reach the next scan page. It also checks the unchanged directory and rejects a replaced selected project. [Bridge regression tests](../tests/test_desktop_project.py)
 
