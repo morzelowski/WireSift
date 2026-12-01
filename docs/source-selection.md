@@ -15,6 +15,8 @@ The test uses the app's **Launch client** dialog and checks the launched process
 
 A local Apple Silicon run with macOS 27.0.1 and Google Chrome 158.0.8127.37 observed a visible window belonging to the launched PID and reopened the same GET 200 exchange in WireSift. The window check verified the test process and the capture verified the dedicated listener. [Graphical browser smoke](../tests/gui_chromium_smoke.py)
 
+Hosted CI for `23d3428` verified the visible window, saved response, removal of the temporary profile, and fresh-process reopen on all three platforms. The jobs used Chrome 158.0.8127.36 on Ubuntu 24.04, 158.0.8127.37 on macOS, and 158.0.8127.89 on Windows Server 2025. Concurrent use with an existing user profile and attachment to already-running windows still need separate evidence. [Ubuntu job](https://github.com/morzelowski/WireSift/actions/runs/46617445595/job/142538103815) · [macOS job](https://github.com/morzelowski/WireSift/actions/runs/46617445595/job/142538103845) · [Windows job](https://github.com/morzelowski/WireSift/actions/runs/46617445595/job/142538103827)
+
 ## First-use choices
 
 | Choice | UI action and evidence | Scope and first platform gate |
