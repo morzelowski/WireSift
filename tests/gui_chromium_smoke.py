@@ -174,7 +174,18 @@ def record_project(path: Path, origin: str, executable: Path):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=3)
-            desktop.until(lambda: not browser.profile.exists(), "isolated browser profile cleanup")
+            try:
+                desktop.until(lambda: not browser.profile.exists(), "isolated browser profile cleanup", timeout=20)
+            except AssertionError as error:
+                tracked = browser in app._browser_processes
+                error.add_note(f"Browser exit code: {process.returncode}. Cleanup still tracked: {tracked}.")
+                try:
+                    browser.clean_up()
+                except OSError as cleanup_error:
+                    error.add_note(
+                        f"Profile deletion failed with {type(cleanup_error).__name__}, errno {cleanup_error.errno}."
+                    )
+                raise
     print("Observed the isolated browser window and its saved navigation, then verified profile cleanup.")
 
 

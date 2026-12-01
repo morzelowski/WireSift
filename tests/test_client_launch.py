@@ -156,14 +156,21 @@ class ClientLaunchTests(TestCase):
                         launch_chromium(Path(sys.executable), origin, 43210)
             spawn.assert_not_called()
 
-    def test_browser_cleanup_retries_when_a_helper_removes_a_nested_file(self):
+    def test_browser_cleanup_continues_when_a_helper_removes_a_nested_file(self):
         with patch("wiresift.client_launch.subprocess.Popen") as spawn:
             spawn.return_value.poll.return_value = 0
             browser = launch_chromium(Path(sys.executable), "http://localhost:8000", 43210)
             self.addCleanup(browser.clean_up)
-            with patch("wiresift.client_launch.shutil.rmtree", side_effect=FileNotFoundError("nested fixture")):
-                self.assertFalse(browser.clean_up())
-            self.assertTrue(browser.profile.is_dir())
+            (browser.profile / "already-gone").write_text("synthetic browser fixture")
+            original_unlink = os.unlink
+
+            def remove_nested_file(path, *args, **kwargs):
+                original_unlink(path, *args, **kwargs)
+                if Path(path).name == "already-gone":
+                    raise FileNotFoundError("nested fixture")
+
+            with patch("os.unlink", side_effect=remove_nested_file):
+                self.assertTrue(browser.clean_up())
             self.assertTrue(browser.clean_up())
             self.assertFalse(browser.profile.exists())
 
