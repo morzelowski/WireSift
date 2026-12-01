@@ -14,11 +14,13 @@ from wiresift.model import Exchange
 from wiresift.project import Project
 
 
-def launch(app: Path, project: Path, error: str | None = None, *, passphrase: str | None = None) -> None:
+def launch(
+    app: Path, project: Path, error: str | None = None, *, passphrase: str | None = None, create: bool = False,
+) -> None:
     with (app / "Contents/Info.plist").open("rb") as stream:
         name = plistlib.load(stream)["CFBundleExecutable"]
     launcher = app / "Contents/MacOS" / name
-    arguments = [launcher, "--self-test", project]
+    arguments = [launcher, "--self-test-create" if create else "--self-test", project]
     if error is not None:
         arguments.extend(("--expect-error", error))
     if passphrase is not None:
@@ -66,6 +68,26 @@ def main(app: Path) -> None:
         launch(app, missing, "unsupported_project")
         if missing.exists():
             raise RuntimeError("The HTML workspace created a missing project")
+
+        created = folder / "New inventory żółć.wiresift"
+        previous_files = set(folder.iterdir())
+        launch(app, created, create=True)
+        files_after_create = set(folder.iterdir())
+        new_files = files_after_create - previous_files
+        # macOS can return a decomposed spelling of the name in directory listings.
+        if not (previous_files <= files_after_create and len(new_files) == 1 and new_files.pop().samefile(created)):
+            raise RuntimeError("Project creation left unexpected files")
+        before = created.read_bytes()
+        launch(app, created, "project_exists", create=True)
+        if created.read_bytes() != before or set(folder.iterdir()) != files_after_create:
+            raise RuntimeError("A duplicate name changed the existing project")
+
+        with closing(Project(created, create=False)) as writer:
+            if writer.history(""):
+                raise RuntimeError("The newly created project history is not empty")
+            writer.append(selection)
+            writer.append(fixture)
+        launch(app, created)
 
 
 if __name__ == "__main__":

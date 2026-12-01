@@ -10,14 +10,12 @@ from tempfile import TemporaryDirectory
 
 from . import project_cipher
 from .project import APPLICATION_ID, SCHEMA_VERSION, Project, ProjectFormatError, ProjectUnlockError
+from .project_file import ProjectPublishDurabilityError as ProjectCopyDurabilityError
+from .project_file import publish_project, require_unused_project_path
 
 
 class ProjectCopyCancelled(Exception):
     """The copy was cancelled before it was published."""
-
-
-class ProjectCopyDurabilityError(OSError):
-    """The verified copy was published and its directory sync failed."""
 
 
 def create_encrypted_copy(
@@ -35,7 +33,7 @@ def create_encrypted_copy(
     source_phrase = project_cipher.key_phrase(source_password) if source_encrypted else ""
     destination_phrase = project_cipher.key_phrase(destination_password)
     _check_cancelled(cancelled)
-    _check_destination(destination)
+    require_unused_project_path(destination)
     backend = project_cipher.require_sqlcipher()
 
     work = TemporaryDirectory(prefix=".wiresift-copy-", dir=destination.parent, ignore_cleanup_errors=True)
@@ -61,9 +59,9 @@ def create_encrypted_copy(
 
         with staged.open("r+b") as file:
             os.fsync(file.fileno())
-        _check_destination(destination)
+        require_unused_project_path(destination)
         _check_cancelled(cancelled)
-        _publish(staged, destination)
+        publish_project(staged, destination)
     finally:
         try:
             work.cleanup()
@@ -120,36 +118,6 @@ def _verify_staged_copy(path: Path, password: str, cancelled: Callable[[], bool]
         raise ProjectFormatError("The encrypted copy could not be sealed as one file")
 
 
-def _check_destination(path: Path) -> None:
-    if any(os.path.lexists(f"{path}{suffix}") for suffix in ("", "-journal", "-wal", "-shm")):
-        raise FileExistsError(errno.EEXIST, "The encrypted copy destination is already in use", path)
-
-
 def _check_cancelled(cancelled: Callable[[], bool] | None) -> None:
     if cancelled is not None and cancelled():
         raise ProjectCopyCancelled from None
-
-
-def _publish(source: Path, destination: Path) -> None:
-    if os.name == "nt":
-        # A write-through move on the same volume fails if the destination already exists.
-        import ctypes
-        from ctypes import wintypes
-
-        move = ctypes.WinDLL("kernel32", use_last_error=True).MoveFileExW
-        move.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
-        move.restype = wintypes.BOOL
-        movefile_write_through = 0x8
-        if not move(str(source), str(destination), movefile_write_through):
-            raise ctypes.WinError(ctypes.get_last_error())
-        return
-
-    directory = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.link(source, destination)
-        try:
-            os.fsync(directory)
-        except OSError:
-            raise ProjectCopyDurabilityError("Could not confirm durability of the published encrypted copy") from None
-    finally:
-        os.close(directory)

@@ -9,7 +9,8 @@
   const headerLimit = 100;
   const idPattern = /^[1-9]\d{0,18}$/;
   const errorCodes = new Set([
-    "invalid_request", "project_read_failed", "project_busy", "project_changed", "unsupported_project",
+    "invalid_request", "project_read_failed", "project_create_failed", "project_created_unavailable",
+    "project_exists", "project_busy", "project_changed", "unsupported_project",
     "unlock_failed", "encryption_unavailable", "not_found", "no_project", "busy", "bridgeUnavailable",
   ]);
   function workspaceState(display = { request: "pretty", response: "pretty" }) {
@@ -24,7 +25,7 @@
     return { roots: new Map(), items: new Map(), selected: null, focus: null, expanded: new Set(), omittedCount: 0, visible: [] };
   }
 
-  const state = { locale: "en", project: "", view: "proxy", opening: false, pendingQuery: false, error: "" };
+  const state = { locale: "en", project: "", view: "proxy", projectAction: null, pendingQuery: false, error: "" };
   let proxy = workspaceState();
   let target = workspaceState();
   let resources = resourceState();
@@ -181,7 +182,7 @@
       : loadError || (target.query ? "resourceNoMatches" : "resourceEmpty");
     empty.hidden = resources.visible.length > 0;
     empty.textContent = tr(text);
-    $("retry-resources").hidden = !state.project || !loadError || target.readingPage || state.opening;
+    $("retry-resources").hidden = !state.project || !loadError || target.readingPage || state.projectAction;
     const omitted = $("resources-omitted");
     omitted.hidden = resources.omittedCount === 0;
     omitted.textContent = tr("resourceOmitted", { count: humanNumber(resources.omittedCount) });
@@ -324,22 +325,23 @@
   function syncControls() {
     const active = current();
     const error = state.error || active.error;
-    const pagingBlocked = state.opening || active.readingPage || (active === proxy && state.pendingQuery);
-    $("open-project").disabled = state.opening;
-    $("search").disabled = !state.project || state.opening;
-    $("resource-search").disabled = !target.loaded || state.opening;
-    $("workspace-proxy").disabled = $("workspace-target").disabled = state.opening;
+    const changingProject = state.projectAction !== null;
+    const pagingBlocked = changingProject || active.readingPage || (active === proxy && state.pendingQuery);
+    $("new-project").disabled = $("open-project").disabled = changingProject;
+    $("search").disabled = !state.project || changingProject;
+    $("resource-search").disabled = !target.loaded || changingProject;
+    $("workspace-proxy").disabled = $("workspace-target").disabled = changingProject;
     $("newer").disabled = pagingBlocked || active.pages.length < 2;
     $("older").disabled = pagingBlocked || active.nextBefore === null;
     $("project-name").textContent = state.project || tr("noProject");
     $("project-name").title = state.project;
     let status;
-    if (error) status = tr(error);
-    else if (state.opening) status = tr("openInProgress");
+    if (changingProject) status = tr(state.projectAction === "create" ? "createInProgress" : "openInProgress");
+    else if (error) status = tr(error);
     else if (active.readingPage) status = tr(active === proxy ? "historyInProgress" : "resourceLoading");
     else if (active.readingMessage) status = tr("messageInProgress");
     else status = state.project ? tr("selectedProject", { project: state.project }) : tr("noProject");
-    $("status-indicator").dataset.state = error ? "error" : state.project ? "open" : "idle";
+    $("status-indicator").dataset.state = !changingProject && error ? "error" : state.project ? "open" : "idle";
     $("status-text").textContent = status;
   }
 
@@ -371,7 +373,7 @@
       const response = await bridge.postMessage(data);
       return response && typeof response === "object" ? response : { ok: false, error: "invalid_request" };
     } catch {
-      return { ok: false, error: "project_read_failed" };
+      return { ok: false, error: data.action === "create" ? "project_create_failed" : "project_read_failed" };
     }
   }
 
@@ -382,7 +384,7 @@
     nativeReading = true;
     // Keep at most one waiting request of each kind; the native bridge admits one active read.
     const result = job.isCurrent() ? await callNative(job.data) : { ok: false, error: "busy" };
-    if (job.data.action !== "open" && result.error === "project_changed") dropChangedProject();
+    if (job.data.action !== "open" && job.data.action !== "create" && result.error === "project_changed") dropChangedProject();
     job.resolve(result);
     nativeReading = false;
     queueMicrotask(readNext);
@@ -425,7 +427,7 @@
 
   async function selectExchange(id) {
     const space = current();
-    if (state.opening || !rowButtons.has(id) || (id === space.selected && (space.message || space.readingMessage))) return;
+    if (state.projectAction || !rowButtons.has(id) || (id === space.selected && (space.message || space.readingMessage))) return;
     const version = ++messageVersion;
     space.selected = id;
     space.message = null;
@@ -482,34 +484,34 @@
     if (document.activeElement === document.body) $("open-project").focus();
   }
 
-  async function openProject() {
-    if (state.opening) return;
+  async function selectProject(action) {
+    if (state.projectAction) return;
+    const control = $(action === "create" ? "new-project" : "open-project");
     clearTimeout(queryTimer);
     state.pendingQuery = false;
-    state.opening = true;
+    state.projectAction = action;
     state.error = "";
     for (const space of [proxy, target]) {
-      space.readingPage = space.readingMessage = false;
+      space.readingPage = false;
       ++space.version;
     }
-    ++messageVersion;
     syncControls();
-    renderMessages();
-    const result = await send({ action: "open", locale: state.locale });
-    state.opening = false;
+    const result = await send({ action, locale: state.locale });
+    state.projectAction = null;
     if (result.ok === true && result.cancelled === true) {
       $("search").value = proxy.query;
       syncControls();
+      if (document.activeElement === document.body) control.focus();
       if (current().selected && !current().message) void selectExchange(current().selected);
       if (state.project && current() === target && !target.loaded) void readPage(target, [null]);
       return;
     }
     if (!usablePage(result)) {
       $("search").value = proxy.query;
-      state.error = reportedError(result);
+      state.error = reportedError(result, action === "create" ? "project_create_failed" : "project_read_failed");
       if (current() === target) renderTree();
       syncControls();
-      $("open-project").focus();
+      control.focus();
       return;
     }
     resetWorkspaces();
@@ -522,7 +524,7 @@
   }
 
   async function readPage(space, pages, query = space.query, control) {
-    if (!state.project || state.opening) return;
+    if (!state.project || state.projectAction) return;
     const restoreFocus = document.activeElement === control;
     const version = ++space.version;
     const isCurrent = () => (space === proxy || space === target) && space.version === version;
@@ -560,7 +562,7 @@
 
   function scheduleSearch(immediate = false) {
     clearTimeout(queryTimer);
-    if (!state.project || state.opening) return;
+    if (!state.project || state.projectAction) return;
     ++proxy.version;
     state.pendingQuery = true;
     syncControls();
@@ -585,7 +587,7 @@
   }
 
   function switchWorkspace(view) {
-    if (state.opening || view === state.view) return;
+    if (state.projectAction || view === state.view) return;
     const leaving = current();
     leaving.scrollTop = $("history-scroll").scrollTop;
     leaving.readingMessage = false;
@@ -623,7 +625,7 @@
   }
 
   function filterResources() {
-    if (!target.loaded || state.opening) return;
+    if (!target.loaded || state.projectAction) return;
     target.query = $("resource-search").value;
     state.error = target.error = "";
     buildResources();
@@ -678,7 +680,8 @@
     });
   }
 
-  $("open-project").addEventListener("click", () => void openProject());
+  $("new-project").addEventListener("click", () => void selectProject("create"));
+  $("open-project").addEventListener("click", () => void selectProject("open"));
   $("search").maxLength = 200;
   $("search").addEventListener("input", () => scheduleSearch());
   $("search").addEventListener("keydown", event => {
@@ -699,14 +702,14 @@
   $("resource-tree").addEventListener("click", event => {
     const button = event.target.closest("[data-resource-key]");
     const item = resources.items.get(button?.dataset.resourceKey);
-    if (!item || state.opening) return;
+    if (!item || state.projectAction) return;
     if (event.target.closest("[data-expand]")) toggleResource(item);
     else chooseResource(item);
   });
   $("resource-tree").addEventListener("keydown", event => {
     const entries = resources.visible;
     const index = entries.findIndex(entry => entry.button === event.target);
-    if (index < 0 || state.opening) return;
+    if (index < 0 || state.projectAction) return;
     const item = entries[index].item;
     const expanded = resources.expanded.has(item.key);
     const adjacent = { ArrowUp: index - 1, ArrowDown: index + 1, Home: 0, End: entries.length - 1 }[event.key];
@@ -734,7 +737,7 @@
     if (id) void selectExchange(id);
   });
   $("history-scroll").addEventListener("keydown", event => {
-    if (state.opening || !shownRows().length || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    if (state.projectAction || !shownRows().length || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const rowIndex = shownRows().findIndex(row => row.id === current().selected);
     const advance = event.key === "ArrowUp" ? rowIndex - 1 : rowIndex + 1;
@@ -760,7 +763,7 @@
     if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
     if (event.key.toLowerCase() === "o") {
       event.preventDefault();
-      void openProject();
+      void selectProject("open");
     } else if (event.key.toLowerCase() === "f") {
       const search = $(state.view === "proxy" ? "search" : "resource-search");
       if (search.disabled) return;

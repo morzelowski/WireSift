@@ -3,6 +3,7 @@
 
   const columns = ["en", "pl", "de", "fr", "pt-BR"];
   const labels = [
+    ["newProject", "New project…", "Nowy projekt…", "Neues Projekt…", "Nouveau projet…", "Novo projeto…"],
     ["open", "Open project…", "Otwórz projekt…", "Projekt öffnen…", "Ouvrir un projet…", "Abrir projeto…"],
     ["noProject", "No project open", "Brak otwartego projektu", "Kein Projekt geöffnet", "Aucun projet ouvert", "Nenhum projeto aberto"],
     ["theme", "Theme", "Motyw", "Design", "Thème", "Tema"],
@@ -40,7 +41,7 @@
     ["time", "Time", "Czas", "Zeit", "Heure", "Hora"],
     ["bookmark", "Bookmark", "Zakładka", "Lesezeichen", "Favori", "Favorito"],
     ["bookmarked", "Bookmarked", "Z zakładką", "Mit Lesezeichen", "En favori", "Marcado como favorito"],
-    ["openPrompt", "Open a WireSift project to inspect recorded exchanges.", "Otwórz projekt WireSift, aby obejrzeć zapisane wymiany.", "Öffnen Sie ein WireSift-Projekt, um aufgezeichnete Austausche zu prüfen.", "Ouvrez un projet WireSift pour examiner les échanges enregistrés.", "Abra um projeto WireSift para inspecionar as trocas gravadas."],
+    ["openPrompt", "Open or create a WireSift project.", "Otwórz lub utwórz projekt WireSift.", "Öffnen oder erstellen Sie ein WireSift-Projekt.", "Ouvrez ou créez un projet WireSift.", "Abra ou crie um projeto WireSift."],
     ["noExchanges", "No recorded exchanges on this page.", "Na tej stronie nie ma zapisanych wymian.", "Auf dieser Seite sind keine Austausche aufgezeichnet.", "Aucun échange enregistré sur cette page.", "Nenhuma troca gravada nesta página."],
     ["onPage", "{count} on this page", "Wpisy na stronie · {count}", "{count} auf dieser Seite", "{count} sur cette page", "{count} nesta página"],
     ["request", "Request", "Żądanie", "Anfrage", "Requête", "Requisição"],
@@ -57,6 +58,7 @@
     ["emptyMessage", "No preview text.", "Brak tekstu podglądu.", "Kein Vorschautext.", "Aucun texte d’aperçu.", "Sem texto para exibir."],
     ["viewExchange", "View exchange #{id}", "Otwórz wymianę nr {id}", "Austausch Nr. {id} anzeigen", "Afficher l’échange nº {id}", "Exibir troca nº {id}"],
     ["openInProgress", "Opening a project…", "Otwieranie projektu…", "Projekt wird geöffnet…", "Ouverture du projet…", "Abrindo projeto…"],
+    ["createInProgress", "Creating a project…", "Tworzenie projektu…", "Projekt wird erstellt…", "Création du projet…", "Criando projeto…"],
     ["historyInProgress", "Reading history…", "Odczyt historii…", "Verlauf wird geladen…", "Lecture de l’historique…", "Lendo histórico…"],
     ["messageInProgress", "Reading the exchange…", "Odczyt wymiany…", "Austausch wird geladen…", "Lecture de l’échange…", "Lendo a troca…"],
     ["selectedProject", "Project open · {project}", "Otwarty projekt · {project}", "Projekt geöffnet · {project}", "Projet ouvert · {project}", "Projeto aberto · {project}"],
@@ -72,6 +74,9 @@
     ["url", "URL", "URL", "URL", "URL", "URL"],
     ["invalid_request", "The desktop request could not be processed.", "Nie udało się przetworzyć żądania aplikacji.", "Die Desktop-Anfrage konnte nicht verarbeitet werden.", "La demande ne peut pas être traitée.", "Não foi possível processar a solicitação."],
     ["project_read_failed", "The project could not be read.", "Nie udało się odczytać projektu.", "Das Projekt konnte nicht gelesen werden.", "Impossible de lire le projet.", "Não foi possível ler o projeto."],
+    ["project_create_failed", "Could not finish creating the project. Check the destination before trying again.", "Nie udało się ukończyć tworzenia projektu. Sprawdź miejsce zapisu przed ponowną próbą.", "Das Erstellen des Projekts konnte nicht abgeschlossen werden. Prüfen Sie vor einem erneuten Versuch den Speicherort.", "Impossible de terminer la création du projet. Vérifiez l’emplacement avant de réessayer.", "Não foi possível concluir a criação do projeto. Verifique o local antes de tentar novamente."],
+    ["project_created_unavailable", "The project file was created, but WireSift could not confirm or open it. Check the file before trying again.", "Utworzono plik projektu, ale WireSift nie mógł go zweryfikować lub otworzyć. Sprawdź plik przed ponowną próbą.", "Die Projektdatei wurde erstellt, aber WireSift konnte sie nicht prüfen oder öffnen. Prüfen Sie die Datei vor einem erneuten Versuch.", "Le fichier du projet a été créé, mais WireSift n’a pas pu le vérifier ou l’ouvrir. Vérifiez le fichier avant de réessayer.", "O arquivo do projeto foi criado, mas o WireSift não conseguiu verificá-lo ou abri-lo. Verifique o arquivo antes de tentar novamente."],
+    ["project_exists", "A file already exists at the selected location. Choose a different name or location.", "Plik w wybranym miejscu już istnieje. Wybierz inną nazwę lub lokalizację.", "Am gewählten Speicherort gibt es bereits eine Datei. Wählen Sie einen anderen Namen oder Speicherort.", "Un fichier existe déjà à l’emplacement choisi. Choisissez un autre nom ou emplacement.", "Já existe um arquivo no local escolhido. Escolha outro nome ou local."],
     ["project_busy", "Close the project in WireSift first, then open it here.", "Najpierw zamknij projekt w WireSift, a potem otwórz go tutaj.", "Schließen Sie das Projekt zuerst in WireSift und öffnen Sie es dann hier.", "Fermez d’abord le projet dans WireSift, puis ouvrez-le ici.", "Feche o projeto no WireSift e abra-o aqui em seguida."],
     ["project_changed", "The project file changed. Open the project again.", "Plik projektu się zmienił. Otwórz projekt ponownie.", "Die Projektdatei wurde geändert. Öffnen Sie das Projekt erneut.", "Le fichier du projet a changé. Ouvrez à nouveau le projet.", "O arquivo do projeto mudou. Abra o projeto novamente."],
     ["unsupported_project", "Select a supported WireSift project.", "Wybierz obsługiwany projekt WireSift.", "Wählen Sie ein unterstütztes WireSift-Projekt aus.", "Sélectionnez un projet WireSift pris en charge.", "Selecione um projeto WireSift compatível."],

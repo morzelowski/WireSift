@@ -2,8 +2,11 @@
 
 from contextlib import closing
 from dataclasses import replace
+import errno
 import json
+import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -12,8 +15,9 @@ from unittest.mock import patch
 
 from tests.test_project import EXCHANGE
 from wiresift import project_cipher
-from wiresift.desktop_project import _REPLY_BYTES, read_project
-from wiresift.project import Project
+from wiresift.desktop_project import _REPLY_BYTES, create_project, read_project
+from wiresift.project import APPLICATION_ID, SCHEMA_VERSION, Project, closed_project_signature
+from wiresift.project_file import publish_project
 from wiresift.resource_map import HTTP_RESOURCE_PAGE_SIZE
 
 
@@ -22,6 +26,96 @@ class DesktopProjectTest(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.path = Path(scratch.name) / "Inventory współpraca.wiresift"
+
+    def invoke_create(self, command):
+        result = subprocess.run(
+            [sys.executable, "-m", "wiresift.desktop_project", "--desktop-project-create", str(self.path)],
+            input=json.dumps(command).encode("utf-8"), capture_output=True, check=True, timeout=5,
+        )
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(len(result.stdout.splitlines()), 1)
+        self.assertNotIn(os.fsencode(self.path.parent), result.stdout)
+        return json.loads(result.stdout)
+
+    def test_create_cli_publishes_an_empty_project_with_a_stable_stamp(self) -> None:
+        self.assertEqual(self.invoke_create({"action": "create", "path": str(self.path)}),
+                         {"ok": False, "error": "invalid_request"})
+        self.assertEqual(list(self.path.parent.iterdir()), [])
+        created = self.invoke_create({"action": "create"})
+        stamp = ":".join(map(str, closed_project_signature(self.path)))
+        self.assertEqual(created, {
+            "ok": True, "project": self.path.name, "rows": [], "nextBefore": None, "_projectStamp": stamp,
+        })
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+        self.assertEqual(read_project(self.path, {"action": "open"}), created)
+        self.assertEqual(read_project(self.path, {"action": "history"}, expected_stamp=stamp)["rows"], [])
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+        with closing(Project(self.path, create=False)) as writer:
+            self.assertEqual(writer._db.execute("PRAGMA application_id").fetchone()[0], APPLICATION_ID)
+            self.assertEqual(writer._db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+            self.assertEqual(writer.history(), [])
+            exchange_id = writer.append(EXCHANGE)
+        self.assertEqual(read_project(self.path, {"action": "history"}, expected_stamp=stamp),
+                         {"ok": False, "error": "project_changed"})
+        reopened = read_project(self.path, {"action": "open"})
+        self.assertEqual([row["id"] for row in reopened["rows"]], [str(exchange_id)])
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_create_preserves_existing_destination_and_stale_sidecars(self) -> None:
+        marker = b"synthetic existing project file"
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            with self.subTest(suffix=suffix):
+                occupied = self.path.with_name(self.path.name + suffix)
+                occupied.write_bytes(marker)
+                self.assertEqual(create_project(self.path), {"ok": False, "error": "project_exists"})
+                self.assertEqual(occupied.read_bytes(), marker)
+                self.assertEqual(list(self.path.parent.iterdir()), [occupied])
+                occupied.unlink()
+        if os.name == "posix":
+            target = self.path.with_stem("missing")
+            self.path.symlink_to(target)
+            self.assertEqual(create_project(self.path), {"ok": False, "error": "project_exists"})
+            self.assertEqual(self.path.readlink(), target)
+            self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_create_preserves_a_file_claimed_at_publication(self) -> None:
+        marker = b"synthetic competing destination"
+
+        def claim_destination(stage, destination):
+            destination.write_bytes(marker)
+            publish_project(stage, destination)
+
+        with patch("wiresift.desktop_project.publish_project", side_effect=claim_destination) as publication:
+            self.assertEqual(create_project(self.path), {"ok": False, "error": "project_exists"})
+            publication.assert_called_once()
+        self.assertEqual(self.path.read_bytes(), marker)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_create_cleans_staging_on_initialization_or_file_sync_failure(self) -> None:
+        for target in ("wiresift.project.Project._initialize", "wiresift.desktop_project.os.fsync"):
+            with self.subTest(target=target), patch(target, side_effect=OSError(errno.ENOSPC, "synthetic write failure")):
+                self.assertEqual(create_project(self.path), {"ok": False, "error": "project_create_failed"})
+                self.assertEqual(list(self.path.parent.iterdir()), [])
+
+    @unittest.skipUnless(os.name == "posix", "requires directory fsync publication")
+    def test_create_keeps_a_reopenable_project_when_directory_sync_fails(self) -> None:
+        sync = os.fsync
+
+        def fail_on_directory(descriptor):
+            if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+                raise OSError(errno.EIO, "synthetic directory sync failure")
+            sync(descriptor)
+
+        with patch("wiresift.project_file.os.fsync", side_effect=fail_on_directory):
+            self.assertEqual(create_project(self.path), {"ok": False, "error": "project_created_unavailable"})
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        reopened = read_project(self.path, {"action": "open"})
+        self.assertTrue(reopened["ok"])
+        self.assertEqual(reopened["rows"], [])
+        with closing(Project(self.path, create=False)) as writer:
+            self.assertEqual(writer.history(), [])
 
     def test_existing_project_history_pagination_and_message_modes(self) -> None:
         exchange = replace(

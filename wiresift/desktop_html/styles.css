@@ -278,6 +278,7 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accen
 .status-indicator[data-state="open"] { background: var(--good); }
 .status-indicator[data-state="error"] { background: var(--danger); }
 #status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-indicator[data-state="error"] + #status-text { white-space: normal; }
 
 @media (max-width: 750px) {
   .top { gap: 7px; padding: 6px 8px; }

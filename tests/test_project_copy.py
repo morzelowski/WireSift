@@ -171,13 +171,13 @@ class ProjectCopyTests(unittest.TestCase):
 
     def test_preserves_destination_that_appears_at_publication(self):
         Project(self.source).close()
-        publish = project_copy._publish
+        publish = project_copy.publish_project
 
         def reserve_destination(stage, destination):
             destination.write_bytes(b"synthetic competing destination")
             publish(stage, destination)
 
-        with patch.object(project_copy, "_publish", side_effect=reserve_destination), self.assertRaises(FileExistsError):
+        with patch.object(project_copy, "publish_project", side_effect=reserve_destination), self.assertRaises(FileExistsError):
             self.copy()
 
         self.assertEqual(self.destination.read_bytes(), b"synthetic competing destination")
@@ -280,7 +280,7 @@ class ProjectCopyTests(unittest.TestCase):
             from wiresift.project_copy import create_encrypted_copy
 
             password = sys.stdin.buffer.read().decode("utf-8")
-            with patch("wiresift.project_copy._publish", side_effect=lambda *_: os._exit(23)):
+            with patch("wiresift.project_copy.publish_project", side_effect=lambda *_: os._exit(23)):
                 create_encrypted_copy(
                     Path(sys.argv[1]), Path(sys.argv[2]), source_password=None, destination_password=password,
                 )

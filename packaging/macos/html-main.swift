@@ -9,7 +9,7 @@ private let commandLimit = 8192
 private let passphraseLimit = 1024
 private let backendErrors: Set<String> = [
     "unsupported_project", "invalid_request", "project_read_failed", "not_found", "project_busy", "project_changed",
-    "unlock_failed", "encryption_unavailable",
+    "unlock_failed", "encryption_unavailable", "project_exists", "project_create_failed", "project_created_unavailable",
 ]
 
 private func failure(_ code: String) -> [String: Any] {
@@ -17,7 +17,11 @@ private func failure(_ code: String) -> [String: Any] {
 }
 
 private struct Request: Sendable {
-    enum Action: String, Sendable { case open, history, resources, message }
+    enum Action: String, Sendable {
+        case open, create, history, resources, message
+
+        var selectsProject: Bool { self == .open || self == .create }
+    }
 
     let action: Action
     var query: String?
@@ -31,7 +35,7 @@ private struct Request: Sendable {
         self.action = action
         let keys = Set(fields.keys)
         switch action {
-        case .open:
+        case .open, .create:
             guard keys.isSubset(of: ["action", "locale"]) else { return nil }
             if let value = fields["locale"] {
                 guard let locale = value as? String, ["en", "pl", "de", "fr", "pt-BR"].contains(locale) else { return nil }
@@ -68,7 +72,7 @@ private struct Request: Sendable {
     }
 }
 
-private final class ProjectRead: @unchecked Sendable {
+private final class ProjectCommand: @unchecked Sendable {
     private let process = Process()
     private let lock = NSLock()
     private var cancelled = false
@@ -81,7 +85,8 @@ private final class ProjectRead: @unchecked Sendable {
         self.request = request
         self.passphrase = passphrase
         process.executableURL = runtime
-        process.arguments = ["--desktop-project-read", project.path] + (stamp.map { [$0] } ?? [])
+        let option = request.action == .create ? "--desktop-project-create" : "--desktop-project-read"
+        process.arguments = [option, project.path] + (stamp.map { [$0] } ?? [])
         process.currentDirectoryURL = runtime.deletingLastPathComponent()
         process.environment = ProcessInfo.processInfo.environment.filter { key, _ in
             !key.hasPrefix("PYTHON") && !key.hasPrefix("DYLD_") && !key.hasPrefix("_PYI_")
@@ -232,6 +237,7 @@ private struct SelectedProject {
 }
 
 private struct SelfTest {
+    let action: Request.Action
     let project: URL
     let expectedError: String?
     var passphrase: String?
@@ -258,6 +264,14 @@ private func readTestPassphrase() -> String? {
     return nil
 }
 
+private func localized<T>(_ translations: [String: T], preferred language: String?) -> T {
+    if let language, let value = translations[language == "pt-BR" ? "pt" : language] { return value }
+    let preferred = Locale.preferredLanguages.lazy.compactMap { tag in
+        tag.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first
+    }
+    return preferred.lazy.compactMap { translations[String($0)] }.first ?? translations["en"]!
+}
+
 private struct UnlockLabels {
     let title: String
     let instructions: String
@@ -265,7 +279,7 @@ private struct UnlockLabels {
     let unlock: String
     let cancel: String
 
-    static func localized(preferred language: String?) -> UnlockLabels {
+    static func forLanguage(_ language: String?) -> UnlockLabels {
         let translations = [
             "en": UnlockLabels(title: "Unlock encrypted project", instructions: "Enter the project passphrase.",
                                passphrase: "Project passphrase", unlock: "Unlock", cancel: "Cancel"),
@@ -278,11 +292,7 @@ private struct UnlockLabels {
             "pt": UnlockLabels(title: "Desbloquear projeto criptografado", instructions: "Digite a senha do projeto.",
                                passphrase: "Senha do projeto", unlock: "Desbloquear", cancel: "Cancelar"),
         ]
-        if let language, let labels = translations[language == "pt-BR" ? "pt" : language] { return labels }
-        let preferred = Locale.preferredLanguages.lazy.compactMap { tag in
-            tag.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first
-        }
-        return preferred.lazy.compactMap { translations[String($0)] }.first ?? translations["en"]!
+        return localized(translations, preferred: language)
     }
 }
 
@@ -293,7 +303,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
     private var window: NSWindow!
     private var webView: WKWebView!
     private var project: SelectedProject?
-    private var read: ProjectRead?
+    private var command: ProjectCommand?
     private var picking = false
     private var testStarted = false
     private var testSelectionUsed = false
@@ -341,7 +351,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationWillTerminate(_ notification: Notification) {
-        read?.cancel()
+        command?.cancel()
         project = nil
         selfTest?.passphrase = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "wiresift", contentWorld: .page)
@@ -366,13 +376,16 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             for (const invalidRequest of [{action: 'open', query: 'unexpected'},
                                           {action: 'open', _passphrase: 'unexpected'},
                                           {action: 'open', locale: 'unexpected'},
+                                          {action: 'create', path: '/unexpected.wiresift'},
+                                          {action: 'create', _passphrase: 'unexpected'},
+                                          {action: 'create', locale: 'unexpected'},
                                           {action: 'resources', query: 'unexpected'},
                                           {action: 'resources', before: '01'}]) {
                 const invalid = await bridge.postMessage(invalidRequest);
                 if (invalid.ok || invalid.error !== 'invalid_request') return false;
             }
             if (expectedError) {
-                const opened = await bridge.postMessage({action: 'open'});
+                const opened = await bridge.postMessage({action: testAction});
                 const history = await bridge.postMessage({action: 'history'});
                 return !opened.ok && opened.error === expectedError && !('_passphrase' in opened) &&
                        history.error === 'no_project' && !('_passphrase' in history);
@@ -386,6 +399,21 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
                 } while (performance.now() < until);
                 return false;
             };
+            if (testAction === 'create') {
+                const create = find('#new-project');
+                const status = find('#status-indicator');
+                if (!create || create.disabled || !status) return false;
+                create.click();
+                if (!await waitFor(() => !create.disabled && status.dataset.state === 'open' &&
+                                         find('#project-name')?.textContent === testFilename &&
+                                         !find('#history-empty')?.hidden && !find('#search')?.disabled)) return false;
+                const history = await bridge.postMessage({action: 'history'});
+                const resources = await bridge.postMessage({action: 'resources'});
+                return history.ok && history.project === testFilename && Array.isArray(history.rows) &&
+                       !history.rows.length && !history.nextBefore && !('_projectStamp' in history) &&
+                       resources.ok && Array.isArray(resources.rows) && !resources.rows.length &&
+                       !find('#history-rows tr');
+            }
             const open = find('#open-project');
             const response = find('#response-message');
             const hex = find('[data-side="response"] [data-mode="hex"]');
@@ -431,7 +459,8 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             proxy.click();
             return await waitFor(() => search.value === 'synthetic-query-marker' && only(id) &&
                                        rows()[0].dataset.selected === 'true');
-            """, arguments: ["expectedError": selfTest.expectedError ?? ""], in: nil, in: .page) { [weak self] result in
+            """, arguments: ["expectedError": selfTest.expectedError ?? "", "testAction": selfTest.action.rawValue,
+                             "testFilename": selfTest.project.lastPathComponent], in: nil, in: .page) { [weak self] result in
                 guard let self else { return }
                 self.finishTest((try? result.get()) as? Bool == true)
             }
@@ -442,20 +471,21 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
               message.frameInfo.request.url == pageURL, let request = Request(message.body) else {
             return (failure("invalid_request"), nil)
         }
-        guard read == nil, !picking else { return (failure("busy"), nil) }
-        if request.action == .open {
-            return (await open(request), nil)
+        guard command == nil, !picking else { return (failure("busy"), nil) }
+        if request.action.selectsProject {
+            if let selfTest, request.action == selfTest.action, !testSelectionUsed {
+                testSelectionUsed = true
+                self.selfTest?.passphrase = nil
+                return (await respond(to: request, project: selfTest.project, passphrase: selfTest.passphrase), nil)
+            }
+            let response = request.action == .open ? await open(request) : await create(request)
+            return (response, nil)
         }
         guard let project else { return (failure("no_project"), nil) }
         return (await respond(to: request, project: project.url, stamp: project.stamp, passphrase: project.passphrase), nil)
     }
 
     private func open(_ request: Request) async -> [String: Any] {
-        if let selfTest, !testSelectionUsed {
-            testSelectionUsed = true
-            self.selfTest?.passphrase = nil
-            return await respond(to: request, project: selfTest.project, passphrase: selfTest.passphrase)
-        }
         picking = true
         defer { picking = false }
         let panel = NSOpenPanel()
@@ -483,8 +513,36 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
         }
     }
 
+    private func create(_ request: Request) async -> [String: Any] {
+        picking = true
+        defer { picking = false }
+        let labels = localized([
+            "en": ("New project", "Create"),
+            "pl": ("Nowy projekt", "Utwórz"),
+            "de": ("Neues Projekt", "Erstellen"),
+            "fr": ("Nouveau projet", "Créer"),
+            "pt": ("Novo projeto", "Criar"),
+        ], preferred: request.locale)
+        guard let type = UTType(filenameExtension: "wiresift") else { return failure("project_create_failed") }
+        let panel = NSSavePanel()
+        panel.title = labels.0
+        panel.prompt = labels.1
+        panel.allowedContentTypes = [type]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "WireSift"
+        panel.isExtensionHidden = false
+        let answer = await withCheckedContinuation { continuation in
+            panel.beginSheetModal(for: window) { response in
+                continuation.resume(returning: response)
+            }
+        }
+        guard answer == .OK, let url = panel.url else { return ["ok": true, "cancelled": true] }
+        guard url.isFileURL, url.pathExtension.lowercased() == "wiresift" else { return failure("unsupported_project") }
+        return await respond(to: request, project: url.standardizedFileURL)
+    }
+
     private func requestPassphrase(locale: String?) async -> String? {
-        let labels = UnlockLabels.localized(preferred: locale)
+        let labels = UnlockLabels.forLanguage(locale)
         let alert = NSAlert()
         alert.messageText = labels.title
         alert.informativeText = labels.instructions
@@ -512,26 +570,27 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
 
     private func respond(to request: Request, project url: URL, stamp: String? = nil, passphrase: String? = nil) async -> [String: Any] {
         let runtime = bundle.appendingPathComponent("Contents/Helpers/WireSiftRuntime.app/Contents/MacOS/WireSift")
-        let job = ProjectRead(runtime: runtime, project: url, stamp: stamp, request: request, passphrase: passphrase)
-        read = job
+        let job = ProjectCommand(runtime: runtime, project: url, stamp: stamp, request: request, passphrase: passphrase)
+        command = job
         let raw = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(returning: job.run())
             }
         }
-        read = nil
+        command = nil
+        let defaultError = request.action == .create ? "project_create_failed" : "project_read_failed"
         guard let raw, var result = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any],
-              let success = result["ok"] as? Bool else { return failure("project_read_failed") }
+              let success = result["ok"] as? Bool else { return failure(defaultError) }
         guard success else {
             let code = result["error"] as? String ?? ""
-            if code == "project_changed" && request.action != .open { project = nil }
-            return failure(backendErrors.contains(code) ? code : "project_read_failed")
+            if code == "project_changed" && !request.action.selectsProject { project = nil }
+            return failure(backendErrors.contains(code) ? code : defaultError)
         }
         let approvedStamp = result.removeValue(forKey: "_projectStamp") as? String
         result.removeValue(forKey: "_passphrase")
-        if request.action == .open {
+        if request.action.selectsProject {
             guard let approvedStamp, !approvedStamp.isEmpty, approvedStamp.utf8.count <= 160 else {
-                return failure("project_read_failed")
+                return failure(defaultError)
             }
             project = SelectedProject(url: url, stamp: approvedStamp, passphrase: passphrase)
         }
@@ -539,7 +598,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
     }
 
     private func finishTest(_ success: Bool) {
-        read?.cancel()
+        command?.cancel()
         let message = success ? "The native WKWebView project bridge check passed.\n"
                               : "The native WKWebView project bridge check failed.\n"
         (success ? FileHandle.standardOutput : FileHandle.standardError).write(Data(message.utf8))
@@ -555,7 +614,7 @@ private func main() {
     var selfTest: SelfTest?
     if arguments.isEmpty {
         selfTest = nil
-    } else if (arguments.count == 2 || arguments.count == 4), arguments[0] == "--self-test",
+    } else if (arguments.count == 2 || arguments.count == 4), ["--self-test", "--self-test-create"].contains(arguments[0]),
               arguments[1].hasPrefix("/"),
               arguments.count == 2 || (arguments[2] == "--expect-error" && backendErrors.contains(arguments[3])) {
         let project = URL(fileURLWithPath: arguments[1]).standardizedFileURL
@@ -564,10 +623,11 @@ private func main() {
             FileHandle.standardError.write(Data("Invalid self-test input.\n".utf8))
             exit(EXIT_FAILURE)
         }
-        selfTest = SelfTest(project: project, expectedError: arguments.count == 4 ? arguments[3] : nil,
+        let action: Request.Action = arguments[0] == "--self-test-create" ? .create : .open
+        selfTest = SelfTest(action: action, project: project, expectedError: arguments.count == 4 ? arguments[3] : nil,
                             passphrase: passphrase)
     } else {
-        FileHandle.standardError.write(Data("Usage: WireSift [--self-test PROJECT [--expect-error CODE] [--passphrase-stdin]]\n".utf8))
+        FileHandle.standardError.write(Data("Usage: WireSift [(--self-test|--self-test-create) PROJECT [--expect-error CODE] [--passphrase-stdin]]\n".utf8))
         exit(EXIT_FAILURE)
     }
 

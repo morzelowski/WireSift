@@ -1,10 +1,13 @@
-"""Read a bounded view of a project explicitly chosen in the desktop file dialog."""
+"""Create or read a project explicitly chosen in a native desktop dialog."""
 
 from contextlib import closing
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
+import stat
 import sys
+from tempfile import TemporaryDirectory
 
 from .message_preview import inline_http_message_text, visible_text
 from .model import HttpMessagePreview
@@ -12,6 +15,7 @@ from .project import (
     ENCRYPTED_PROJECT_SUFFIX, PROJECT_ERRORS, Project, ProjectBusyError, ProjectEncryptionUnavailable,
     ProjectFormatError, ProjectUnlockError, closed_project_signature,
 )
+from .project_file import ProjectPublishDurabilityError, publish_project, require_unused_project_path
 from .resource_map import history_address
 
 _PAGE_SIZE = 50
@@ -196,13 +200,51 @@ def read_project(path: Path, command: object, *, expected_stamp: str | None = No
         return {"ok": False, "error": "project_read_failed"}
 
 
+def create_project(path: Path) -> dict:
+    if not path.is_absolute() or path.suffix.casefold() != ".wiresift":
+        return {"ok": False, "error": "unsupported_project"}
+    published = False
+    try:
+        path = path.parent.resolve(strict=True) / path.name
+        require_unused_project_path(path)
+        with TemporaryDirectory(prefix=".wiresift-create-", dir=path.parent) as scratch:
+            staged = Path(scratch) / "project.wiresift"
+            with closing(Project(staged)):
+                pass
+            with closing(Project(staged, create=False, read_only=True)):
+                identity = closed_project_signature(staged)[:4]
+            with staged.open("r+b") as file:
+                os.fsync(file.fileno())
+            require_unused_project_path(path)
+            publish_project(staged, path)
+            published = True
+
+        # Removing the staging link can change ctime. Approve only the sealed file we published.
+        if not stat.S_ISREG(path.lstat().st_mode):
+            return {"ok": False, "error": "project_created_unavailable"}
+        signature = closed_project_signature(path)
+        if signature[:4] != identity:
+            return {"ok": False, "error": "project_created_unavailable"}
+        # The staged file was just initialized and verified by the ordinary reader.
+        return {
+            "ok": True, "project": visible_text(path.name, multiline=False), "rows": [], "nextBefore": None,
+            "_projectStamp": ":".join(map(str, signature)),
+        }
+    except ProjectPublishDurabilityError:
+        return {"ok": False, "error": "project_created_unavailable"}
+    except FileExistsError:
+        return {"ok": False, "error": "project_created_unavailable" if published else "project_exists"}
+    except PROJECT_ERRORS:
+        return {"ok": False, "error": "project_created_unavailable" if published else "project_create_failed"}
+
+
 def _encode_reply(reply: dict) -> bytes:
     return json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 def main() -> None:
     reply = {"ok": False, "error": "invalid_request"}
-    if len(sys.argv) in (3, 4) and sys.argv[1] == "--desktop-project-read":
+    if len(sys.argv) in (3, 4) and sys.argv[1] in ("--desktop-project-read", "--desktop-project-create"):
         input_bytes = sys.stdin.buffer.read(_COMMAND_BYTES + 1)
         if len(input_bytes) <= _COMMAND_BYTES:
             try:
@@ -210,10 +252,14 @@ def main() -> None:
             except (ValueError, RecursionError):
                 pass
             else:
-                is_open = isinstance(command, dict) and command.get("action") == "open"
-                if is_open == (len(sys.argv) == 3):
-                    stamp = sys.argv[3] if len(sys.argv) == 4 else None
-                    reply = read_project(Path(sys.argv[2]), command, expected_stamp=stamp)
+                if sys.argv[1] == "--desktop-project-create":
+                    if len(sys.argv) == 3 and command == {"action": "create"}:
+                        reply = create_project(Path(sys.argv[2]))
+                else:
+                    is_open = isinstance(command, dict) and command.get("action") == "open"
+                    if is_open == (len(sys.argv) == 3):
+                        stamp = sys.argv[3] if len(sys.argv) == 4 else None
+                        reply = read_project(Path(sys.argv[2]), command, expected_stamp=stamp)
     data = _encode_reply(reply)
     if len(data) + 1 > _REPLY_BYTES:
         data = b'{"ok":false,"error":"project_read_failed"}'
