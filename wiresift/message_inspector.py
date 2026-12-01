@@ -78,7 +78,7 @@ def _build_message(
     preview, total = message.body, message.body_bytes
     page.columnconfigure(0, weight=1)
     page.rowconfigure(3, weight=1)
-    heading = ttk.Entry(page, name="summary", width=58)
+    heading = ttk.Entry(page, name="summary", width=58, style="Inspector.TEntry")
     heading.insert(0, visible_text(summary, multiline=False))
     heading.configure(state="readonly")
     heading.grid(row=0, column=0, sticky="ew")
@@ -109,10 +109,10 @@ def _build_message(
         size = tr("message_preview_truncated", shown=shown, total=total_bytes)
     else:
         size = tr("inspect_size", shown=shown, total=total_bytes)
-    ttk.Label(body, name="size", text=size, wraplength=430).grid(
-        row=2, column=0, columnspan=2, sticky="w", pady=(6, 0),
+    ttk.Label(body, name="size", text=size, wraplength=260, justify="right", style="Muted.TLabel").grid(
+        row=0, column=1, columnspan=2, sticky="e", padx=(8, 0), pady=(0, 6),
     )
-    body_text = _text_panel(body, tabs, row=1, height=4)
+    body_text = _text_panel(body, tabs, row=1, height=4, content_columns=2)
 
     def render(_event: tk.Event | None = None) -> None:
         if not preview:
@@ -129,14 +129,16 @@ def _build_message(
     render()
 
 
-def _text_panel(parent: ttk.LabelFrame, tabs: ttk.Notebook, *, row: int, height: int) -> tk.Text:
-    parent.columnconfigure(0, weight=1)
+def _text_panel(
+    parent: ttk.LabelFrame, tabs: ttk.Notebook, *, row: int, height: int, content_columns: int = 1,
+) -> tk.Text:
+    parent.columnconfigure(content_columns - 1, weight=1)
     text = tk.Text(parent, name="content", state="disabled", wrap="char", width=1, height=height,
                    font="TkFixedFont", takefocus=True, padx=6, pady=4)
     scroll = ttk.Scrollbar(parent, orient="vertical", command=text.yview)
     text.configure(yscrollcommand=scroll.set)
-    text.grid(row=row, column=0, sticky="nsew")
-    scroll.grid(row=row, column=1, sticky="ns")
+    text.grid(row=row, column=0, columnspan=content_columns, sticky="nsew")
+    scroll.grid(row=row, column=content_columns, sticky="ns")
 
     def move_focus(target: tk.Misc) -> str:
         target.focus_set()

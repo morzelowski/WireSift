@@ -18,9 +18,13 @@ from .capture import CaptureSession, CaptureStatus
 from .native_proxy import NativeProxyUnavailable
 from .client_launch import BrowserLaunch, launch_chromium, launch_client
 from .client_launch_ui import ClientLaunchDialog
+from .desktop_theme import apply_desktop_theme
 from .diagnostic_ui import DiagnosticWindow
 from .diagnostics import DiagnosticLog, Event
-from .l10n import DATE_FORMATS, LANGUAGES, MESSAGES, configuration_path, load_language, number, save_language
+from .l10n import (
+    DATE_FORMATS, LANGUAGES, MESSAGES, configuration_path, load_language, load_theme, number,
+    save_language, save_theme,
+)
 from .message_inspector import open_message_inspector, recorded_header_text, set_preview_text
 from .model import Annotation, HistoryRow, HttpExchangePreview, HttpMessagePreview, RelayRow
 from .packet_archive import ImportSummary, PacketImportCancelled
@@ -44,11 +48,6 @@ PROJECT_SUFFIX = ".wiresift"
 COLUMNS = ("time", "method", "url", "status", "duration", "bookmark")
 RELAY_COLUMNS = ("time", "relay_client_address", "relay_destination_address", "relay_outcome", "duration")
 RELAY_OUTCOMES = ("complete", "cancelled", "timeout", "connect_error", "io_error")
-SURFACE = "#ffffff"
-CANVAS = "#f4f6fb"
-INK = "#17233b"
-MUTED = "#54627c"
-ACCENT = "#2255bb"
 
 
 class WireSiftApp:
@@ -60,6 +59,7 @@ class WireSiftApp:
         self.search = tk.StringVar(root)
         self.bookmarked_only = tk.BooleanVar(root)
         self._language = tk.StringVar(root, load_language())
+        self._theme = tk.StringVar(root, load_theme())
         self._project: Project | None = None
         self._path: Path | None = None
         self._project_password: str | None = None
@@ -116,36 +116,21 @@ class WireSiftApp:
         return MESSAGES[self.language].get(key, MESSAGES["en"][key]).format(**values)
 
     def _style(self) -> None:
-        self.root.configure(background=CANVAS)
+        apply_desktop_theme(self.root, self._theme.get())
         style = ttk.Style(self.root)
-        style.theme_use("clam")
-        title = font.nametofont("TkHeadingFont").copy()
-        title.configure(size=21, weight="bold")
+        project = font.nametofont("TkHeadingFont").copy()
+        project.configure(weight="bold")
         label = font.nametofont("TkDefaultFont").copy()
         label.configure(weight="bold")
-        self._fonts = (title, label)
-        style.configure("TFrame", background=CANVAS)
-        style.configure("TLabel", background=CANVAS, foreground=INK)
-        style.configure("Title.TLabel", font=title, foreground=INK)
-        style.configure("Section.TLabel", font=label, foreground=INK)
-        style.configure("Muted.TLabel", foreground=MUTED)
-        style.configure("Notice.TLabel", foreground="#932b36")
-        style.configure("TButton", padding=(11, 6), foreground=INK)
-        style.configure("Accent.TButton", background=ACCENT, foreground=SURFACE)
-        style.map(
-            "Accent.TButton",
-            background=[("disabled", "#dce4f0"), ("pressed", "#163d8f"), ("active", "#2c63d1")],
-            foreground=[("disabled", MUTED)],
-        )
-        line_height = font.nametofont("TkDefaultFont").metrics("linespace")
-        style.configure("Treeview", rowheight=line_height + 12, fieldbackground=SURFACE, foreground=INK)
-        style.map("Treeview", background=[("selected", ACCENT)], foreground=[("selected", SURFACE)])
-        style.configure("Treeview.Heading", padding=(8, 6), foreground=INK)
+        self._fonts = (project, label)
+        style.configure("Project.TLabel", font=project)
+        style.configure("Section.TLabel", font=label)
 
     def _build(self) -> None:
         self._menu = tk.Menu(self.root, tearoff=False)
         self._project_menu = tk.Menu(self._menu, tearoff=False)
         self._view_menu = tk.Menu(self._menu, tearoff=False)
+        self._appearance_menu = tk.Menu(self._view_menu, tearoff=False)
         self._language_menu = tk.Menu(self._menu, tearoff=False)
         self._support_menu = tk.Menu(self._menu, tearoff=False)
         self._menu.add_cascade(menu=self._project_menu)
@@ -154,6 +139,9 @@ class WireSiftApp:
         self._menu.add_cascade(menu=self._support_menu)
         self._view_menu.add_command(command=self._focus_search)
         self._view_menu.add_command(command=self._open_message_inspector, state="disabled")
+        self._view_menu.add_cascade(menu=self._appearance_menu)
+        for theme in ("light", "dark"):
+            self._appearance_menu.add_radiobutton(value=theme, variable=self._theme, command=self._change_theme)
         self._support_menu.add_command(command=self._open_diagnostics)
         for tag, name in LANGUAGES.items():
             self._language_menu.add_radiobutton(
@@ -166,42 +154,44 @@ class WireSiftApp:
         self.root.bind(f"<{modifier}-f>", self._focus_search)
         self._shortcut = "⌘" if sys.platform == "darwin" else "Ctrl+"
 
-        shell = ttk.Frame(self.root, padding=(22, 16))
+        shell = ttk.Frame(self.root, padding=(16, 12))
         shell.pack(fill="both", expand=True)
         shell.columnconfigure(0, weight=1)
         shell.rowconfigure(4, weight=1)
 
-        heading = ttk.Frame(shell)
-        heading.grid(row=0, column=0, sticky="ew")
+        heading = ttk.Frame(shell, padding=(12, 8), style="Toolbar.TFrame")
+        heading.grid(row=0, column=0, sticky="ew", pady=(0, 7))
         heading.columnconfigure(0, weight=1)
-        ttk.Label(heading, text="WireSift", style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        self._project_label = ttk.Label(heading, style="Project.TLabel", width=1)
+        self._project_label.grid(row=0, column=0, sticky="ew", padx=(0, 12))
+        self._project_label.bind(
+            "<Configure>", lambda event: self._project_label.configure(wraplength=max(1, event.width)),
+        )
         self._new_button = ttk.Button(heading, command=self.new_project)
         self._new_button.grid(row=0, column=1, padx=(0, 7))
         self._open_button = ttk.Button(heading, command=self.open_project)
         self._open_button.grid(row=0, column=2)
-        self._project_label = ttk.Label(heading, style="Muted.TLabel")
-        self._project_label.grid(row=1, column=0, sticky="w", pady=(1, 13), columnspan=3)
 
-        controls = ttk.Frame(shell)
+        controls = ttk.Frame(shell, padding=(12, 8), style="Toolbar.TFrame")
         controls.grid(row=1, column=0, sticky="ew")
         controls.columnconfigure(1, weight=1)
         self._origin_label, self._origin_entry, self.start_button = self._listener_controls(controls, self.origin)
         self._relay_target_label, self._relay_destination_entry, self.relay_start_button = self._listener_controls(
             controls, self.relay_destination, relay=True
         )
-        self._tls_options = ttk.Frame(controls)
+        self._tls_options = ttk.Frame(controls, style="Toolbar.TFrame")
         self._tls_options.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(8, 0))
         self._tls_options.columnconfigure(0, weight=1)
-        self._tls_trust_label = ttk.Label(self._tls_options, style="Muted.TLabel")
+        self._tls_trust_label = ttk.Label(self._tls_options, style="Toolbar.TLabel")
         self._tls_trust_label.grid(row=0, column=0, sticky="w")
         self._tls_ca_button = ttk.Button(self._tls_options, command=self._choose_ca)
         self._tls_ca_button.grid(row=0, column=1, padx=(5, 0))
         self._tls_reset_button = ttk.Button(self._tls_options, command=self._reset_ca)
         self._tls_reset_button.grid(row=0, column=2, padx=(5, 0))
-        self._client_options = ttk.Frame(controls)
+        self._client_options = ttk.Frame(controls, style="Toolbar.TFrame")
         self._client_options.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(8, 0))
         self._client_options.columnconfigure(0, weight=1)
-        self._client_source_label = ttk.Label(self._client_options, style="Muted.TLabel", wraplength=585)
+        self._client_source_label = ttk.Label(self._client_options, style="Toolbar.TLabel", wraplength=585)
         self._client_source_label.grid(row=0, column=0, sticky="w")
         self._client_button = ttk.Button(self._client_options, command=self._choose_client)
         self._client_button.grid(row=0, column=1, sticky="e")
@@ -211,20 +201,19 @@ class WireSiftApp:
         self._notice_label.grid_remove()
 
         search = ttk.Frame(shell)
-        search.grid(row=3, column=0, sticky="ew", pady=(14, 8))
+        search.grid(row=3, column=0, sticky="ew", pady=(10, 6))
         search.columnconfigure(1, weight=1)
-        ttk.Separator(search).grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 11))
         self._history_title = ttk.Label(search, style="Section.TLabel")
-        self._history_title.grid(row=1, column=0, sticky="w", padx=(0, 12))
+        self._history_title.grid(row=0, column=0, sticky="w", padx=(0, 12))
         self._search_label = ttk.Label(search, style="Muted.TLabel")
-        self._search_label.grid(row=1, column=1, sticky="e", padx=(0, 8))
+        self._search_label.grid(row=0, column=1, sticky="e", padx=(0, 8))
         self._search_entry = ttk.Entry(search, textvariable=self.search, width=20)
-        self._search_entry.grid(row=1, column=2, sticky="ew", ipady=3)
+        self._search_entry.grid(row=0, column=2, sticky="ew")
         self._search_entry.bind("<Escape>", lambda _event: self.search.set(""))
         self._search_entry.bind("<Return>", self._focus_search_results)
         self._search_entry.bind("<KP_Enter>", self._focus_search_results)
         self._status_controls = ttk.Frame(search)
-        self._status_controls.grid(row=1, column=3, padx=(12, 0), sticky="e")
+        self._status_controls.grid(row=0, column=3, padx=(12, 0), sticky="e")
         self._status_label = ttk.Label(self._status_controls, style="Muted.TLabel")
         self._status_label.grid(row=0, column=0, padx=(0, 8))
         self._status_filter = ttk.Combobox(self._status_controls, width=10, state="readonly", takefocus=True)
@@ -293,10 +282,10 @@ class WireSiftApp:
     def _listener_controls(
         self, parent: ttk.Frame, target: tk.StringVar, *, relay: bool = False
     ) -> tuple[ttk.Label, ttk.Entry, ttk.Button]:
-        label = ttk.Label(parent)
+        label = ttk.Label(parent, style="Toolbar.TLabel")
         label.grid(row=0, column=0, sticky="w", padx=(0, 9))
         entry = ttk.Entry(parent, textvariable=target, width=28)
-        entry.grid(row=0, column=1, sticky="ew", padx=(0, 10), ipady=3)
+        entry.grid(row=0, column=1, sticky="ew", padx=(0, 10))
         button = ttk.Button(parent, command=lambda: self._toggle_capture(relay=relay), style="Accent.TButton")
         button.grid(row=0, column=2, sticky="ew")
         return label, entry, button
@@ -324,7 +313,7 @@ class WireSiftApp:
     @staticmethod
     def _initial_sash(panes: ttk.Panedwindow) -> None:
         if panes.winfo_height() > 2 and not hasattr(panes, "_initial_sash_set"):
-            panes.sashpos(0, panes.winfo_height() * 45 // 100)
+            panes.sashpos(0, panes.winfo_height() * 58 // 100)
             panes._initial_sash_set = True
 
     def _message_panel(self, parent: ttk.Panedwindow) -> tuple[ttk.Label, ttk.Label, tk.Text]:
@@ -338,8 +327,7 @@ class WireSiftApp:
         size.grid(row=0, column=0, sticky="e", pady=(0, 6), padx=(3, 10))
         body = tk.Text(
             panel, wrap="word", state="disabled", width=22, height=9, padx=9, pady=8,
-            relief="flat", background=SURFACE, foreground=INK, font="TkFixedFont",
-            highlightthickness=1, highlightbackground="#d2dae8", highlightcolor=ACCENT,
+            relief="flat", font="TkFixedFont", highlightthickness=1,
         )
         body.grid(row=1, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(panel, orient="vertical", command=body.yview)
@@ -354,6 +342,9 @@ class WireSiftApp:
         self._menu.entryconfigure(3, label=self.tr("support"))
         self._view_menu.entryconfigure(0, label=self.tr("find_history"), accelerator=self._shortcut + "F")
         self._view_menu.entryconfigure(1, label=self.tr("inspect_exchange"))
+        self._view_menu.entryconfigure(2, label=self.tr("appearance"))
+        self._appearance_menu.entryconfigure(0, label=self.tr("theme_light"))
+        self._appearance_menu.entryconfigure(1, label=self.tr("theme_dark"))
         self._support_menu.entryconfigure(0, label=self.tr("diagnostics"))
         self._project_menu.delete(0, "end")
         for key, suffix, action in (
@@ -404,6 +395,17 @@ class WireSiftApp:
             save_language(self.language)
         except OSError:
             self._show_notice("language_error")
+
+    def _change_theme(self) -> None:
+        theme = self._theme.get()
+        apply_desktop_theme(self.root, theme)
+        try:
+            save_theme(theme)
+        except OSError:
+            self._show_notice("theme_error")
+        else:
+            if self._notice == "theme_error":
+                self._show_notice(None)
 
     def _show_notice(self, key: str | None) -> None:
         self._notice = key

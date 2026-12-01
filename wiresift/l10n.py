@@ -1,4 +1,4 @@
-"""WireSift interface messages and the persisted language preference."""
+"""WireSift interface messages and persisted desktop preferences."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from pathlib import Path
 from .catalogs import de, fr, pt_br
 
 LANGUAGES = {"en": "English", "pl": "Polski", "de": "Deutsch", "fr": "Français", "pt-BR": "Português (Brasil)"}
+_THEMES = ("light", "dark")
 DATE_FORMATS = {
     "en": "%Y-%m-%d %H:%M:%S",
     "pl": "%d.%m.%Y %H:%M:%S",
@@ -28,6 +29,9 @@ MESSAGES = {
         "view": "View",
         "find_history": "Find in History",
         "language": "Language",
+        "appearance": "Appearance",
+        "theme_light": "Light",
+        "theme_dark": "Dark",
         "project_none": "Choose a project to save captured traffic.",
         "project_type": "WireSift projects",
         "all_files": "All files",
@@ -241,6 +245,7 @@ MESSAGES = {
         "packets_stop_first": "Stop capture before importing packets.",
         "packets_work_in_progress": "Wait for the packet import to finish.",
         "language_error": "The language changed for this session. The preference could not be saved.",
+        "theme_error": "The theme changed for this session. The preference could not be saved.",
         "annotation": "Note and Bookmark…",
         "note": "Note",
         "bookmark": "Bookmark",
@@ -259,6 +264,9 @@ MESSAGES = {
         "view": "Widok",
         "find_history": "Znajdź w historii",
         "language": "Język",
+        "appearance": "Wygląd",
+        "theme_light": "Jasny",
+        "theme_dark": "Ciemny",
         "project_none": "Wybierz projekt, w którym zapiszesz przechwycony ruch.",
         "project_type": "Projekty WireSift",
         "all_files": "Wszystkie pliki",
@@ -472,6 +480,7 @@ MESSAGES = {
         "packets_stop_first": "Zatrzymaj przechwytywanie przed importem pakietów.",
         "packets_work_in_progress": "Poczekaj na zakończenie importu pakietów.",
         "language_error": "Język zmieniono na czas tej sesji. Nie udało się zapisać preferencji.",
+        "theme_error": "Motyw zmieniono na czas tej sesji. Nie udało się zapisać preferencji.",
         "annotation": "Notatka i zakładka…",
         "note": "Notatka",
         "bookmark": "Zakładka",
@@ -498,15 +507,29 @@ def configuration_path() -> Path:
     return directory / "wiresift" / "preferences.json"
 
 
-def load_language() -> str:
+def _appearance_path() -> Path:
+    return configuration_path().with_name("appearance.json")
+
+
+def _read_preferences(path: Path) -> dict[str, object]:
     try:
-        data = json.loads(configuration_path().read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            language = data.get("language")
-            if isinstance(language, str) and language in LANGUAGES:
-                return language
-    except (OSError, ValueError):
-        pass
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _load_preference(path: Path, key: str) -> object:
+    try:
+        return _read_preferences(path).get(key)
+    except OSError:
+        return None
+
+
+def load_language() -> str:
+    language = _load_preference(configuration_path(), "language")
+    if isinstance(language, str) and language in LANGUAGES:
+        return language
     system_locale = locale.getlocale()[0] or ""
     if sys.platform == "linux":
         system_locale = (
@@ -519,17 +542,33 @@ def load_language() -> str:
     return language if language in LANGUAGES else "en"
 
 
-def save_language(language: str) -> None:
-    path = configuration_path()
+def load_theme() -> str:
+    theme = _load_preference(_appearance_path(), "theme")
+    return theme if isinstance(theme, str) and theme in _THEMES else "light"
+
+
+def _save_preference(path: Path, key: str, value: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    data = _read_preferences(path)
+    data[key] = value
     stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
     temporary = Path(stream.name)
     try:
         with stream:
-            json.dump({"language": language}, stream, ensure_ascii=False)
+            json.dump(data, stream, ensure_ascii=False)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def save_language(language: str) -> None:
+    _save_preference(configuration_path(), "language", language)
+
+
+def save_theme(theme: str) -> None:
+    if theme not in _THEMES:
+        raise ValueError("Unsupported appearance theme")
+    _save_preference(_appearance_path(), "theme", theme)
 
 
 def number(language: str, value: int | float, decimals: int = 0) -> str:

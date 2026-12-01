@@ -13,9 +13,11 @@ import sys
 import tempfile
 import time
 import tkinter as tk
+from tkinter import ttk
 
 from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
 from tests.http_fixture import SyntheticOrigin as SyntheticOrigin
+from wiresift.desktop_theme import PALETTES
 from wiresift.l10n import number
 from wiresift.model import Annotation
 from wiresift.proxy import PREVIEW_LIMIT
@@ -218,6 +220,10 @@ def filter_status_with_keyboard(desktop: Desktop, path: Path, exchange_id: str):
         desktop.root.tk.call("event", "generate", choices, "<Return>")
         desktop.until(lambda: app.history.get_children() == (server_error,), "first page of 5xx exchanges")
         assert selector.get() == "5xx"
+        app._appearance_menu.invoke(1)
+        assert desktop.root.tk.call(choices, "cget", "-background") == PALETTES["dark"].surface
+        app._appearance_menu.invoke(0)
+        assert desktop.root.tk.call(choices, "cget", "-background") == PALETTES["light"].surface
 
         app._bookmark_filter.invoke()
         assert app.history.get_children() == (bookmarked,)
@@ -269,6 +275,17 @@ def check_inspector_close(desktop: Desktop, window, row: str):
 def check_captured_inspector(desktop: Desktop, row: str):
     app = desktop.app
     window, messages, request, response = open_inspector(desktop, lambda: app._view_menu.invoke(1))
+    style = ttk.Style(desktop.root)
+    for index, name in enumerate(("light", "dark", "light")):
+        app._appearance_menu.invoke(index % 2)
+        palette = PALETTES[name]
+        assert desktop.root.cget("background") == window.cget("background") == palette.canvas
+        assert app.response_text.cget("background") == request.nametowidget("body.content").cget("background") == palette.surface
+        assert style.lookup("Accent.TButton", "focuscolor", ("focus",)) == palette.accent_ink
+        assert style.lookup("TCheckbutton", "indicatorforeground", ("selected",)) == palette.accent_ink
+        assert style.lookup("TCombobox", "background", ("active",)) == palette.hover
+        assert style.lookup("Treeview", "background", ("selected",)) == palette.accent
+        assert app.history.selection() == (row,)
     for page, direction, payload in ((request, "request", REQUEST_BODY), (response, "response", RESPONSE_BODY)):
         assert messages.tab(page, "text") == app.tr(direction)
         assert page.nametowidget("summary").instate(("readonly",))
@@ -358,6 +375,9 @@ def check_binary_inspector(desktop: Desktop, source: str, path: Path):
     desktop.until(
         lambda: (window.winfo_width(), window.winfo_height()) == (width, height), "minimum inspector geometry",
     )
+    mode = request.nametowidget("body.mode")
+    size = request.nametowidget("body.size")
+    assert mode.winfo_rootx() + mode.winfo_width() <= size.winfo_rootx(), "Body toolbar controls overlap"
     assert request.nametowidget("summary_notice").cget("text") == app.tr("message_summary_truncated")
     assert request.nametowidget("headers.content").get("1.0", "end-1c") == app.tr("message_headers_omitted")
     missing = app.tr("message_preview_missing", total=number(app.language, oversized.request_bytes))

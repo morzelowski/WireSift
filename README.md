@@ -29,6 +29,8 @@ Open an existing project directly with `python3 -m wiresift path/to/project.wire
 
 Use **View → Find in History**, `⌘F` on macOS, or `Ctrl+F` on Windows and Linux to focus search in the active HTTP or TCP view. Press `Enter` to inspect a matching row, then use the arrow keys to browse. `Esc` clears the query while the search field has focus.
 
+Choose **View → Appearance → Light** or **Dark** to change the workspace and inspector together. WireSift remembers the selection for the next launch.
+
 In HTTP history, combine the status class with your search and bookmarks. Select **5xx** to show server error responses for the current search.
 
 While you inspect a selected HTTP exchange or TCP connection, WireSift saves new records and keeps the current page visible. Choose **Show New Entries** to load the latest matching results.
