@@ -7,6 +7,8 @@ MESSAGES = {
     "find_history": "Rechercher dans l’historique",
     "language": "Langue",
     "appearance": "Apparence",
+    "reset_traffic_layout": "Réinitialiser la disposition du trafic",
+    "traffic_layout_error": "La disposition du trafic a changé pour cette session. Elle n’a pas pu être enregistrée.",
     "theme_light": "Clair",
     "theme_dark": "Sombre",
     "project_none": "Choisissez un projet pour enregistrer le trafic capturé.",

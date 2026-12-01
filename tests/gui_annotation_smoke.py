@@ -101,7 +101,7 @@ def reopen_project(path: Path):
 def check_evidence_export(desktop: Desktop, path: Path, selected: str):
     app = desktop.app
     menu = app._view_menu
-    index = menu.index("end")
+    index = menu.index(app.tr("evidence_preview"))
     output = path.with_name("Evidência.JSON")
     original = path.read_bytes()
     assert menu.entrycget(index, "state") == "normal"

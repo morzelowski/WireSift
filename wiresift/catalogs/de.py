@@ -7,6 +7,8 @@ MESSAGES = {
     "find_history": "Im Verlauf suchen",
     "language": "Sprache",
     "appearance": "Darstellung",
+    "reset_traffic_layout": "Verkehrslayout zurücksetzen",
+    "traffic_layout_error": "Das Verkehrslayout wurde für diese Sitzung geändert. Es konnte nicht gespeichert werden.",
     "theme_light": "Hell",
     "theme_dark": "Dunkel",
     "project_none": "Wählen Sie ein Projekt, um den aufgezeichneten Datenverkehr zu speichern.",

@@ -1,12 +1,18 @@
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from string import Formatter
+from threading import Event
 import json
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from wiresift.l10n import DATE_FORMATS, LANGUAGES, MESSAGES, load_language, load_theme, number, save_language, save_theme
+from wiresift import l10n
+from wiresift.l10n import (
+    DATE_FORMATS, LANGUAGES, MESSAGES, load_language, load_theme, load_traffic_layout, number,
+    save_language, save_theme, save_traffic_layout,
+)
 
 
 class LocalizationTest(unittest.TestCase):
@@ -93,6 +99,90 @@ class LocalizationTest(unittest.TestCase):
                     self.assertEqual(path.read_bytes(), language_data)
                     self.assertEqual(appearance.read_bytes(), theme_data)
                     self.assertEqual(set(path.parent.iterdir()), {path, appearance})
+
+    def test_traffic_layout_changes_and_reset_preserve_other_preferences(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "preferences.json"
+            appearance = path.with_name("appearance.json")
+            layout = path.with_name("traffic-layout.json")
+            path.write_bytes(b'{"language": "pl"}')
+            appearance.write_bytes(b'{"theme": "dark"}')
+            with patch("wiresift.l10n.configuration_path", return_value=path):
+                self.assertEqual(load_traffic_layout(), {})
+                self.assertFalse(layout.exists())
+                save_traffic_layout({"http_history": 610, "tcp_preview": 300})
+                save_traffic_layout({"http_preview": 682})
+                self.assertEqual(load_traffic_layout(), {"http_history": 610, "http_preview": 682, "tcp_preview": 300})
+                saved = layout.read_bytes()
+                with patch.object(Path, "replace", side_effect=PermissionError):
+                    with self.assertRaises(PermissionError):
+                        save_traffic_layout()
+                self.assertEqual(layout.read_bytes(), saved)
+                self.assertEqual(set(path.parent.iterdir()), {path, appearance, layout, layout.with_suffix(".lock")})
+                save_traffic_layout()
+                self.assertEqual(load_traffic_layout(), {})
+            self.assertEqual(path.read_bytes(), b'{"language": "pl"}')
+            self.assertEqual(appearance.read_bytes(), b'{"theme": "dark"}')
+
+    def test_traffic_layout_falls_back_for_missing_or_invalid_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "preferences.json"
+            layout = path.with_name("traffic-layout.json")
+            with patch("wiresift.l10n.configuration_path", return_value=path):
+                for invalid in ('{', '[]', '{"traffic_v1": null}', '{"traffic_v2": {"http_history": 510}}'):
+                    with self.subTest(invalid=invalid):
+                        layout.write_text(invalid, encoding="utf-8")
+                        self.assertEqual(load_traffic_layout(), {})
+                layout.write_text(json.dumps({"traffic_v1": {
+                    "http_history": True, "http_preview": 999, "tcp_history": 1000, "tcp_preview": -1, "unknown": 600,
+                }}), encoding="utf-8")
+                self.assertEqual(load_traffic_layout(), {"http_preview": 999})
+                save_traffic_layout({"tcp_history": 300})
+                self.assertEqual(load_traffic_layout(), {"http_preview": 999, "tcp_history": 300})
+
+                layout.write_text('{"nested": ' + '[' * 10_000 + '0' + ']' * 10_000 + '}', encoding="utf-8")
+                self.assertEqual(load_traffic_layout(), {})
+                save_traffic_layout({"http_preview": 550})
+                self.assertEqual(load_traffic_layout(), {"http_preview": 550})
+
+                layout.write_text(json.dumps({"traffic_v2": "\ud800"}), encoding="utf-8")
+                save_traffic_layout({"http_preview": 720})
+                self.assertEqual(load_traffic_layout(), {"http_preview": 720})
+                self.assertEqual(json.loads(layout.read_text(encoding="utf-8"))["traffic_v2"], "\ud800")
+
+    def test_traffic_layout_write_failure_preserves_deep_preferences(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "preferences.json"
+            layout = path.with_name("traffic-layout.json")
+            original = '{"traffic_v1": {"http_history": 600}, "unknown": ' + '[' * 1_200 + '0' + ']' * 1_200 + '}'
+            layout.write_text(original, encoding="utf-8")
+            with patch("wiresift.l10n.configuration_path", return_value=path), patch(
+                "wiresift.l10n.json.dump", side_effect=RecursionError,
+            ):
+                with self.assertRaises(OSError):
+                    save_traffic_layout({"http_preview": 700})
+            self.assertEqual(layout.read_text(encoding="utf-8"), original)
+            self.assertEqual(set(path.parent.iterdir()), {layout, layout.with_suffix(".lock")})
+
+    def test_traffic_layout_serializes_competing_writes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "preferences.json"
+            layout = path.with_name("traffic-layout.json")
+            writing = Event()
+
+            def second_write() -> None:
+                writing.set()
+                save_traffic_layout({"tcp_preview": 370})
+
+            with patch("wiresift.l10n.configuration_path", return_value=path), ThreadPoolExecutor(1) as pool:
+                with l10n._locked_layout(layout):
+                    second = pool.submit(second_write)
+                    self.assertTrue(writing.wait(timeout=3))
+                    with self.assertRaises(TimeoutError):
+                        second.result(timeout=0.01)
+                    l10n._write_preferences(layout, {"traffic_v1": {"http_history": 610}})
+                second.result(timeout=3)
+                self.assertEqual(load_traffic_layout(), {"http_history": 610, "tcp_preview": 370})
 
     def test_formats_grouping_and_decimal_separator(self):
         self.assertEqual(number("en", 1234.5, 1), "1,234.5")

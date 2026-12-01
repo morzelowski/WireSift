@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 import base64
 import faulthandler
+import json
 import os
 import sqlite3
 import subprocess
@@ -136,6 +137,7 @@ def record_project(path: Path):
             capture(1)
             desktop.inspect_exchange()
             check_live_history(desktop, capture)
+            record_traffic_layout(desktop, path)
     assert path.is_file(), "The project file was not created"
     print("Captured HTTP traffic, kept the inspector selection during live review, and showed new entries by keyboard.")
 
@@ -386,6 +388,93 @@ def check_narrow_traffic_labels(desktop: Desktop) -> None:
         app._language.set(original_language)
         app._translate()
         desktop.root.geometry(original_geometry)
+
+
+def traffic_layout_panes(desktop: Desktop, tab: int) -> tuple[ttk.Panedwindow, ttk.Panedwindow]:
+    app = desktop.app
+    history, preview = (app.relay_history, app.relay_client_text) if tab else (app.history, app.request_text)
+    stack, directions = history.master.master, preview.master.master
+    app._capture_tabs.select(tab)
+    desktop.until(
+        lambda: app._relay_active == bool(tab) and stack.winfo_viewable() and directions.winfo_viewable(),
+        f"visible {'TCP' if tab else 'HTTP'} layout",
+    )
+    desktop.root.update_idletasks()
+    return stack, directions
+
+
+def traffic_sash_extent(pane: ttk.Panedwindow) -> int:
+    horizontal = str(pane.cget("orient")) == "horizontal"
+    return (pane.winfo_width() if horizontal else pane.winfo_height()) - SASH_THICKNESS
+
+
+def reset_traffic_layout(desktop: Desktop) -> None:
+    menu = desktop.app._view_menu
+    command = menu.index("end")
+    assert menu.entrycget(command, "label") == desktop.app.tr("reset_traffic_layout")
+    assert menu.entrycget(command, "state") == "normal"
+    menu.invoke(command)
+
+
+def record_traffic_layout(desktop: Desktop, path: Path) -> None:
+    app = desktop.app
+    desktop.inspect_exchange()
+    response = app.response_text
+    response.focus_set()
+    desktop.until(lambda: desktop.root.focus_get() == response, "traffic preview focus before layout reset")
+    response.tag_add("sel", "1.0", "1.4")
+    selection, session = app.history.selection(), app._session
+    assert session is not None and selection
+    reset_traffic_layout(desktop)
+    desktop.root.update_idletasks()
+    assert app._session is session and app.history.selection() == selection
+    assert desktop.root.focus_get() == response and response.get("sel.first", "sel.last") == "HTTP"
+
+    observed = []
+    for tab, horizontal_target, presses in ((0, 670, 2), (1, 330, 1)):
+        stack, directions = traffic_layout_panes(desktop, tab)
+        stack.focus_set()
+        desktop.until(lambda: desktop.root.focus_get() == stack, "traffic history divider focus")
+        vertical_before = stack.sashpos(0)
+        for _ in range(presses):
+            stack.event_generate("<Up>")
+        desktop.until(lambda: stack.sashpos(0) < vertical_before, "user moved the history divider")
+        target = round(traffic_sash_extent(directions) * horizontal_target / 1000)
+        drag_sash(directions, target - directions.sashpos(0))
+        desktop.until(lambda: abs(directions.sashpos(0) - target) <= 2, "user moved the preview divider")
+        observed.append([round(pane.sashpos(0) * 1000 / traffic_sash_extent(pane)) for pane in (stack, directions)])
+    path.with_name("observed-layout.json").write_text(json.dumps(observed), encoding="utf-8")
+
+
+def check_traffic_layout(desktop: Desktop, expected) -> None:
+    for tab, ratios in enumerate(expected):
+        for pane, ratio in zip(traffic_layout_panes(desktop, tab), ratios, strict=True):
+            desktop.until(
+                lambda: abs(pane.sashpos(0) - round(traffic_sash_extent(pane) * ratio / 1000)) <= 2,
+                f"{'TCP' if tab else 'HTTP'} {pane.cget('orient')} divider at the saved proportion",
+            )
+    traffic_layout_panes(desktop, 0)
+
+
+def check_reopened_traffic_layout(desktop: Desktop, path: Path) -> None:
+    expected = json.loads(path.with_name("observed-layout.json").read_text(encoding="utf-8"))
+    settings = path.with_name("traffic-layout.json")
+    saved = settings.read_bytes()
+    check_traffic_layout(desktop, expected)
+    original = desktop.root.geometry()
+    for (width, height), check_ratios in ((desktop.root.minsize(), False), ((980, 730), True)):
+        desktop.root.geometry(f"{width}x{height}")
+        desktop.until(lambda: (desktop.root.winfo_width(), desktop.root.winfo_height()) == (width, height),
+                      f"traffic workspace resized to {width}x{height}")
+        if check_ratios:
+            check_traffic_layout(desktop, expected)
+        else:
+            traffic_layout_panes(desktop, 1)
+            traffic_layout_panes(desktop, 0)
+        assert settings.read_bytes() == saved, "Changing window size modified the preferred panel sizes"
+    desktop.root.geometry(original)
+    desktop.root.update()
+    check_traffic_layout(desktop, expected)
 
 
 def check_inspector_resize(desktop: Desktop, page):
@@ -870,6 +959,7 @@ def reopen_project(path: Path):
     with closing(Desktop()) as desktop:
         with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
             desktop.app._open_button.invoke()
+        check_reopened_traffic_layout(desktop, path)
         desktop.search_with_keyboard("no-such-fixture", desktop.app.history, matches=False)
         desktop.search_with_keyboard("inventory-check", desktop.app.history, matches=True)
         desktop.inspect_exchange(select=False)
@@ -892,7 +982,15 @@ def reopen_project(path: Path):
         check_large_comparison_ids(desktop, path)
         check_base64_transform(desktop, path)
         check_narrow_traffic_labels(desktop)
+        reset_traffic_layout(desktop)
+        check_traffic_layout(desktop, ((580, 500), (580, 500)))
     print("Reopened the project, inspected, compared and transformed saved HTTP messages.")
+
+
+def reopen_reset_layout(_path: Path):
+    with closing(Desktop()) as desktop:
+        check_traffic_layout(desktop, ((580, 500), (580, 500)))
+    print("Restored the default traffic layout after restarting.")
 
 
 def run_phase(phase, path: Path):
@@ -909,14 +1007,14 @@ def run_phase(phase, path: Path):
 
 
 def main():
+    phases = {"record": record_project, "reopen": reopen_project, "reset-layout": reopen_reset_layout}
     if len(sys.argv) > 1:
-        phase = {"record": record_project, "reopen": reopen_project}[sys.argv[1]]
-        run_phase(phase, Path(sys.argv[2]))
+        run_phase(phases[sys.argv[1]], Path(sys.argv[2]))
         return
 
     with tempfile.TemporaryDirectory(prefix="wiresift-gui-") as temporary:
         project = Path(temporary) / "fixture.wiresift"
-        for phase in ("record", "reopen"):
+        for phase in phases:
             subprocess.run(
                 [sys.executable, "-m", "tests.gui_smoke", phase, str(project)],
                 check=True,

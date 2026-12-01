@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+from collections.abc import Callable
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -25,8 +26,8 @@ from .diagnostic_ui import DiagnosticWindow
 from .diagnostics import DiagnosticLog, Event
 from .evidence_ui import open_evidence_preview
 from .l10n import (
-    DATE_FORMATS, LANGUAGES, configuration_path, load_language, load_theme, number,
-    save_language, save_theme, translate,
+    DATE_FORMATS, LANGUAGES, TRAFFIC_LAYOUT_DEFAULTS, configuration_path, load_language, load_theme,
+    load_traffic_layout, number, save_language, save_theme, save_traffic_layout, translate,
 )
 from .message_inspector import open_message_inspector, recorded_header_text, set_preview_text
 from .model import Annotation, HistoryRow, HttpExchangePreview, HttpMessagePreview, RelayRow
@@ -157,6 +158,9 @@ class WireSiftApp:
             command=self._preview_evidence, state="disabled", accelerator=comparison_modifier + "E",
         )
         self._evidence_menu_index = self._view_menu.index(tk.END)
+        self._view_menu.add_separator()
+        self._view_menu.add_command(command=self._reset_traffic_layout)
+        self._reset_layout_menu_index = self._view_menu.index(tk.END)
         for theme in ("light", "dark"):
             self._appearance_menu.add_radiobutton(value=theme, variable=self._theme, command=self._change_theme)
         self._support_menu.add_command(command=self._open_diagnostics)
@@ -253,12 +257,18 @@ class WireSiftApp:
         http_panes.add(http_detail, weight=2)
         self._request_label, self._request_size, self.request_text = self._message_panel(http_detail)
         self._response_label, self._response_size, self.response_text = self._message_panel(http_detail)
-        self._bind_traffic_splitters(http_panes, http_detail, self.history, self.request_text, self.response_text)
         tcp_detail = ttk.Panedwindow(tcp_panes, orient="horizontal")
         tcp_panes.add(tcp_detail, weight=2)
         self._relay_client_label, self._relay_client_size, self.relay_client_text = self._message_panel(tcp_detail)
         self._relay_upstream_label, self._relay_upstream_size, self.relay_upstream_text = self._message_panel(tcp_detail)
-        self._bind_traffic_splitters(tcp_panes, tcp_detail, self.relay_history, self.relay_client_text, self.relay_upstream_text)
+        layout = load_traffic_layout()
+        self._traffic_splitters: dict[str, Callable[[int], None]] = {}
+        self._bind_traffic_splitters(
+            "http", layout, http_panes, http_detail, self.history, self.request_text, self.response_text,
+        )
+        self._bind_traffic_splitters(
+            "tcp", layout, tcp_panes, tcp_detail, self.relay_history, self.relay_client_text, self.relay_upstream_text,
+        )
 
         paging = ttk.Frame(shell, padding=(0, 4))
         paging.grid(row=5, column=0, sticky="ew")
@@ -331,9 +341,9 @@ class WireSiftApp:
         history.bind("<<TreeviewSelect>>", lambda _event: self._inspect(relay=relay))
         return panes, history
 
-    @staticmethod
     def _bind_traffic_splitters(
-        stack: ttk.Panedwindow, directions: ttk.Panedwindow, history: ttk.Treeview, first: tk.Text, second: tk.Text,
+        self, protocol: str, layout: dict[str, int], stack: ttk.Panedwindow, directions: ttk.Panedwindow,
+        history: ttk.Treeview, first: tk.Text, second: tk.Text,
     ) -> None:
         def stack_minimums() -> tuple[int, int]:
             row_height = int(ttk.Style(history).lookup("Treeview", "rowheight"))
@@ -342,8 +352,29 @@ class WireSiftApp:
             preview = max(body.master.winfo_reqheight() - body.winfo_reqheight() // 2 for body in (first, second))
             return table, preview
 
-        bind_splitter(stack, stack_minimums, initial_percent=58)
-        bind_splitter(directions, lambda: (first.winfo_reqwidth(), second.winfo_reqwidth()))
+        def preview_minimums() -> tuple[int, int]:
+            return first.winfo_reqwidth(), second.winfo_reqwidth()
+
+        for name, panes, minimums in (("history", stack, stack_minimums), ("preview", directions, preview_minimums)):
+            key = f"{protocol}_{name}"
+            self._traffic_splitters[key] = bind_splitter(
+                panes, minimums, ratio=layout.get(key, TRAFFIC_LAYOUT_DEFAULTS[key]),
+                on_change=lambda ratio, key=key: self._write_traffic_layout({key: ratio}),
+            )
+
+    def _reset_traffic_layout(self) -> None:
+        for key, restore in self._traffic_splitters.items():
+            restore(TRAFFIC_LAYOUT_DEFAULTS[key])
+        self._write_traffic_layout()
+
+    def _write_traffic_layout(self, changes: dict[str, int] | None = None) -> None:
+        try:
+            save_traffic_layout(changes)
+        except OSError:
+            self._show_notice("traffic_layout_error")
+        else:
+            if self._notice == "traffic_layout_error":
+                self._show_notice(None)
 
     def _message_panel(self, parent: ttk.Panedwindow) -> tuple[ttk.Label, ttk.Label, tk.Text]:
         panel = ttk.Frame(parent, padding=(0, 6, 0, 0))
@@ -375,6 +406,7 @@ class WireSiftApp:
         self._view_menu.entryconfigure(2, label=self.tr("appearance"))
         self._view_menu.entryconfigure(4, label=self.tr("compare_set_baseline"))
         self._view_menu.entryconfigure(self._evidence_menu_index, label=self.tr("evidence_preview"))
+        self._view_menu.entryconfigure(self._reset_layout_menu_index, label=self.tr("reset_traffic_layout"))
         self._update_exchange_actions()
         self._appearance_menu.entryconfigure(0, label=self.tr("theme_light"))
         self._appearance_menu.entryconfigure(1, label=self.tr("theme_dark"))

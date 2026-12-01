@@ -9,6 +9,8 @@ MESSAGES = {
     "find_history": "Buscar no histórico",
     "language": "Idioma",
     "appearance": "Aparência",
+    "reset_traffic_layout": "Redefinir layout de tráfego",
+    "traffic_layout_error": "O layout de tráfego foi alterado para esta sessão. Não foi possível salvá-lo.",
     "theme_light": "Claro",
     "theme_dark": "Escuro",
     "project_none": "Escolha um projeto para salvar o tráfego capturado.",

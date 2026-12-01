@@ -2,17 +2,30 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import locale
 import os
 import sys
 import tempfile
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
 from .catalogs import de, fr, pt_br
 
 LANGUAGES = {"en": "English", "pl": "Polski", "de": "Deutsch", "fr": "Français", "pt-BR": "Português (Brasil)"}
 _THEMES = ("light", "dark")
+TRAFFIC_SPLIT_SCALE = 1000
+TRAFFIC_LAYOUT_DEFAULTS = {
+    "http_history": 580,
+    "http_preview": 500,
+    "tcp_history": 580,
+    "tcp_preview": 500,
+}
+_TRAFFIC_LAYOUT_KEY = "traffic_v1"
 DATE_FORMATS = {
     "en": "%Y-%m-%d %H:%M:%S",
     "pl": "%d.%m.%Y %H:%M:%S",
@@ -30,6 +43,8 @@ MESSAGES = {
         "find_history": "Find in History",
         "language": "Language",
         "appearance": "Appearance",
+        "reset_traffic_layout": "Reset Traffic Layout",
+        "traffic_layout_error": "The traffic layout changed for this session. It could not be saved.",
         "theme_light": "Light",
         "theme_dark": "Dark",
         "project_none": "Choose a project to save captured traffic.",
@@ -337,6 +352,8 @@ MESSAGES = {
         "find_history": "Znajdź w historii",
         "language": "Język",
         "appearance": "Wygląd",
+        "reset_traffic_layout": "Przywróć układ paneli ruchu",
+        "traffic_layout_error": "Układ paneli ruchu zmieniono w tej sesji. Nie udało się go zapisać.",
         "theme_light": "Jasny",
         "theme_dark": "Ciemny",
         "project_none": "Wybierz projekt, w którym zapiszesz przechwycony ruch.",
@@ -662,7 +679,7 @@ def _appearance_path() -> Path:
 def _read_preferences(path: Path) -> dict[str, object]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
+    except (FileNotFoundError, RecursionError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -695,18 +712,85 @@ def load_theme() -> str:
     return theme if isinstance(theme, str) and theme in _THEMES else "light"
 
 
-def _save_preference(path: Path, key: str, value: str) -> None:
+def _write_preferences(path: Path, data: dict[str, object]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = _read_preferences(path)
-    data[key] = value
     stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
     temporary = Path(stream.name)
     try:
         with stream:
-            json.dump(data, stream, ensure_ascii=False)
+            try:
+                json.dump(data, stream)
+            except RecursionError as error:
+                raise OSError("Preference data is too deeply nested") from error
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _save_preference(path: Path, key: str, value: str) -> None:
+    data = _read_preferences(path)
+    data[key] = value
+    _write_preferences(path, data)
+
+
+def _layout_positions(values: object) -> dict[str, int]:
+    if not isinstance(values, dict):
+        return {}
+    return {
+        key: position for key, position in values.items()
+        if key in TRAFFIC_LAYOUT_DEFAULTS and type(position) is int and 0 < position < TRAFFIC_SPLIT_SCALE
+    }
+
+
+def load_traffic_layout() -> dict[str, int]:
+    path = configuration_path().with_name("traffic-layout.json")
+    return _layout_positions(_load_preference(path, _TRAFFIC_LAYOUT_KEY))
+
+
+@contextmanager
+def _locked_layout(path: Path) -> Iterator[None]:
+    # Lock a stable sibling because the settings file itself is replaced on every write.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(".lock").open("a+b") as stream:
+        stream.seek(0)
+        descriptor = stream.fileno()
+        if os.name == "nt":
+            import msvcrt
+
+            acquire = partial(msvcrt.locking, descriptor, msvcrt.LK_NBLCK, 1)
+            release = partial(msvcrt.locking, descriptor, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            acquire = partial(fcntl.flock, descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            release = partial(fcntl.flock, descriptor, fcntl.LOCK_UN)
+        # Allow another instance to finish its atomic write without an indefinite UI wait.
+        for attempt in range(5):
+            try:
+                acquire()
+            except OSError as error:
+                if attempt == 4 or error.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+                time.sleep(0.01)
+            else:
+                break
+        try:
+            yield
+        finally:
+            release()
+
+
+def save_traffic_layout(changes: dict[str, int] | None = None) -> None:
+    """Record changed dividers, or clear the saved traffic layout on reset."""
+    path = configuration_path().with_name("traffic-layout.json")
+    with _locked_layout(path):
+        data = _read_preferences(path)
+        positions = {}
+        if changes is not None:
+            positions = _layout_positions(data.get(_TRAFFIC_LAYOUT_KEY))
+            positions.update(_layout_positions(changes))
+        data[_TRAFFIC_LAYOUT_KEY] = positions
+        _write_preferences(path, data)
 
 
 def save_language(language: str) -> None:

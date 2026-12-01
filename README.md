@@ -31,7 +31,7 @@ Use **View → Find in History**, `⌘F` on macOS, or `Ctrl+F` on Windows and Li
 
 Choose **View → Appearance → Light** or **Dark** to change the workspace and inspector together. WireSift remembers the selection for the next launch.
 
-In the HTTP and TCP Relay tabs, drag the divider below the history to give the table or previews more space. Drag the divider between the two previews to adjust their widths. To resize with the keyboard, Tab to a divider and press the arrow keys along its axis.
+In the HTTP and TCP Relay tabs, drag the divider below the history to give the table or previews more space. Drag the divider between the two previews to adjust their widths. To resize with the keyboard, Tab to a divider and press the arrow keys along its axis. WireSift remembers the proportions for each tab across launches. Use **View → Reset Traffic Layout** to restore both tabs to their defaults.
 
 In HTTP history, combine the status class with your search and bookmarks. Select **5xx** to show server error responses for the current search.
 
