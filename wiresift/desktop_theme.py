@@ -82,6 +82,13 @@ def apply_desktop_theme(root: tk.Tk, theme: str) -> None:
         bordercolor=[("focus", palette.accent)],
     )
     style.configure("PreviewAction.TButton", padding=(6, 2))
+    style.configure("Workspace.Toolbutton", padding=(13, 6), background=palette.surface, borderwidth=1)
+    style.map(
+        "Workspace.Toolbutton",
+        background=[("selected", palette.selection), ("active", palette.hover)],
+        foreground=[("selected", palette.selection_ink)],
+        bordercolor=[("focus", palette.accent), ("!focus", palette.surface)],
+    )
     style.configure(
         "Accent.TButton", background=palette.accent, foreground=palette.accent_ink,
         focuscolor=palette.accent_ink, focusthickness=2,
@@ -118,6 +125,7 @@ def apply_desktop_theme(root: tk.Tk, theme: str) -> None:
     style.configure("Inspector.TEntry", fieldbackground=palette.control)
     style.map("Inspector.TEntry", fieldbackground=[("readonly", palette.control)])
     style.configure("TNotebook", borderwidth=0, tabmargins=(0, 0, 0, 0))
+    style.layout("Workspace.TNotebook.Tab", [])
     style.configure("TNotebook.Tab", padding=(14, 6), borderwidth=1, background=palette.control)
     style.map(
         "TNotebook.Tab", background=[("selected", palette.surface), ("active", palette.hover)],

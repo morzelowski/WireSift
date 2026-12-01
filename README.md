@@ -35,7 +35,9 @@ Right-click an HTTP history row, or Control-click it on macOS, to inspect it, ed
 
 Choose **Dark Violet**, **Light Violet**, or **Graphite** under **View → Appearance** to change the workspace and inspector together. Dark Violet is the default. WireSift remembers the theme you choose for later launches.
 
-In the HTTP and TCP Relay tabs, drag the divider below the history to give the table or previews more space. Drag the divider between the two previews to adjust their widths. To resize with the keyboard, Tab to a divider and press the arrow keys along its axis. WireSift remembers the proportions for each tab across launches. Use **View → Reset Traffic Layout** to restore both tabs to their defaults and dock any separate previews.
+In **HTTP history**, choose a row to see its request and response below the table. The **HTTP Details** pane beside the table shows the selected exchange's method, status, body sizes, and recorded headers. Choose **Request** or **Response** in the pane to browse headers. Select a header to read its displayed value. Use the **HTTP Details** checkbox to hide or reopen the pane.
+
+In **HTTP history** and **TCP Relay**, drag the divider below the history to give the table or previews more space. Drag a vertical divider to adjust the preview or details widths. To resize with the keyboard, Tab to a divider and press the arrow keys along its axis. WireSift remembers the proportions across launches. Use **View → Reset Traffic Layout** to restore the default proportions and dock any separate previews.
 
 Choose **Detach** in a traffic preview to give that direction its own resizable window. The preview follows the selected row in its HTTP or TCP tab. Use **Show** in the original slot or **View → Open Preview in Separate Window** to bring it forward. Choose **Dock Back**, press `Esc`, or close the separate window to return it to its original slot.
 

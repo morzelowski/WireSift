@@ -27,6 +27,7 @@ from .diagnostic_ui import DiagnosticWindow
 from .diagnostics import DiagnosticLog, Event
 from .evidence_ui import open_evidence_preview
 from .history_filters_ui import SavedHistoryFiltersDialog
+from .http_details_panel import HttpDetailsPanel
 from .l10n import (
     DATE_FORMATS, LANGUAGES, THEMES, TRAFFIC_LAYOUT_DEFAULTS, DetachedPreviewState, configuration_path, load_language, load_theme,
     load_traffic_workspace, number, save_language, save_theme, save_traffic_layout, translate,
@@ -103,6 +104,8 @@ class WireSiftApp:
         self._relay_active = False
         self._settings_active = False
         self._settings_return_focus: tk.Misc | None = None
+        self._active_workspace = tk.IntVar(root, 0)
+        self._show_http_details = tk.BooleanVar(root, True)
         self._queries = {False: "", True: ""}
         self._status = CaptureStatus()
         self._ca_file: Path | None = None
@@ -216,13 +219,13 @@ class WireSiftApp:
         self.root.bind("<Escape>", self._leave_settings)
         self._shortcut = "⌘" if sys.platform == "darwin" else "Ctrl+"
 
-        shell = ttk.Frame(self.root, padding=(16, 12))
+        shell = ttk.Frame(self.root, padding=(10, 8))
         shell.pack(fill="both", expand=True)
         shell.columnconfigure(0, weight=1)
-        shell.rowconfigure(4, weight=1)
+        shell.rowconfigure(5, weight=1)
 
-        heading = ttk.Frame(shell, padding=(12, 8), style="Toolbar.TFrame")
-        heading.grid(row=0, column=0, sticky="ew", pady=(0, 7))
+        heading = ttk.Frame(shell, padding=(10, 6), style="Toolbar.TFrame")
+        heading.grid(row=0, column=0, sticky="ew")
         heading.columnconfigure(0, weight=1)
         self._project_label = ttk.Label(heading, style="Project.TLabel", width=1)
         self._project_label.grid(row=0, column=0, sticky="ew", padx=(0, 12))
@@ -234,8 +237,20 @@ class WireSiftApp:
         self._open_button = ttk.Button(heading, command=self.open_project)
         self._open_button.grid(row=0, column=2)
 
-        controls = self._capture_controls = ttk.Frame(shell, padding=(12, 8), style="Toolbar.TFrame")
-        controls.grid(row=1, column=0, sticky="ew")
+        navigation = ttk.Frame(shell, style="Toolbar.TFrame", padding=(8, 3))
+        navigation.grid(row=1, column=0, sticky="ew", pady=(1, 6))
+        self._workspace_buttons = tuple(
+            ttk.Radiobutton(
+                navigation, style="Workspace.Toolbutton", variable=self._active_workspace, value=index,
+                command=partial(self._select_workspace, index),
+            )
+            for index in range(3)
+        )
+        for index, button in enumerate(self._workspace_buttons):
+            button.grid(row=0, column=index, padx=(0, 4))
+
+        controls = self._capture_controls = ttk.Frame(shell, padding=(10, 6), style="Toolbar.TFrame")
+        controls.grid(row=2, column=0, sticky="ew")
         controls.columnconfigure(1, weight=1)
         self._origin_label = ttk.Label(controls, style="Toolbar.TLabel")
         self._origin_label.grid(row=0, column=0, sticky="w", padx=(0, 9))
@@ -271,23 +286,21 @@ class WireSiftApp:
         self._client_button.grid(row=0, column=1, sticky="e")
         self._client_options.grid_remove()
         self._notice_label = ttk.Label(shell, style="Notice.TLabel", wraplength=670)
-        self._notice_label.grid(row=2, column=0, sticky="w", pady=(6, 8))
+        self._notice_label.grid(row=3, column=0, sticky="w", pady=(6, 8))
         self._notice_label.grid_remove()
 
         search = self._history_controls = ttk.Frame(shell)
-        search.grid(row=3, column=0, sticky="ew", pady=(10, 6))
-        search.columnconfigure(2, weight=1)
-        self._history_title = ttk.Label(search, style="Section.TLabel")
-        self._history_title.grid(row=0, column=0, sticky="w", padx=(0, 12))
+        search.grid(row=4, column=0, sticky="ew", pady=(6, 5))
+        search.columnconfigure(1, weight=1)
         self._search_label = ttk.Label(search, style="Muted.TLabel")
-        self._search_label.grid(row=0, column=1, sticky="e", padx=(0, 8))
+        self._search_label.grid(row=0, column=0, sticky="e", padx=(0, 8))
         self._search_entry = ttk.Entry(search, textvariable=self.search, width=20)
-        self._search_entry.grid(row=0, column=2, sticky="ew")
+        self._search_entry.grid(row=0, column=1, sticky="ew")
         self._search_entry.bind("<Escape>", lambda _event: self.search.set(""))
         self._search_entry.bind("<Return>", self._focus_search_results)
         self._search_entry.bind("<KP_Enter>", self._focus_search_results)
         self._status_controls = ttk.Frame(search)
-        self._status_controls.grid(row=0, column=3, padx=(12, 0), sticky="e")
+        self._status_controls.grid(row=0, column=2, padx=(10, 0), sticky="e")
         self._status_label = ttk.Label(self._status_controls, style="Muted.TLabel")
         self._status_label.grid(row=0, column=0, padx=(0, 8))
         self._status_filter = ttk.Combobox(self._status_controls, width=10, state="readonly", takefocus=True)
@@ -295,11 +308,22 @@ class WireSiftApp:
         self._status_filter.bind("<<ComboboxSelected>>", lambda _event: self._apply_search())
         self._saved_filters_button = ttk.Button(self._status_controls, command=self._open_saved_history_filters)
         self._saved_filters_button.grid(row=0, column=2, padx=(8, 0), sticky="e")
+        self._details_toggle = ttk.Checkbutton(
+            search, variable=self._show_http_details, command=self._toggle_http_details,
+        )
+        self._details_toggle.grid(row=0, column=3, padx=(8, 0), sticky="e")
 
-        self._capture_tabs = ttk.Notebook(shell)
-        self._capture_tabs.grid(row=4, column=0, sticky="nsew")
+        self._capture_tabs = ttk.Notebook(shell, style="Workspace.TNotebook", takefocus=False)
+        self._capture_tabs.grid(row=5, column=0, sticky="nsew")
         self._capture_tabs.enable_traversal()
-        http_panes, self.history = self._history_surface(COLUMNS, (153, 76, 350, 74, 106, 105))
+        self._http_workbench = ttk.Panedwindow(self._capture_tabs, orient="horizontal")
+        self._capture_tabs.add(self._http_workbench)
+        http_panes, self.history = self._history_surface(
+            self._http_workbench, COLUMNS, (144, 68, 335, 65, 77, 95),
+        )
+        self._http_workbench.add(http_panes, weight=1)
+        self._http_details = HttpDetailsPanel(self._http_workbench, self.tr)
+        self._http_workbench.add(self._http_details, weight=0)
         self.history.bind("<Return>", self._open_message_inspector)
         self.history.bind("<KP_Enter>", self._open_message_inspector)
         self._http_history_menu = tk.Menu(self.history, name="exchange_actions", tearoff=False, **menu_options)
@@ -312,7 +336,10 @@ class WireSiftApp:
         if windowing_system == "x11":
             self.history.bind("<Menu>", self._show_history_actions_at_selection)
         self.history.bind("<Shift-F10>", self._show_history_actions_at_selection)
-        tcp_panes, self.relay_history = self._history_surface(RELAY_COLUMNS, (153, 170, 170, 157, 110), relay=True)
+        tcp_panes, self.relay_history = self._history_surface(
+            self._capture_tabs, RELAY_COLUMNS, (153, 170, 170, 157, 110), relay=True,
+        )
+        self._capture_tabs.add(tcp_panes)
         self._build_settings()
         self._capture_tabs.bind("<<NotebookTabChanged>>", self._change_tab)
 
@@ -336,6 +363,12 @@ class WireSiftApp:
         layout, self._pending_previews = load_traffic_workspace()
         self._preview_revisions: dict[str, str] = {}
         self._traffic_splitters: dict[str, Callable[[int], None]] = {}
+        self._restore_http_details_split = bind_splitter(
+            self._http_workbench, lambda: (420, 230),
+            ratio=layout.get("http_details", TRAFFIC_LAYOUT_DEFAULTS["http_details"]),
+            on_change=lambda ratio: self._write_traffic_layout({"http_details": ratio}),
+        )
+        self._traffic_splitters["http_details"] = self._restore_http_details_split
         self._bind_traffic_splitters(
             "http", layout, http_panes, http_detail, self.history,
             self._traffic_previews["request"], self._traffic_previews["response"],
@@ -346,7 +379,7 @@ class WireSiftApp:
         )
 
         paging = self._history_paging = ttk.Frame(shell, padding=(0, 4))
-        paging.grid(row=5, column=0, sticky="ew")
+        paging.grid(row=6, column=0, sticky="ew")
         paging.columnconfigure(0, weight=1)
         self._empty_label = ttk.Label(paging, style="Muted.TLabel")
         self._empty_label.grid(row=0, column=0, sticky="w")
@@ -367,7 +400,7 @@ class WireSiftApp:
         self._show_new_button.grid_remove()
 
         footer = ttk.Frame(shell)
-        footer.grid(row=6, column=0, sticky="ew", pady=(5, 0))
+        footer.grid(row=7, column=0, sticky="ew", pady=(3, 0))
         footer.columnconfigure(0, weight=1)
         self._capture_state = ttk.Label(footer, style="Section.TLabel")
         self._capture_state.grid(row=0, column=0, sticky="w")
@@ -412,11 +445,24 @@ class WireSiftApp:
         if self._settings_pages.cget("style") != style:
             self._settings_pages.configure(style=style)
 
+    def _select_workspace(self, index: int) -> None:
+        self._capture_tabs.select(index)
+
+    def _toggle_http_details(self) -> None:
+        if self._show_http_details.get():
+            self._http_workbench.add(self._http_details, weight=0)
+            self._http_workbench.configure(takefocus=True)
+            self.root.after_idle(self._restore_http_details_split, None)
+        else:
+            self._http_workbench.forget(self._http_details)
+            self._http_workbench.configure(takefocus=False)
+            self._restore_http_details_split(None)
+            self._details_toggle.focus_set()
+
     def _history_surface(
-        self, columns: tuple[str, ...], widths: tuple[int, ...], *, relay: bool = False
+        self, parent: tk.Misc, columns: tuple[str, ...], widths: tuple[int, ...], *, relay: bool = False,
     ) -> tuple[ttk.Panedwindow, ttk.Treeview]:
-        panes = ttk.Panedwindow(self._capture_tabs, orient="vertical")
-        self._capture_tabs.add(panes)
+        panes = ttk.Panedwindow(parent, orient="vertical")
         panel = ttk.Frame(panes)
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(0, weight=1)
@@ -427,7 +473,9 @@ class WireSiftApp:
             history.column(column, width=width, minwidth=46, stretch=column in ("url", "relay_destination_address"))
         scrollbar = ttk.Scrollbar(panel, orient="vertical", command=history.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
-        history.configure(yscrollcommand=scrollbar.set)
+        horizontal = ttk.Scrollbar(panel, orient="horizontal", command=history.xview)
+        horizontal.grid(row=1, column=0, sticky="ew")
+        history.configure(yscrollcommand=scrollbar.set, xscrollcommand=horizontal.set)
         history.bind("<<TreeviewSelect>>", lambda _event: self._inspect(relay=relay))
         return panes, history
 
@@ -438,7 +486,7 @@ class WireSiftApp:
         def stack_minimums() -> tuple[int, int]:
             row_height = int(ttk.Style(history).lookup("Treeview", "rowheight"))
             # Keep the table heading and two rows, and room for both preview headings and text.
-            table = history.winfo_reqheight() - (int(history.cget("height")) - 2) * row_height
+            table = history.master.winfo_reqheight() - (int(history.cget("height")) - 2) * row_height
             preview = max(first.minimum_height(), second.minimum_height())
             return table, preview
 
@@ -563,21 +611,24 @@ class WireSiftApp:
         ):
             accelerator = self._shortcut + suffix if suffix else ""
             self._project_menu.add_command(label=self.tr(key), accelerator=accelerator, command=action)
-        self._capture_tabs.tab(0, text=self.tr("http_tab"), underline=0)
-        self._capture_tabs.tab(1, text=self.tr("relay_tab"), underline=0)
-        self._capture_tabs.tab(self._settings_pages, text=self.tr("settings"), underline=0)
+        for index, key in enumerate(("history", "relay_tab", "settings")):
+            label = self.tr(key)
+            self._workspace_buttons[index].configure(text=label)
+            self._capture_tabs.tab(index, text=label, underline=0)
         self._settings_pages.tab(self._proxy_settings, text=self.tr("proxy_settings_section"), underline=0)
         self._settings_pages.tab(self._appearance_settings, text=self.tr("appearance"), underline=0)
         for choice, theme in zip(self._theme_choices, THEMES, strict=True):
             choice.configure(text=self.tr(f"theme_{theme}"))
         self._appearance_done.configure(text=self.tr("proxy_settings_done"))
         self._proxy_settings.translate()
+        self._http_details.retranslate()
         for widget, key in (
             (self._new_button, "new"), (self._open_button, "open"), (self._origin_label, "proxy_listener_primary"),
             (self._proxy_settings_button, "proxy_settings"),
             (self._relay_target_label, "relay_target"),
             (self.annotation_button, "annotation"), (self._bookmark_filter, "bookmark_filter"),
             (self._status_label, "status"), (self._saved_filters_button, "saved_filters_button"),
+            (self._details_toggle, "http_details"),
             (self._tls_ca_button, "tls_choose_ca"), (self._tls_reset_button, "tls_reset_ca"),
             (self.tls_details_button, "tls_details"),
             (self._client_button, "client_launch"),
@@ -1105,11 +1156,13 @@ class WireSiftApp:
             )
             button.configure(text=self.tr("stop" if running else "start"), state="normal" if enabled else "disabled")
         self._relay_destination_entry.configure(state="normal" if self._session is None else "disabled")
-        self._history_title.configure(text=self.tr("relay_history" if self._relay_active else "history"))
         self._search_label.configure(text=self.tr("relay_search" if self._relay_active else "search"))
         self._saved_filters_button.configure(state="normal" if self._project is not None else "disabled")
         self._view_menu.entryconfigure(1, state="normal" if self._selected_http_exchange() is not None else "disabled")
-        for widget in (self.annotation_button, self._bookmark_filter, self.tls_details_button, self._status_controls):
+        for widget in (
+            self.annotation_button, self._bookmark_filter, self.tls_details_button, self._status_controls,
+            self._details_toggle,
+        ):
             if self._relay_active:
                 widget.grid_remove()
             else:
@@ -1293,7 +1346,9 @@ class WireSiftApp:
         self.root.after(120, self._poll)
 
     def _change_tab(self, _event: tk.Event) -> None:
-        if self._capture_tabs.select() == str(self._settings_pages):
+        workspace = self._capture_tabs.index("current")
+        self._active_workspace.set(workspace)
+        if workspace == 2:
             if not self._settings_active:
                 self._settings_return_focus = self._settings_return_focus or self.root.focus_get()
                 if window := self.root.children.get("saved_history_filters"):
@@ -1305,7 +1360,7 @@ class WireSiftApp:
                 self._focus_settings()
             return
 
-        relay = self._capture_tabs.index("current") == 1
+        relay = workspace == 1
         switched_traffic = relay != self._relay_active
         was_settings, self._settings_active = self._settings_active, False
         if not (switched_traffic or was_settings):
@@ -1557,6 +1612,10 @@ class WireSiftApp:
         if not relay:
             self._update_exchange_actions()
             has_exchange = isinstance(record, HttpExchangePreview)
+            if has_exchange:
+                self._http_details.render(selected[0], record)
+            else:
+                self._http_details.render(None, None)
             self._view_menu.entryconfigure(
                 1, state="normal" if has_exchange and not (self._relay_active or self._settings_active) else "disabled",
             )

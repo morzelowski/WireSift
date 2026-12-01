@@ -13,7 +13,7 @@ from .l10n import TRAFFIC_SPLIT_SCALE
 def bind_splitter(
     panes: ttk.Panedwindow, minimums: Callable[[], tuple[int, int]], *,
     ratio: int | None = None, on_change: Callable[[int], None] | None = None,
-) -> Callable[[int], None]:
+) -> Callable[[int | None], None]:
     panes.configure(takefocus=True, style=RESIZABLE_PANES_STYLE)
     horizontal = str(panes.cget("orient")) == "horizontal"
     extent = panes.winfo_width if horizontal else panes.winfo_height
@@ -43,6 +43,8 @@ def bind_splitter(
             on_change(ratio)
 
     def nudge(delta: int) -> str:
+        if len(panes.panes()) < 2:
+            return "break"
         before = panes.sashpos(0)
         set_position(before + delta)
         remember_change(before)
@@ -50,36 +52,38 @@ def bind_splitter(
 
     def focus_sash(event: tk.Event) -> None:
         nonlocal drag_start, dragged
-        if panes.identify(event.x, event.y) != "":
+        if len(panes.panes()) >= 2 and panes.identify(event.x, event.y) != "":
             panes.focus_set()
             drag_start = panes.sashpos(0)
             dragged = False
 
     def constrain_drag(_event: tk.Event) -> None:
         nonlocal dragged
-        set_position(panes.sashpos(0))
-        if drag_start is not None and panes.sashpos(0) != drag_start:
-            dragged = True
+        if drag_start is not None and len(panes.panes()) >= 2:
+            set_position(panes.sashpos(0))
+            if panes.sashpos(0) != drag_start:
+                dragged = True
 
     def finish_drag(_event: tk.Event, *, commit: bool = True) -> None:
         nonlocal drag_start
-        if commit and drag_start is not None and dragged:
+        if commit and drag_start is not None and dragged and len(panes.panes()) >= 2:
             remember_change(drag_start)
         drag_start = None
 
     def apply_ratio(_event: tk.Event | None = None) -> None:
         available = extent() - SASH_THICKNESS
-        if available <= 0:
+        if available <= 0 or len(panes.panes()) < 2:
             return
         if ratio is None:
             set_position(panes.sashpos(0))
         elif panes.winfo_ismapped() and drag_start is None:
             set_position(round(available * ratio / TRAFFIC_SPLIT_SCALE))
 
-    def restore(new_ratio: int) -> None:
+    def restore(new_ratio: int | None) -> None:
         nonlocal drag_start, ratio
         drag_start = None
-        ratio = new_ratio
+        if new_ratio is not None:
+            ratio = new_ratio
         apply_ratio()
 
     # Clamp the native drag in the same event, before Tk lays out either pane.
