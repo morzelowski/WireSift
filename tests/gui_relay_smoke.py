@@ -10,7 +10,9 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.gui_smoke import Desktop, check_traffic_resize, run_phase
+from tests.gui_smoke import (
+    Desktop, check_preview_redocked, check_traffic_resize, drag_sash, open_detached_preview, reset_traffic_layout, run_phase,
+)
 
 
 CLIENT_BYTES = b"synthetic relay request\n"
@@ -99,6 +101,27 @@ def record_project(path: Path):
                 assert app.relay_history.get_children() == (selected,)
                 assert app.relay_history.selection() == (selected,)
                 assert app.relay_client_text.get("sel.first", "sel.last") == "synthetic"
+
+                client = app.relay_client_text
+                client_window, client_text = open_detached_preview(desktop, "relay_client", client)
+                assert client_text.get("sel.first", "sel.last") == "synthetic"
+                upstream = app.relay_upstream_text
+                upstream_window, upstream_text = open_detached_preview(desktop, "relay_upstream", upstream)
+                assert UPSTREAM_BYTES.decode() in upstream_text.get("1.0", "end-1c")
+                drag_sash(app.relay_history.master.master, 10_000)
+                desktop.root.update_idletasks()
+                for inline in (client, upstream):
+                    action = inline.master.nametowidget("action")
+                    assert action.winfo_viewable() and action.winfo_y() + action.winfo_height() <= inline.master.winfo_height()
+                close = upstream_window.protocol("WM_DELETE_WINDOW")
+                assert close
+                desktop.root.tk.call(close)
+                check_preview_redocked(desktop, upstream_window, upstream)
+                reset_traffic_layout(desktop)
+                desktop.until(lambda: not client_window.winfo_exists() and client.winfo_viewable(),
+                              "reset returns the detached TCP preview to its panel")
+                assert app.relay_history.selection() == (selected,)
+                assert client.get("sel.first", "sel.last") == "synthetic"
 
                 with patch("wiresift.project.Project.history", side_effect=sqlite3.OperationalError("synthetic read error")):
                     app._capture_tabs.select(0)

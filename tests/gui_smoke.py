@@ -174,8 +174,13 @@ def check_live_history(desktop: Desktop, capture):
 
     desktop.root.update()
     body.tag_add("sel", "1.0", "1.4")
+    response_window, detached_response = open_detached_preview(desktop, "response", body)
     capture(4)
     assert history.get_children() == (third, second) and history.selection() == (second,)
+    assert detached_response.get("sel.first", "sel.last") == "HTTP"
+    assert RESPONSE_BODY.decode() in detached_response.get("1.0", "end-1c")
+    detached_response.event_generate("<Escape>")
+    check_preview_redocked(desktop, response_window, body)
     assert body.get("sel.first", "sel.last") == "HTTP"
     assert app._next_page == int(second), "Incoming entries changed the displayed page's cursor"
     desktop.show_new_history_with_keyboard(history)
@@ -188,6 +193,92 @@ def check_live_history(desktop: Desktop, capture):
     desktop.until(lambda: "history-entry-3" in app.request_text.get("1.0", "end"), "next HTTP request in inspector")
     app._older_button.invoke()
     assert history.get_children() == (second, first)
+
+
+def open_detached_preview(desktop: Desktop, key: str, inline: tk.Text) -> tuple[tk.Toplevel, tk.Text]:
+    app = desktop.app
+    action = inline.master.nametowidget("action")
+    assert action.winfo_viewable() and action.cget("text") == app.tr("preview_detach")
+    action.invoke()
+    window = app.root.nametowidget(f"detached_{key}")
+    desktop.until(window.winfo_viewable, f"visible detached {key} preview")
+    text = window.nametowidget("content.text")
+    desktop.until(lambda: desktop.root.focus_get() == text, f"detached {key} preview focused")
+    assert window.title() == app.tr("preview_window", name=app.tr(key))
+    dock_button = window.nametowidget("content.action")
+    assert dock_button.cget("text") == app.tr("preview_dock")
+    text.event_generate("<Tab>")
+    desktop.until(lambda: desktop.root.focus_get() == dock_button, "Tab from the detached preview to Dock")
+    dock_button.event_generate("<Shift-Tab>")
+    desktop.until(lambda: desktop.root.focus_get() == text, "Shift+Tab returns to the detached preview text")
+    assert action.cget("text") == app.tr("preview_show") and not inline.winfo_viewable()
+    assert text.cget("state") == "disabled" and text.get("1.0", "end-1c") == inline.get("1.0", "end-1c")
+    return window, text
+
+
+def check_preview_redocked(desktop: Desktop, window: tk.Toplevel, inline: tk.Text) -> None:
+    desktop.until(lambda: not window.winfo_exists() and inline.winfo_viewable(), "preview redocked")
+    desktop.until(lambda: desktop.root.focus_get() == inline, "inline preview focus restored")
+    assert inline.master.nametowidget("action").cget("text") == desktop.app.tr("preview_detach")
+
+
+def check_detached_http_preview(desktop: Desktop, path: Path) -> None:
+    app = desktop.app
+    history, inline = app.history, app.request_text
+    with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
+        app._open_button.invoke()
+    desktop.search_with_keyboard("inventory-check", history, matches=True)
+    second = history.get_children()[1]
+    window, text = open_detached_preview(desktop, "request", inline)
+    assert "history-entry-4" in text.get("1.0", "end-1c")
+
+    history.focus_force()
+    history.event_generate("<Down>")
+    desktop.until(lambda: "history-entry-3" in text.get("1.0", "end-1c"), "detached request follows current row")
+    assert history.selection() == (second,)
+    inline.master.nametowidget("action").invoke()
+    desktop.until(lambda: desktop.root.focus_get() == text, "existing detached request brought to focus")
+    assert app.root.nametowidget("detached_request") is window
+    window.withdraw()
+    desktop.until(lambda: not window.winfo_viewable(), "separate window hidden by the window manager")
+    app.root.focus_force()
+    preview_menu = app._preview_menu
+    preview_menu.invoke(preview_menu.index(app.tr("request")))
+    desktop.until(lambda: window.winfo_viewable() and app.root.focus_get() == text,
+                  "hidden preview recovered through the View menu")
+    assert app.root.nametowidget("detached_request") is window
+
+    desktop.search_with_keyboard("no-such-detached-preview-fixture", history, matches=False)
+    assert text.get("1.0", "end-1c") == app.tr("inspector_empty")
+    desktop.search_with_keyboard("inventory-check", history, matches=True)
+    desktop.until(lambda: "history-entry-4" in text.get("1.0", "end-1c"), "detached request restored after search")
+
+    sample = app._project.get(int(second))
+    payload = b"".join(f"Synthetic line {index}\n".encode() for index in range(80))
+    app._project.append(replace(sample, url="http://127.0.0.1/synthetic/dock-scroll",
+                                request_preview=payload, request_bytes=len(payload)))
+    desktop.search_with_keyboard("dock-scroll", history, matches=True)
+    desktop.until(lambda: "Synthetic line 79" in text.get("1.0", "end-1c"), "long detached request")
+    text.yview("24.0")
+    text.mark_set("insert", "25.3")
+    text.tag_add("sel", "25.0", "25.4")
+
+    def view_state(preview: tk.Text) -> tuple[str, str, tuple[str, ...]]:
+        return preview.index("@0,0"), preview.index("insert"), tuple(map(str, preview.tag_ranges("sel")))
+
+    expected = view_state(text)
+    assert expected == ("24.0", "25.3", ("25.0", "25.4"))
+    window.nametowidget("content.action").invoke()
+    check_preview_redocked(desktop, window, inline)
+    assert view_state(inline) == expected
+    window, text = open_detached_preview(desktop, "request", inline)
+    assert view_state(text) == expected
+
+    empty_project = path.with_name("empty-detached-preview.wiresift")
+    with patch("wiresift.ui.filedialog.asksaveasfilename", return_value=str(empty_project)):
+        app._new_button.invoke()
+    desktop.until(lambda: not window.winfo_exists() and inline.winfo_viewable(), "existing preview closes on project change")
+    assert inline.get("1.0", "end-1c") == app.tr("inspector_empty")
 
 
 def filter_status_with_keyboard(desktop: Desktop, path: Path, exchange_id: str):
@@ -989,6 +1080,7 @@ def reopen_project(path: Path):
         check_large_comparison_ids(desktop, path)
         check_base64_transform(desktop, path)
         check_narrow_traffic_labels(desktop)
+        check_detached_http_preview(desktop, path)
         reset_traffic_layout(desktop)
         check_traffic_layout(desktop, ((580, 500), (580, 500)))
     print("Reopened the project, inspected, compared and transformed saved HTTP messages.")

@@ -259,6 +259,16 @@ def _build_message(
     render()
 
 
+def bind_preview_traversal(text: tk.Text) -> None:
+    def move_focus(target: tk.Misc) -> str:
+        target.focus_set()
+        return "break"
+
+    text.bind("<Tab>", lambda _event: move_focus(text.tk_focusNext()))
+    text.bind("<Shift-Tab>", lambda _event: move_focus(text.tk_focusPrev()))
+    text.bind("<ISO_Left_Tab>", lambda _event: move_focus(text.tk_focusPrev()))
+
+
 def preview_panel(
     parent: ttk.LabelFrame, tabs: ttk.Notebook | None = None, *, row: int, height: int, content_columns: int = 1,
 ) -> tk.Text:
@@ -270,17 +280,12 @@ def preview_panel(
     text.grid(row=row, column=0, columnspan=content_columns, sticky="nsew")
     scroll.grid(row=row, column=content_columns, sticky="ns")
 
-    def move_focus(target: tk.Misc) -> str:
-        target.focus_set()
-        return "break"
-
-    text.bind("<Tab>", lambda _event: move_focus(text.tk_focusNext()))
-    text.bind("<Shift-Tab>", lambda _event: move_focus(text.tk_focusPrev()))
-    text.bind("<ISO_Left_Tab>", lambda _event: move_focus(text.tk_focusPrev()))
+    bind_preview_traversal(text)
     if tabs is not None:
         def switch_message(_event: tk.Event) -> str:
             tabs.select(1 - tabs.index("current"))
-            return move_focus(tabs)
+            tabs.focus_set()
+            return "break"
 
         for key in ("<Control-Tab>", "<Control-Shift-Tab>", "<Control-ISO_Left_Tab>"):
             text.bind(key, switch_message)

@@ -29,7 +29,7 @@ from .l10n import (
     DATE_FORMATS, LANGUAGES, TRAFFIC_LAYOUT_DEFAULTS, configuration_path, load_language, load_theme,
     load_traffic_layout, number, save_language, save_theme, save_traffic_layout, translate,
 )
-from .message_inspector import open_message_inspector, recorded_header_text, set_preview_text
+from .message_inspector import open_message_inspector, recorded_header_text
 from .model import Annotation, HistoryRow, HttpExchangePreview, HttpMessagePreview, RelayRow
 from .packet_archive import ImportSummary, PacketImportCancelled
 from .packet_ui import PacketWindow
@@ -47,6 +47,7 @@ from .project_cipher import require_sqlcipher
 from .project_copy import ProjectCopyCancelled, ProjectCopyDurabilityError, create_encrypted_copy
 from .project_unlock_ui import request_passphrase
 from .proxy import TrustAnchorError
+from .traffic_preview import TrafficPreview
 
 PAGE_SIZE = 200
 PROJECT_SUFFIX = ".wiresift"
@@ -159,6 +160,9 @@ class WireSiftApp:
         )
         self._evidence_menu_index = self._view_menu.index(tk.END)
         self._view_menu.add_separator()
+        self._preview_menu = tk.Menu(self._view_menu, tearoff=False)
+        self._view_menu.add_cascade(menu=self._preview_menu)
+        self._preview_menu_index = self._view_menu.index(tk.END)
         self._view_menu.add_command(command=self._reset_traffic_layout)
         self._reset_layout_menu_index = self._view_menu.index(tk.END)
         for theme in ("light", "dark"):
@@ -170,7 +174,7 @@ class WireSiftApp:
             )
         self.root.configure(menu=self._menu)
         modifier = "Command" if sys.platform == "darwin" else "Control"
-        for key, action in (("n", self.new_project), ("o", self.open_project), ("w", self.close)):
+        for key, action in (("n", self.new_project), ("o", self.open_project), ("w", self._close_focused_window)):
             self.root.bind(f"<{modifier}-{key}>", lambda _event, action=action: action())
         self.root.bind(f"<{modifier}-f>", self._focus_search)
         self.root.bind(f"<{modifier}-Shift-B>", self._set_comparison_base)
@@ -253,21 +257,32 @@ class WireSiftApp:
         tcp_panes, self.relay_history = self._history_surface(RELAY_COLUMNS, (153, 170, 170, 157, 110), relay=True)
         self._capture_tabs.bind("<<NotebookTabChanged>>", self._change_tab)
 
+        self._traffic_previews: dict[str, TrafficPreview] = {}
         http_detail = ttk.Panedwindow(http_panes, orient="horizontal")
         http_panes.add(http_detail, weight=2)
-        self._request_label, self._request_size, self.request_text = self._message_panel(http_detail)
-        self._response_label, self._response_size, self.response_text = self._message_panel(http_detail)
+        self._request_label, self._request_size, self.request_text = self._message_panel(
+            http_detail, "request", 0,
+        )
+        self._response_label, self._response_size, self.response_text = self._message_panel(
+            http_detail, "response", 0,
+        )
         tcp_detail = ttk.Panedwindow(tcp_panes, orient="horizontal")
         tcp_panes.add(tcp_detail, weight=2)
-        self._relay_client_label, self._relay_client_size, self.relay_client_text = self._message_panel(tcp_detail)
-        self._relay_upstream_label, self._relay_upstream_size, self.relay_upstream_text = self._message_panel(tcp_detail)
+        self._relay_client_label, self._relay_client_size, self.relay_client_text = self._message_panel(
+            tcp_detail, "relay_client", 1,
+        )
+        self._relay_upstream_label, self._relay_upstream_size, self.relay_upstream_text = self._message_panel(
+            tcp_detail, "relay_upstream", 1,
+        )
         layout = load_traffic_layout()
         self._traffic_splitters: dict[str, Callable[[int], None]] = {}
         self._bind_traffic_splitters(
-            "http", layout, http_panes, http_detail, self.history, self.request_text, self.response_text,
+            "http", layout, http_panes, http_detail, self.history,
+            self._traffic_previews["request"], self._traffic_previews["response"],
         )
         self._bind_traffic_splitters(
-            "tcp", layout, tcp_panes, tcp_detail, self.relay_history, self.relay_client_text, self.relay_upstream_text,
+            "tcp", layout, tcp_panes, tcp_detail, self.relay_history,
+            self._traffic_previews["relay_client"], self._traffic_previews["relay_upstream"],
         )
 
         paging = ttk.Frame(shell, padding=(0, 4))
@@ -343,17 +358,17 @@ class WireSiftApp:
 
     def _bind_traffic_splitters(
         self, protocol: str, layout: dict[str, int], stack: ttk.Panedwindow, directions: ttk.Panedwindow,
-        history: ttk.Treeview, first: tk.Text, second: tk.Text,
+        history: ttk.Treeview, first: TrafficPreview, second: TrafficPreview,
     ) -> None:
         def stack_minimums() -> tuple[int, int]:
             row_height = int(ttk.Style(history).lookup("Treeview", "rowheight"))
             # Keep the table heading and two rows, and room for both preview headings and text.
             table = history.winfo_reqheight() - (int(history.cget("height")) - 2) * row_height
-            preview = max(body.master.winfo_reqheight() - body.winfo_reqheight() // 2 for body in (first, second))
+            preview = max(first.minimum_height(), second.minimum_height())
             return table, preview
 
         def preview_minimums() -> tuple[int, int]:
-            return first.winfo_reqwidth(), second.winfo_reqwidth()
+            return first.minimum_width(), second.minimum_width()
 
         for name, panes, minimums in (("history", stack, stack_minimums), ("preview", directions, preview_minimums)):
             key = f"{protocol}_{name}"
@@ -363,6 +378,15 @@ class WireSiftApp:
             )
 
     def _reset_traffic_layout(self) -> None:
+        focused = self.root.focus_get()
+        focused_preview = None
+        for preview in self._traffic_previews.values():
+            if focused is not None and preview.owns_focus(focused):
+                focused_preview = preview
+            else:
+                preview.dock(restore_focus=False)
+        if focused_preview is not None:
+            focused_preview.dock()
         for key, restore in self._traffic_splitters.items():
             restore(TRAFFIC_LAYOUT_DEFAULTS[key])
         self._write_traffic_layout()
@@ -376,25 +400,17 @@ class WireSiftApp:
             if self._notice == "traffic_layout_error":
                 self._show_notice(None)
 
-    def _message_panel(self, parent: ttk.Panedwindow) -> tuple[ttk.Label, ttk.Label, tk.Text]:
-        panel = ttk.Frame(parent, padding=(0, 6, 0, 0))
-        panel.columnconfigure(0, weight=1)
-        panel.rowconfigure(2, weight=1)
-        parent.add(panel, weight=1)
-        title = ttk.Label(panel, style="Section.TLabel")
-        title.grid(row=0, column=0, columnspan=2, sticky="w")
-        size = ttk.Label(panel, style="Muted.TLabel")
-        size.grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 6))
-        panel.bind("<Configure>", lambda event: size.configure(wraplength=max(1, event.width - 4)))
-        body = tk.Text(
-            panel, wrap="word", state="disabled", width=22, height=9, padx=9, pady=8,
-            relief="flat", font="TkFixedFont", highlightthickness=1,
-        )
-        body.grid(row=2, column=0, sticky="nsew")
-        scroll = ttk.Scrollbar(panel, orient="vertical", command=body.yview)
-        scroll.grid(row=2, column=1, sticky="ns")
-        body.configure(yscrollcommand=scroll.set)
-        return title, size, body
+    def _activate_preview_tab(self, tab: int) -> None:
+        if self.root.state() in ("iconic", "withdrawn"):
+            self.root.deiconify()
+        self._capture_tabs.select(tab)
+        self.root.lift()
+
+    def _message_panel(self, parent: ttk.Panedwindow, key: str, tab: int) -> tuple[ttk.Label, ttk.Label, tk.Text]:
+        preview = TrafficPreview(parent, key, self.tr, lambda: self._activate_preview_tab(tab))
+        self._traffic_previews[key] = preview
+        self._preview_menu.add_command(command=preview.open)
+        return preview.heading, preview.size, preview.text
 
     def _translate(self) -> None:
         self._menu.entryconfigure(0, label=self.tr("project"))
@@ -406,7 +422,11 @@ class WireSiftApp:
         self._view_menu.entryconfigure(2, label=self.tr("appearance"))
         self._view_menu.entryconfigure(4, label=self.tr("compare_set_baseline"))
         self._view_menu.entryconfigure(self._evidence_menu_index, label=self.tr("evidence_preview"))
+        self._view_menu.entryconfigure(self._preview_menu_index, label=self.tr("preview_menu"))
         self._view_menu.entryconfigure(self._reset_layout_menu_index, label=self.tr("reset_traffic_layout"))
+        for index, (key, preview) in enumerate(self._traffic_previews.items()):
+            self._preview_menu.entryconfigure(index, label=self.tr(key))
+            preview.translate()
         self._update_exchange_actions()
         self._appearance_menu.entryconfigure(0, label=self.tr("theme_light"))
         self._appearance_menu.entryconfigure(1, label=self.tr("theme_dark"))
@@ -416,7 +436,7 @@ class WireSiftApp:
             ("new", "N", self.new_project), ("open", "O", self.open_project),
             ("encrypted_new", "", lambda: self.new_project(encrypted=True)),
             ("packets_window", "", self._open_packets),
-            ("encrypted_copy", "", self._create_encrypted_copy), ("close", "W", self.close),
+            ("encrypted_copy", "", self._create_encrypted_copy), ("close", "W", self._close_focused_window),
         ):
             accelerator = self._shortcut + suffix if suffix else ""
             self._project_menu.add_command(label=self.tr(key), accelerator=accelerator, command=action)
@@ -425,8 +445,6 @@ class WireSiftApp:
         for widget, key in (
             (self._new_button, "new"), (self._open_button, "open"), (self._origin_label, "origin"),
             (self._relay_target_label, "relay_target"),
-            (self._request_label, "request"), (self._response_label, "response"),
-            (self._relay_client_label, "relay_client"), (self._relay_upstream_label, "relay_upstream"),
             (self.annotation_button, "annotation"), (self._bookmark_filter, "bookmark_filter"),
             (self._status_label, "status"),
             (self._tls_ca_button, "tls_choose_ca"), (self._tls_reset_button, "tls_reset_ca"),
@@ -639,6 +657,8 @@ class WireSiftApp:
             for name in ("message_inspector", "exchange_comparison", "evidence_preview"):
                 if window := self.root.children.get(name):
                     window.destroy()
+            for preview in self._traffic_previews.values():
+                preview.dock(restore_focus=False)
             self._comparison_base = None
             if self._project is not None:
                 self._project.close()
@@ -1192,21 +1212,16 @@ class WireSiftApp:
             return
         if record is not None:
             self._relay_message(
-                self.relay_client_text, self._relay_client_size,
-                record.client_preview, record.client_bytes, record.client_eof,
+                self._traffic_previews["relay_client"], record.client_preview, record.client_bytes, record.client_eof,
             )
             self._relay_message(
-                self.relay_upstream_text, self._relay_upstream_size,
-                record.upstream_preview, record.upstream_bytes, record.upstream_eof,
+                self._traffic_previews["relay_upstream"], record.upstream_preview, record.upstream_bytes, record.upstream_eof,
             )
             return
-        panels = (
-            ((self.relay_client_text, self._relay_client_size), (self.relay_upstream_text, self._relay_upstream_size))
-            if relay else ((self.request_text, self._request_size), (self.response_text, self._response_size))
-        )
-        for body, label in panels:
-            set_preview_text(body, self.tr("relay_inspector_empty" if relay else "inspector_empty"))
-            label.configure(text="")
+        keys = ("relay_client", "relay_upstream") if relay else ("request", "response")
+        empty = self.tr("relay_inspector_empty" if relay else "inspector_empty")
+        for key in keys:
+            self._traffic_previews[key].render(empty, "")
 
     def _open_message_inspector(self, _event: tk.Event | None = None) -> str:
         selection = self.history.selection()
@@ -1398,28 +1413,36 @@ class WireSiftApp:
         request = f"{exchange.method} {exchange.url}"
         if exchange.summary_truncated:
             request += "\n" + self.tr("message_summary_truncated")
-        self._message(self.request_text, self._request_size, request, exchange.request)
-        self._message(self.response_text, self._response_size, f"HTTP {exchange.status}", exchange.response)
+        self._message(self._traffic_previews["request"], request, exchange.request)
+        self._message(self._traffic_previews["response"], f"HTTP {exchange.status}", exchange.response)
 
     def _message(
-        self, widget: tk.Text, label: ttk.Label, first_line: str, message: HttpMessagePreview,
+        self, pane: TrafficPreview, first_line: str, message: HttpMessagePreview,
     ) -> None:
         headers = recorded_header_text(message.headers, self.tr)
         preview, total = message.body, message.body_bytes
         text = f"{first_line}\n{headers}" if headers else first_line
         if preview:
             text += "\n\n" + preview.decode("utf-8", errors="backslashreplace")
-        set_preview_text(widget, text)
-        label.configure(text=self.tr(
+        caption = self.tr(
             "inspect_size", shown=number(self.language, len(preview)), total=number(self.language, total)
-        ) if total else self.tr("inspect_empty"))
+        ) if total else self.tr("inspect_empty")
+        pane.render(text, caption)
 
-    def _relay_message(self, widget: tk.Text, label: ttk.Label, preview: bytes, total: int, eof: bool) -> None:
-        set_preview_text(widget, preview.decode("utf-8", errors="backslashreplace"))
-        label.configure(text=self.tr(
+    def _relay_message(self, pane: TrafficPreview, preview: bytes, total: int, eof: bool) -> None:
+        caption = self.tr(
             "relay_body", shown=number(self.language, len(preview)), total=number(self.language, total),
             fin=self.tr("relay_fin" if eof else "relay_no_fin"),
-        ))
+        )
+        pane.render(preview.decode("utf-8", errors="backslashreplace"), caption)
+
+    def _close_focused_window(self) -> None:
+        if focused := self.root.focus_get():
+            for preview in self._traffic_previews.values():
+                if preview.owns_focus(focused):
+                    preview.dock()
+                    return
+        self.close()
 
     def close(self) -> None:
         if self._copy_results is not None:

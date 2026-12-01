@@ -65,6 +65,7 @@ def apply_desktop_theme(root: tk.Tk, theme: str) -> None:
         foreground=[("disabled", palette.muted)],
         bordercolor=[("focus", palette.accent)],
     )
+    style.configure("PreviewAction.TButton", padding=(6, 2))
     style.configure(
         "Accent.TButton", background=palette.accent, foreground=palette.accent_ink,
         focuscolor=palette.accent_ink, focusthickness=2,
