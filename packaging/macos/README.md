@@ -29,14 +29,14 @@ The build produces a read-only DMG with `WireSift.app` and a Finder shortcut to 
 
 Build the HTML preview on Apple Silicon with macOS 13 or later, Xcode Command Line Tools, CPython and the locked build wheels. Use the SQLCipher wheel and notices generated in the commands above. The preview reads closed `.wiresift` and `.wiresiftx` projects in the current format. Close any other WireSift window using the project before opening it in the preview. Choose an encrypted project in the system file picker, then enter its existing passphrase in the native unlock sheet. The sheet accepts up to 1024 UTF-8 bytes and preserves leading and trailing spaces. Passphrases stay in the native selection and travel through the read helper’s private stdin. The HTML renderer receives the requested history or message data.
 
-Choose **Target → Site map** to browse the origins and paths recorded on a bounded page. Selecting a resource filters that page’s exchanges. Returning to **Proxy** restores its own search and selection. Use the capture workspace for live recording, project editing, older formats and MCP.
+Choose **New project…** and save with an unused name to create an empty `.wiresift` file. The native file chooser provides the destination. The project is selected after the complete file has been published without replacing an existing entry. Choose **Target → Site map** to browse the origins and paths recorded on a bounded page. Selecting a resource filters that page’s exchanges. Returning to **Proxy** restores its own search and selection. Use the capture workspace for live recording, project editing, older formats and MCP.
 
 ```bash
-WIRESIFT_SQLCIPHER_WHEEL="$wheel" bash packaging/macos/build-html-app.sh . 0.1.2 dist/html "$notices"
+WIRESIFT_SQLCIPHER_WHEEL="$wheel" bash packaging/macos/build-html-app.sh . 0.1.3 dist/html "$notices"
 python3 packaging/macos/smoke-app.py 'dist/html/WireSift HTML.app'
 python3 -m venv "$wheel_dir/html-smoke"
 "$wheel_dir/html-smoke/bin/python" -m pip install --no-index --no-deps "$wheel"
 "$wheel_dir/html-smoke/bin/python" packaging/macos/smoke-html-app.py 'dist/html/WireSift HTML.app'
 ```
 
-The app bundles the same pinned Python build tools and comes with an ad-hoc signature. The build verifies the wheel digest, SQLCipher runtime and native module, and checks that the bundle excludes Tk. It provides a separate DMG and SHA-256 manifest. The web view serves the fixed bundled assets under a private scheme and the renderer can call only the local history bridge.
+The app bundles the same pinned Python build tools and comes with an ad-hoc signature. The build verifies the wheel digest, SQLCipher runtime and native module, and checks that the bundle excludes Tk. It provides a separate DMG and SHA-256 manifest. The web view serves the fixed bundled assets under a private scheme and the renderer uses the local desktop bridge for native project selection, creation and stored traffic views.

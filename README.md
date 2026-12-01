@@ -16,7 +16,7 @@ Open an existing project directly with `python3 -m wiresift path/to/project.wire
 
 ## HTML desktop preview on macOS
 
-The Apple Silicon preview opens closed `.wiresift` and `.wiresiftx` projects in the current format. For an encrypted project, enter its passphrase in the native unlock dialog. Use **Proxy** to search their recorded HTTP history. Use **Target → Site map** to browse the observed origins and paths on the current page. Selecting a resource shows its matching exchanges and the selected request and response. Use the capture workspace for live recording and project editing. [Package and smoke commands](packaging/macos/README.md#html-desktop-preview)
+The Apple Silicon preview creates an empty plain `.wiresift` project from **New project…** and opens closed `.wiresift` and `.wiresiftx` projects in the current format. For an encrypted project, enter its passphrase in the native unlock dialog. Use **Proxy** to search their recorded HTTP history. Use **Target → Site map** to browse the observed origins and paths on the current page. Selecting a resource shows its matching exchanges and the selected request and response. Use the capture workspace for live recording and project editing. [Package and smoke commands](packaging/macos/README.md#html-desktop-preview)
 
 ## Capture a synthetic exchange
 
