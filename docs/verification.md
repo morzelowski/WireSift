@@ -31,7 +31,23 @@ The checksum-verified Ubuntu development DEB at `7fec465` passed the same export
 
 The package job repeated the installed Linux flow with `Ctrl+Shift+E` at `6044cd8`. A temporary copy of the ad-hoc signed Apple Silicon app at that commit opened the preview with `⌘⇧E`, saved a new report through the native save dialog, and returned to the same exchange. The saved JSON contained the expected fields and Unicode note and the project hash remained unchanged after exit. The macOS exercise checked a successful new save. [Linux package job](https://github.com/morzelowski/WireSift/actions/runs/46685491838/job/142778190531) · [macOS build evidence](../HANDOFF.md#current-checkpoint)
 
-The TCP reconstruction exercise imports a synthetic PCAPNG, closes and reopens the project, rejects a different source, and reconstructs the original in both directions. It verifies observed bytes, a truncated range, a separate unobserved range, and differing copies with two frame references. It follows a witness to an older page, restores the original search and selection, and checks that the project bytes are unchanged. The native source exercise passed locally on Apple Silicon. The installed reconstruction path and the separate application-to-stream correlation trial remain open. [Desktop smoke](../tests/gui_tcp_stream_smoke.py) · [Native reconstruction tests](../tests/test_native_tcp_stream.py)
+The TCP reconstruction exercise imports a synthetic PCAPNG, closes and reopens the project, rejects a different source, and reconstructs the original in both directions. It verifies observed bytes, a truncated range, a separate unobserved range, and differing copies with two frame references. It follows a witness to an older page, restores the original search and selection, and checks that the project bytes are unchanged. The native source exercise passed locally on Apple Silicon. Application-to-stream correlation has a separate acceptance trial. [Desktop smoke](../tests/gui_tcp_stream_smoke.py) · [Native reconstruction tests](../tests/test_native_tcp_stream.py)
+
+### Installed archived TCP reconstruction
+
+Exact `8d2b681` Ubuntu 24.04.5 amd64 development packages ran as an unprivileged user on private Xvfb in a network-disabled Linux container on an Apple Silicon host. The archive SHA-256 was `0c0b2ca23bc3c727bd599860b9dbf070cdc82d782cf0bd03f4cc4ef488a4d386`, and the base, Rust, and SQLCipher DEBs matched their published checksums. The process launched `/usr/bin/wiresift` and used the installed Rust add-on. [Ubuntu artifact and manifest](https://github.com/morzelowski/WireSift/actions/runs/46695517837/artifacts/15513253063) · [Package job](https://github.com/morzelowski/WireSift/actions/runs/46695517837/job/142814291258)
+
+In separate ordinary and encrypted projects, the file chooser rejected a modified PCAPNG and reconstructed the verified original. The result showed `61 62` and `6f 6b` in opposite directions, a truncated range, a gap and a conflict linked to two frames. Choosing a witness brought frame 4 into view from a later page and returned keyboard focus to the packet list. Returning to the latest page and clearing the TCP pair restored frame 111 and the original filter. Both source captures matched their original bytes after reconstruction. Both project files were byte-identical after normal exit.
+
+To repeat, install the three verified development packages on disposable Ubuntu 24.04. Generate the synthetic project and its sibling PCAPNG from the exact source checkout on a graphical desktop or under Xvfb.
+
+```sh
+scratch=$(mktemp -d)
+python3 -m tests.gui_tcp_stream_smoke record "$scratch/synthetic-tcp.wiresift"
+/usr/bin/wiresift "$scratch/synthetic-tcp.wiresift"
+```
+
+Create an encrypted copy from the Project menu to repeat on SQLCipher. Use **Packet Captures → Reconstruct stream…** with the original and a deliberately shortened copy. Compare SHA-256 before opening and after normal exit. Installed macOS and Windows reconstruction and application-to-stream correlation still have separate acceptance checks.
 
 ## Friction observed and changes
 
