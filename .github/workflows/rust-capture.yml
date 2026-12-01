@@ -70,4 +70,6 @@ jobs:
           ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_smoke
           ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_https_smoke
       - name: Verify native reconstruction from an archived TCP capture
-        run: ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_tcp_stream_smoke
+        run: |
+          ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_tcp_stream_smoke
+          ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_http_tcp_smoke

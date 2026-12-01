@@ -72,6 +72,8 @@ class ProjectCopyTests(unittest.TestCase):
         with closing(sqlite3.connect(self.source)) as source, source:
             for table in ("offline_packets", "offline_statistics", "offline_interfaces", "offline_captures"):
                 source.execute(f"DROP TABLE {table}")
+            for column in ("client_endpoint", "listener_endpoint", "accepted_ns"):
+                source.execute(f"ALTER TABLE exchanges DROP COLUMN {column}")
             source.execute("PRAGMA user_version = 4")
         original = self.source.read_bytes()
 

@@ -11,7 +11,8 @@ from unittest.mock import patch
 
 from tests.test_pcap import block, enhanced_packet, interface, ipv4, ipv6, option, section_header, tcp_segment
 from wiresift.packet_archive import (
-    PAGE_SIZE, PacketArchive, PacketImportCancelled, PacketSourceMismatch, TcpEndpointPair, read_tcp_pair_source,
+    HTTP_CLIENT_OPENING_LIMIT, PAGE_SIZE, PacketArchive, PacketImportCancelled, PacketSourceMismatch,
+    TcpEndpointPair, read_tcp_pair_source,
 )
 from wiresift.pcap import CaptureError, CaptureLimitError, ImportLimits
 
@@ -222,6 +223,97 @@ class PacketArchiveTest(unittest.TestCase):
         source = self.archive.import_capture(self.write(capture))
         pair = TcpEndpointPair(0, 0, same_endpoint, same_endpoint)
         self.assertEqual([row.id for row in self.archive.packets(source.source_id, pair=pair)], [1])
+
+    def test_http_client_openings_preserve_exact_direction_scope_and_duplicates(self):
+        nano = option("<", 9, b"\x09")
+        accepted = 4_000_000_000
+        first, last = accepted - 2_000_000_000, accepted + 100_000_000
+        syn = tcp_segment(flags=0x02, payload=b"")
+        frame = ipv4(segment=syn)
+        capture = (
+            section_header("<") + interface("<", 101, options=nano) * 2
+            + enhanced_packet("<", 0, first - 1, frame)
+            + enhanced_packet("<", 0, first, frame)
+            + enhanced_packet("<", 0, accepted - 20, frame) * 2
+            + enhanced_packet("<", 1, accepted - 20, frame)
+            + enhanced_packet("<", 0, accepted, ipv4(reverse=True, segment=tcp_segment(
+                reverse=True, flags=0x02, payload=b"",
+            )))
+            + enhanced_packet("<", 0, accepted, ipv4(segment=pack("!H", 3217) + syn[2:]))
+            + enhanced_packet("<", 0, accepted, ipv4(segment=syn[:2] + pack("!H", 400) + syn[4:]))
+            + b"".join(enhanced_packet("<", 0, accepted, ipv4(segment=tcp_segment(flags=flags, payload=b"")))
+                       for flags in (0x12, 0x03, 0x06))
+            + enhanced_packet("<", 0, accepted, ipv4(segment=syn, protocol=17))
+            + enhanced_packet("<", 0, last + 1, frame)
+            + enhanced_packet("<", 0, last, ipv4(segment=tcp_segment(flags=0xC2, payload=_SYNTHETIC_PAYLOAD)))
+            + block("<", 3, pack("<I", len(frame)) + frame)
+            + section_header("<") + interface("<", 101, options=nano)
+            + enhanced_packet("<", 0, accepted, frame)
+        )
+        source = self.archive.import_capture(self.write(capture))
+        other = self.archive.import_capture(self.write(capture))
+        self.path.unlink()
+        before = self.db.total_changes
+        client, listener = "192.0.2.10:32170", "192.0.2.20:4000"
+        rows = self.archive.http_client_openings(source.source_id, client, listener, accepted)
+        self.assertEqual([(row.id, row.section, row.interface_id, row.timestamp_ns) for row in rows], [
+            (2, 0, 0, first), (3, 0, 0, accepted - 20), (4, 0, 0, accepted - 20),
+            (5, 0, 1, accepted - 20), (16, 1, 0, accepted), (14, 0, 0, last),
+        ])
+        self.assertEqual([row.sequence for row in rows[1:4]], [912, 912, 912])
+        self.assertEqual(rows[-1].payload_bytes, len(_SYNTHETIC_PAYLOAD))
+        self.assertEqual([row.id for row in self.archive.http_client_openings(
+            source.source_id, listener, client, accepted,
+        )], [6])
+        self.assertEqual(self.archive.http_client_openings(other.source_id + 1, client, listener, accepted), [])
+        self.assertEqual(self.db.total_changes, before)
+
+    def test_http_client_openings_bound_and_use_ordered_timestamp_index(self):
+        frame = ipv4(segment=tcp_segment(flags=0x02, payload=b""))
+        unrelated = ipv4(segment=tcp_segment(flags=0x02, reverse=True, payload=b""), reverse=True)
+        capture = (
+            section_header("<") + interface("<", 101)
+            + enhanced_packet("<", 0, 2_000_000, unrelated) * 2_048
+            + enhanced_packet("<", 0, 1, frame) * 2_048
+            + enhanced_packet("<", 0, 2_000_000, frame) * (HTTP_CLIENT_OPENING_LIMIT + 3)
+        )
+        source = self.archive.import_capture(self.write(capture))
+        self.archive.add_http_opening_index()
+        statements = []
+        self.db.set_trace_callback(statements.append)
+        try:
+            rows = self.archive.http_client_openings(source.source_id, "192.0.2.10:32170", "192.0.2.20:4000", 3_000_000_000)
+        finally:
+            self.db.set_trace_callback(None)
+        self.assertEqual([row.id for row in rows], list(range(4_097, 4_097 + HTTP_CLIENT_OPENING_LIMIT)))
+        (query,) = statements
+        plan = [row[3] for row in self.db.execute("EXPLAIN QUERY PLAN " + query)]
+        self.assertTrue(any("SEARCH" in item and "offline_packets_http_opening" in item and "<expr>" in item
+                            for item in plan), plan)
+        self.assertFalse(any("TEMP B-TREE" in item for item in plan), plan)
+
+    def test_http_client_openings_reject_sqlite_timestamp_clamps(self):
+        lowest, highest = -(2**63), 2**63 - 1
+        seconds, nanos = divmod(lowest, 1_000_000_000)
+        nano = option("<", 9, b"\x09")
+        frame = ipv4(segment=tcp_segment(flags=0x02, payload=b""))
+        capture = (
+            section_header("<") + interface("<", 101, options=nano)
+            + interface("<", 101, options=nano + option("<", 14, pack("<q", seconds)))
+            + enhanced_packet("<", 0, highest + 1, frame)
+            + enhanced_packet("<", 0, highest, frame)
+            + enhanced_packet("<", 1, nanos - 1, frame)
+            + enhanced_packet("<", 1, nanos, frame)
+        )
+        source = self.archive.import_capture(self.write(capture))
+        query = (source.source_id, "192.0.2.10:32170", "192.0.2.20:4000")
+        self.assertEqual([row.id for row in self.archive.http_client_openings(*query, highest)], [2])
+        self.assertEqual([row.id for row in self.archive.http_client_openings(*query, lowest)], [4])
+        self.assertEqual(self.archive.http_client_openings(*query, highest + 1), [])
+        self.assertEqual(self.archive.http_client_openings(*query, lowest - 1), [])
+        self.assertEqual([row.timestamp_ns for row in self.archive.packets(source.source_id)], [
+            lowest, lowest - 1, highest, highest + 1,
+        ])
 
     def test_corrupted_final_block_rolls_back_after_database_flush(self):
         source_before = self.archive.import_capture(self.write(self.fixture()))

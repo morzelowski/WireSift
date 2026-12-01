@@ -12,7 +12,7 @@ from textwrap import dedent
 from unittest.mock import patch
 
 from wiresift import project_cipher
-from wiresift.model import Annotation, Exchange, TlsMetadata
+from wiresift.model import Annotation, Exchange, HttpClientSocket, TlsMetadata
 from wiresift.project import (
     ENCRYPTED_PROJECT_SUFFIX,
     PROJECT_ERRORS,
@@ -71,6 +71,7 @@ class EncryptedProjectTest(unittest.TestCase):
             exchange(b"queued synthetic exchange with binary preview\xff"),
             url="https://127.0.0.1/synthetic",
             tls=TlsMetadata("TLSv1.3", "TLS_AES_256_GCM_SHA384", "0123456789abcdef" * 4, None),
+            client_socket=HttpClientSocket("127.0.0.1:61000", "127.0.0.1:8000", 1),
         )
         with closing(Project(self.path, password=self.password)) as project:
             self.assertTrue(project.encrypted)
@@ -80,6 +81,7 @@ class EncryptedProjectTest(unittest.TestCase):
         original = self.path.read_bytes()
         self.assertNotIn(sample.response_preview, original)
         self.assertNotIn(sample.tls.peer_sha256.encode(), original)
+        self.assertNotIn(sample.client_socket.client_endpoint.encode(), original)
         self.assertNotIn(self.password.encode(), original)
         with closing(sqlite3.connect(self.path)) as plaintext, self.assertRaises(sqlite3.DatabaseError):
             plaintext.execute("SELECT name FROM sqlite_master").fetchall()
@@ -95,12 +97,16 @@ class EncryptedProjectTest(unittest.TestCase):
 
         with closing(Project(self.path, create=False, password=self.password)) as reopened:
             self.assertEqual(reopened.get(record_id), sample)
+            self.assertEqual(reopened.get_http_client_socket(record_id), sample.client_socket)
             self.assertEqual(reopened.history("synthetic", bookmarked_only=True)[0].id, record_id)
             self.assertEqual(reopened.annotation(record_id), Annotation("Synthetic QA note 🐞", True))
 
     def test_encrypted_wal_preserves_reader_snapshot_and_batch_rollback(self) -> None:
         initial = exchange(b"older synthetic capture")
-        recency = exchange(b"most recent synthetic capture in WAL file")
+        recency = replace(
+            exchange(b"most recent synthetic capture in WAL file"),
+            client_socket=HttpClientSocket("127.0.0.1:61001", "127.0.0.1:8000", 1),
+        )
         with closing(Project(self.path, password=self.password)) as reader:
             older_id = reader.append(initial)
             reader._db.execute("BEGIN")
@@ -114,13 +120,16 @@ class EncryptedProjectTest(unittest.TestCase):
                 latest, _ = writer.history()
 
             self.assertEqual([row.id for row in reader.history()], [older_id])
+            self.assertIsNone(reader.get_http_client_socket(latest.id))
             self.assertFalse(reader.annotation(older_id).bookmarked)
             wal = Path(f"{self.path}-wal").read_bytes()
             self.assertGreater(len(wal), 0)
             self.assertNotIn(recency.response_preview, wal)
+            self.assertNotIn(recency.client_socket.client_endpoint.encode(), wal)
             self.assertNotIn(self.password.encode(), wal)
             reader._db.commit()
             self.assertEqual(reader.get(latest.id), recency)
+            self.assertEqual(reader.get_http_client_socket(latest.id), recency.client_socket)
             self.assertTrue(reader.annotation(older_id).bookmarked)
 
     def test_process_abort_recovers_committed_encrypted_records(self) -> None:

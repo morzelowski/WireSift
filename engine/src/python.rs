@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 
+use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyTuple};
@@ -57,17 +58,11 @@ impl Listener {
     }
 
     fn receive<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyTuple>>> {
-        let record = py
-            .detach(|| {
-                self.records
-                    .lock()
-                    .map_err(|_| ())
-                    .map(|mut receiver| receiver.blocking_recv())
-            })
-            .map_err(|()| PyRuntimeError::new_err("Unable to read native capture records."))?;
-        record
-            .map(|exchange| exchange_tuple(py, exchange))
-            .transpose()
+        self.receive_record(py, false)
+    }
+
+    fn receive_with_socket<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyTuple>>> {
+        self.receive_record(py, true)
     }
 
     fn counts(&self) -> (u64, u64, u64, u64) {
@@ -90,6 +85,26 @@ impl Listener {
     }
 }
 
+impl Listener {
+    fn receive_record<'py>(
+        &self,
+        py: Python<'py>,
+        with_socket: bool,
+    ) -> PyResult<Option<Bound<'py, PyTuple>>> {
+        let record = py
+            .detach(|| {
+                self.records
+                    .lock()
+                    .map_err(|_| ())
+                    .map(|mut receiver| receiver.blocking_recv())
+            })
+            .map_err(|()| PyRuntimeError::new_err("Unable to read native capture records."))?;
+        record
+            .map(|exchange| exchange_tuple(py, exchange, with_socket))
+            .transpose()
+    }
+}
+
 fn config_error(error: io::Error) -> PyErr {
     if matches!(
         error
@@ -103,25 +118,47 @@ fn config_error(error: io::Error) -> PyErr {
     }
 }
 
-fn exchange_tuple(py: Python<'_>, exchange: Exchange) -> PyResult<Bound<'_, PyTuple>> {
+fn exchange_tuple(
+    py: Python<'_>,
+    exchange: Exchange,
+    with_socket: bool,
+) -> PyResult<Bound<'_, PyTuple>> {
     let tls = exchange
         .tls
         .map(|tls| (tls.protocol, tls.cipher, tls.peer_sha256, tls.not_after_ns));
-    (
-        exchange.started_ns,
-        exchange.duration_ns,
-        exchange.method,
-        exchange.url,
-        exchange.status,
-        headers(exchange.request_headers),
-        headers(exchange.response_headers),
-        PyBytes::new(py, &exchange.request_preview),
-        PyBytes::new(py, &exchange.response_preview),
-        exchange.request_bytes,
-        exchange.response_bytes,
-        tls,
-    )
-        .into_pyobject(py)
+    let client_socket = if with_socket {
+        exchange.client_socket.map(|socket| {
+            (
+                socket.client_endpoint.to_string(),
+                socket.listener_endpoint.to_string(),
+                socket.accepted_ns,
+            )
+        })
+    } else {
+        None
+    };
+    let fields = [
+        exchange.started_ns.into_bound_py_any(py)?,
+        exchange.duration_ns.into_bound_py_any(py)?,
+        exchange.method.into_bound_py_any(py)?,
+        exchange.url.into_bound_py_any(py)?,
+        exchange.status.into_bound_py_any(py)?,
+        headers(exchange.request_headers).into_bound_py_any(py)?,
+        headers(exchange.response_headers).into_bound_py_any(py)?,
+        PyBytes::new(py, &exchange.request_preview).into_any(),
+        PyBytes::new(py, &exchange.response_preview).into_any(),
+        exchange.request_bytes.into_bound_py_any(py)?,
+        exchange.response_bytes.into_bound_py_any(py)?,
+        tls.into_bound_py_any(py)?,
+        client_socket.into_bound_py_any(py)?,
+    ];
+    // Older launchers always unpack exactly twelve fields from receive().
+    let field_count = if with_socket {
+        fields.len()
+    } else {
+        fields.len() - 1
+    };
+    PyTuple::new(py, fields.into_iter().take(field_count))
 }
 
 fn headers(headers: Vec<Header>) -> Vec<(String, String)> {

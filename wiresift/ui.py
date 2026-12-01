@@ -10,6 +10,7 @@ import threading
 import tkinter as tk
 from collections.abc import Callable
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
@@ -55,6 +56,16 @@ PROJECT_SUFFIX = ".wiresift"
 COLUMNS = ("time", "method", "url", "status", "duration", "bookmark")
 RELAY_COLUMNS = ("time", "relay_client_address", "relay_destination_address", "relay_outcome", "duration")
 RELAY_OUTCOMES = ("complete", "cancelled", "timeout", "connect_error", "io_error")
+
+
+@dataclass(frozen=True, slots=True)
+class _HttpHistoryLocation:
+    exchange_id: int
+    query: str
+    status_index: int
+    bookmarked_only: bool
+    pages: tuple[int | None, ...]
+    first_id: int
 
 
 class WireSiftApp:
@@ -164,6 +175,8 @@ class WireSiftApp:
             command=self._preview_evidence, state="disabled", accelerator=comparison_modifier + "E",
         )
         self._evidence_menu_index = self._view_menu.index(tk.END)
+        self._view_menu.add_command(command=self._open_http_tcp, state="disabled")
+        self._http_tcp_menu_index = self._view_menu.index(tk.END)
         self._view_menu.add_separator()
         self._preview_menu = tk.Menu(self._view_menu, tearoff=False)
         self._view_menu.add_cascade(menu=self._preview_menu)
@@ -466,6 +479,7 @@ class WireSiftApp:
         self._view_menu.entryconfigure(2, label=self.tr("appearance"))
         self._view_menu.entryconfigure(4, label=self.tr("compare_set_baseline"))
         self._view_menu.entryconfigure(self._evidence_menu_index, label=self.tr("evidence_preview"))
+        self._view_menu.entryconfigure(self._http_tcp_menu_index, label=self.tr("http_tcp_open"))
         self._view_menu.entryconfigure(self._preview_menu_index, label=self.tr("preview_menu"))
         self._view_menu.entryconfigure(self._reset_layout_menu_index, label=self.tr("reset_traffic_layout"))
         for index, (key, preview) in enumerate(self._traffic_previews.items()):
@@ -783,13 +797,15 @@ class WireSiftApp:
             self._sync_capture_controls()
             self._render_status()
 
-    def _open_packets(self) -> None:
+    def _open_packets(self) -> PacketWindow | None:
         if self._project is None or self._close_after_copy:
-            return
+            return None
         current = self._packet_window
         if current is not None and current.window.winfo_exists():
+            current.clear_http_context()
+            current.window.deiconify()
             current.window.lift()
-            return
+            return current
         self._packet_window = PacketWindow(
             self.root, self._project.packet_archive, self._start_packet_import, lambda: self.language,
             number=lambda value: number(self.language, value), database_errors=PROJECT_ERRORS,
@@ -798,6 +814,65 @@ class WireSiftApp:
         self._packet_window.set_importing(importing or self._copy_results is not None)
         if importing:
             self._packet_window.show_notice("packets_importing")
+        return self._packet_window
+
+    def _open_http_tcp(self) -> None:
+        if self._search_job is not None and not self._apply_search():
+            return
+        exchange_id, project = self._selected_http_exchange(), self._project
+        if exchange_id is None or project is None:
+            return
+        try:
+            client_socket = project.get_http_client_socket(exchange_id)
+        except PROJECT_ERRORS:
+            self._show_notice("history_error")
+            return
+        if client_socket is None:
+            self._show_notice("http_tcp_unavailable")
+            return
+        location = self._http_history_location(exchange_id)
+        if window := self._open_packets():
+            self._show_notice(None)
+            window.show_http_context(exchange_id, client_socket, lambda: self._return_from_http_tcp(project, location))
+
+    def _http_history_location(self, exchange_id: int) -> _HttpHistoryLocation:
+        rows = self.history.get_children()
+        return _HttpHistoryLocation(
+            exchange_id, self.search.get(), self._status_filter.current(), self.bookmarked_only.get(),
+            tuple(self._pages), int(rows[0]) if rows else exchange_id,
+        )
+
+    def _return_from_http_tcp(self, project: Project, location: _HttpHistoryLocation) -> None:
+        if self._project is not project:
+            return
+        self._activate_preview_tab(0)
+        self.root.after_idle(self._restore_http_history, project, location)
+
+    def _restore_http_history(self, project: Project, location: _HttpHistoryLocation) -> None:
+        if self._project is not project or self._relay_active:
+            return
+        row = str(location.exchange_id)
+        if self._http_history_location(location.exchange_id) != location or not self.history.exists(row):
+            self.search.set(location.query)
+            if self._search_job is not None:
+                self.root.after_cancel(self._search_job)
+                self._search_job = None
+            self._status_filter.current(location.status_index)
+            self.bookmarked_only.set(location.bookmarked_only)
+            self._pages = list(location.pages)
+            refreshed = self._refresh_history()
+            # New records can have moved the original latest page. Anchor it to the old first row.
+            if refreshed and not self.history.exists(row) and self._pages == [None] and location.first_id < (1 << 63) - 1:
+                self._pages.append(location.first_id + 1)
+                refreshed = self._refresh_history()
+            if not refreshed or not self.history.exists(row):
+                self.history.selection_remove(*self.history.selection())
+                if refreshed:
+                    self._show_notice("http_tcp_exchange_unavailable")
+                self._search_entry.focus_force()
+                return
+        self._return_to_history_selection(project, row)
+        self.history.focus_force()
 
     def _start_packet_import(self, source: Path) -> None:
         window, path = self._packet_window, self._path
@@ -1312,6 +1387,7 @@ class WireSiftApp:
         label = self.tr("compare_with_baseline") if base is None else self.tr("compare_with_id", id=str(base))
         self._view_menu.entryconfigure(5, label=label, state="normal" if can_compare else "disabled")
         self._view_menu.entryconfigure(self._evidence_menu_index, state="normal" if selected is not None else "disabled")
+        self._view_menu.entryconfigure(self._http_tcp_menu_index, state="normal" if selected is not None else "disabled")
 
     def _set_comparison_base(self, _event: tk.Event | None = None) -> str:
         if (selected := self._selected_http_exchange()) is not None:

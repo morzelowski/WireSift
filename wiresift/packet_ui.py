@@ -13,7 +13,10 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from .l10n import translate
-from .packet_archive import ImportSummary, PacketArchive, PacketRow, TcpEndpointPair, _QUERY_LENGTH
+from .model import HttpClientSocket
+from .packet_archive import (
+    HTTP_CLIENT_OPENING_LIMIT, ImportSummary, PacketArchive, PacketRow, TcpEndpointPair, _QUERY_LENGTH,
+)
 from .tcp_reconstruction import reconstruction_available
 from .tcp_stream_ui import TcpStreamWindow
 
@@ -36,6 +39,13 @@ class _PairView:
     previous_search: str
     previous_cursors: tuple[int | None, ...]
     previous_frame: str
+
+
+@dataclass(frozen=True, slots=True)
+class _HttpContext:
+    exchange_id: int
+    socket: HttpClientSocket
+    return_to_http: Callable[[], None]
 
 
 class PacketWindow:
@@ -69,6 +79,9 @@ class PacketWindow:
         self._packet_rows: dict[str, PacketRow] = {}
         self._active_source: ImportSummary | None = None
         self._pair_view: _PairView | None = None
+        self._http_context: _HttpContext | None = None
+        self._http_candidates: list[PacketRow] = []
+        self._http_pair_view: _PairView | None = None
         self._build()
         self.retranslate()
         self.refresh()
@@ -80,7 +93,7 @@ class PacketWindow:
         root = ttk.Frame(self.window, padding=12)
         root.pack(fill=tk.BOTH, expand=True)
         root.grid_columnconfigure(0, weight=1)
-        root.grid_rowconfigure(2, weight=1)
+        root.grid_rowconfigure(3, weight=1)
 
         actions = ttk.Frame(root)
         actions.grid(row=0, column=0, sticky="ew", pady=(0, 8))
@@ -90,15 +103,33 @@ class PacketWindow:
         self._close_button = ttk.Button(actions, command=self.window.destroy)
         self._close_button.pack(side=tk.RIGHT)
         self._stream_button.pack(side=tk.RIGHT, padx=(0, 6))
+        self._http_panel = ttk.Frame(root)
+        self._http_panel.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        self._http_panel.grid_remove()
+        self._http_panel.columnconfigure(1, weight=1)
+        self._http_label = ttk.Label(self._http_panel)
+        self._http_label.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 4))
+        self._http_find = ttk.Button(self._http_panel, command=self._find_http_opening, name="find_opening")
+        self._http_find.grid(row=1, column=0, sticky="w")
+        self._http_back = ttk.Button(self._http_panel, command=self._return_to_http, name="back_to_http")
+        self._http_back.grid(row=1, column=2, sticky="e")
+        self._http_picker = ttk.Frame(self._http_panel)
+        self._http_picker.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(5, 0))
+        self._http_picker.grid_remove()
+        self._http_picker.columnconfigure(1, weight=1)
+        self._http_picker_label = ttk.Label(self._http_picker)
+        self._http_picker_label.grid(row=0, column=0, sticky="w")
+        self._http_choices = ttk.Combobox(self._http_picker, state="readonly", name="candidate_openings")
+        self._http_choices.grid(row=0, column=1, sticky="ew", padx=6)
+        self._http_open_choice = ttk.Button(self._http_picker, command=self._open_http_choice, name="open_candidate")
+        self._http_open_choice.grid(row=0, column=2, sticky="e")
         self._notice_label = ttk.Label(root)
-        self._notice_label.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        self._notice_label.grid(row=2, column=0, sticky="ew", pady=(0, 8))
         self._notice_label.grid_remove()
-        root.bind(
-            "<Configure>", lambda event: self._notice_label.configure(wraplength=max(1, event.width - 28)),
-        )
+        root.bind("<Configure>", self._wrap_header)
 
         panes = ttk.Panedwindow(root, orient=tk.HORIZONTAL)
-        panes.grid(row=2, column=0, sticky="nsew")
+        panes.grid(row=3, column=0, sticky="nsew")
         self._source_panel = ttk.LabelFrame(panes, padding=(6, 4))
         self._packet_panel = ttk.LabelFrame(panes, padding=(8, 4))
         panes.add(self._source_panel, weight=0)
@@ -107,6 +138,8 @@ class PacketWindow:
         self._source_panel.rowconfigure(0, weight=1)
         self.source_tree = self._tree(self._source_panel, _SOURCE_COLUMNS, (165, 70), 0)
         self.source_tree.bind("<<TreeviewSelect>>", lambda _event: self._source_selected())
+        self.source_tree.bind("<Return>", self._find_http_opening_from_source)
+        self.source_tree.bind("<KP_Enter>", self._find_http_opening_from_source)
         self._source_newer, self._source_older = self._pager(
             self._source_panel, 1, self._newer_sources, self._older_sources,
         )
@@ -206,6 +239,9 @@ class PacketWindow:
             (self._packet_older, "older"),
             (self._endpoint_button, "packets_find_source"),
             (self._stream_button, "tcp_stream_open"),
+            (self._http_find, "http_tcp_find"),
+            (self._http_back, "http_tcp_back"),
+            (self._http_open_choice, "http_tcp_open_candidate"),
         ):
             widget.configure(text=self._tr(key))
         for tree, columns in ((self.source_tree, _SOURCE_COLUMNS), (self.packet_tree, _PACKET_COLUMNS)):
@@ -220,6 +256,118 @@ class PacketWindow:
         self._refresh_summary()
         self._packet_selected()
         self._label_newer_packet()
+        self._render_http_context()
+
+    def _wrap_header(self, event: tk.Event) -> None:
+        width = max(1, event.width - 28)
+        self._notice_label.configure(wraplength=width)
+        self._http_label.configure(wraplength=width)
+
+    def show_http_context(self, exchange_id: int, client_socket: HttpClientSocket, on_return: Callable[[], None]) -> None:
+        self._close_tcp_stream()
+        self._http_context = _HttpContext(exchange_id, client_socket, on_return)
+        self._http_panel.grid()
+        self._render_http_context()
+        if self._notice is None:
+            self.show_notice("http_tcp_select_capture")
+        (self.import_button if self._active_source is None else self.source_tree).focus_force()
+
+    def clear_http_context(self) -> None:
+        if self._http_context is not None:
+            self._close_tcp_stream()
+            self._http_context = None
+            self._http_panel.grid_remove()
+            self._clear_http_results()
+            if self._http_pair_view is not None and self._pair_view is self._http_pair_view:
+                self._clear_pair_view(discard_on_error=True)
+            self._http_pair_view = None
+
+    def _render_http_context(self) -> None:
+        if context := self._http_context:
+            self._http_label.configure(text=self._tr(
+                "http_tcp_context", id=str(context.exchange_id), client=context.socket.client_endpoint,
+                listener=context.socket.listener_endpoint, time=self._time(context.socket.accepted_ns),
+            ))
+        self._http_find.configure(state=tk.NORMAL if self._active_source is not None else tk.DISABLED)
+        self._render_http_choices()
+
+    def _render_http_choices(self) -> None:
+        if not self._http_candidates:
+            self._http_picker.grid_remove()
+            return
+        selected = self._http_choices.current()
+        label = self._tr("packets_frame")
+        if len(self._http_candidates) == HTTP_CLIENT_OPENING_LIMIT:
+            label = self._tr("http_tcp_bounded", count=self._number(HTTP_CLIENT_OPENING_LIMIT))
+        self._http_picker_label.configure(text=label)
+        self._http_choices.configure(values=tuple(
+            self._tr("http_tcp_choice", frame=str(row.id), time=self._time(row.timestamp_ns).rsplit("T", 1)[-1],
+                     section=self._number(row.section), interface=self._number(row.interface_id))
+            for row in self._http_candidates
+        ))
+        self._http_choices.current(max(0, selected))
+        self._http_picker.grid()
+
+    def _clear_http_results(self) -> None:
+        self._http_candidates.clear()
+        self._http_choices.set("")
+        self._render_http_choices()
+        if self._notice is not None:
+            key = self._notice[0]
+            if key.startswith("http_tcp_") or key == "tcp_stream_engine_required":
+                self.show_notice()
+
+    def _return_to_http(self) -> None:
+        if context := self._http_context:
+            self._close_tcp_stream()
+            self.window.withdraw()
+            context.return_to_http()
+
+    def _find_http_opening_from_source(self, _event: tk.Event) -> str | None:
+        if self._http_context is None:
+            return None
+        self._find_http_opening()
+        return "break"
+
+    def _find_http_opening(self) -> None:
+        context, source = self._http_context, self._active_source
+        if context is None or source is None:
+            return
+        self._clear_http_results()
+        socket = context.socket
+        try:
+            rows = self._archive.http_client_openings(
+                source.source_id, socket.client_endpoint, socket.listener_endpoint, socket.accepted_ns,
+            )
+        except self._database_errors:
+            self.show_notice("history_error")
+            return
+        if not rows:
+            self.show_notice("http_tcp_no_opening")
+        elif len(rows) > 1:
+            self._http_candidates = rows
+            self._render_http_choices()
+            self.show_notice("http_tcp_multiple")
+            self._http_choices.focus_set()
+        else:
+            self._show_http_opening(context.socket, source, rows[0])
+
+    def _open_http_choice(self) -> None:
+        index = self._http_choices.current()
+        context, source = self._http_context, self._active_source
+        if context is not None and source is not None and 0 <= index < len(self._http_candidates):
+            self._show_http_opening(context.socket, source, self._http_candidates[index])
+
+    def _show_http_opening(self, socket: HttpClientSocket, source: ImportSummary, row: PacketRow) -> None:
+        pair = TcpEndpointPair(row.section, row.interface_id, socket.client_endpoint, socket.listener_endpoint)
+        previous = self._pair_view
+        if self._jump_tcp_frame(source, pair, row.id, force_pair=True):
+            self._close_tcp_stream()
+            if self._pair_view is not previous:
+                self._http_pair_view = self._pair_view
+            self.show_notice("http_tcp_candidate", frame=str(row.id))
+        else:
+            self.show_notice("history_error")
 
     def show_notice(self, key: str | None = None, **values: str) -> None:
         if self.window.winfo_exists():
@@ -277,7 +425,12 @@ class PacketWindow:
             return
         if self._pair_view is not None:
             self._restore_search(self._pair_view)
+        if self._http_context is not None:
+            self._close_tcp_stream()
         self._active_source = summary
+        self._http_pair_view = None
+        self._clear_http_results()
+        self._render_http_context()
         self._packet_cursors[:] = [None]
         self._packet_jump = None
         self._label_newer_packet()
@@ -518,6 +671,10 @@ class PacketWindow:
             self.apply_search()
             self.search_entry.focus_set()
 
+    def _close_tcp_stream(self) -> None:
+        if stream := self.window.children.get("tcp_stream"):
+            stream.destroy()
+
     def _open_tcp_stream(self, _event=None) -> str:
         source, packet = self._active_source, self._selected_packet()
         if source is None or packet is None or packet.source_endpoint is None or packet.destination_endpoint is None:
@@ -529,12 +686,17 @@ class PacketWindow:
             self.show_notice("tcp_stream_engine_required")
             return "break"
         name = self.window.winfo_name()
+        http_context = self._http_context
         filename = filedialog.askopenfilename(
             parent=self.window, title=self._tr("tcp_stream_choose"),
             filetypes=((self._tr("packets_capture_file_type"), ("*.pcap", "*.pcapng")),
                        (self._tr("all_files"), "*")),
         )
-        if not filename or self._parent.children.get(name) is not self.window or "tcp_stream" in self.window.children:
+        if (
+            not filename or self._parent.children.get(name) is not self.window or self.window.state() == "withdrawn"
+            or self._http_context is not http_context or self._active_source != source or self._selected_packet() != packet
+            or "tcp_stream" in self.window.children
+        ):
             return "break"
         self.show_notice()
         pair = TcpEndpointPair(packet.section, packet.interface_id, packet.source_endpoint, packet.destination_endpoint)
@@ -545,11 +707,11 @@ class PacketWindow:
         )
         return "break"
 
-    def _jump_tcp_frame(self, source: ImportSummary, pair: TcpEndpointPair, frame: int) -> bool:
+    def _jump_tcp_frame(self, source: ImportSummary, pair: TcpEndpointPair, frame: int, *, force_pair: bool = False) -> bool:
         if self._active_source != source:
             return False
         selected = str(frame)
-        if selected not in self._packet_rows:
+        if selected not in self._packet_rows or (force_pair and (self._pair_view is None or self._pair_view.pair != pair)):
             rows = self._read_packet_page("", frame + 1, pair)
             if not rows or rows[0].id != frame:
                 return False
@@ -600,16 +762,16 @@ class PacketWindow:
         self._query = view.previous_query
         self.search.set(view.previous_search)
 
-    def _clear_pair_view(self, _event=None) -> str | None:
+    def _clear_pair_view(self, _event=None, *, discard_on_error: bool = False) -> str | None:
         view = self._pair_view
         if view is None:
             return None
         rows = self._read_packet_page(view.previous_query, view.previous_cursors[-1], None)
-        if rows is not None:
+        if rows is not None or discard_on_error:
             self._restore_search(view)
             self._packet_cursors[:] = view.previous_cursors
             self._packet_jump = None
-            self._render_packet_page(rows, view.previous_frame)
+            self._render_packet_page(rows or [], view.previous_frame)
             self._refresh_summary()
             self.packet_tree.focus_set()
         return "break"

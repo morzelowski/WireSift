@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import TCPServer
 from urllib.parse import urlsplit
 
-from .model import Exchange, TlsMetadata
+from .model import Exchange, HttpClientSocket, TlsMetadata
 
 
 PREVIEW_LIMIT = 16 * 1024
@@ -237,6 +237,7 @@ class _Upstream(HTTPConnection):
 @dataclass
 class _ActiveConnection:
     deadline: float
+    accepted_ns: int
     upstream: socket.socket | None = None
     failed: bool = False
     tls_failed: bool = False
@@ -246,6 +247,7 @@ class _ActiveConnection:
 class _QueuedConnection:
     request: socket.socket
     address: tuple[str, int]
+    accepted_ns: int
     deadline: float
     queue_deadline: float
 
@@ -318,13 +320,14 @@ class _Server(HTTPServer):
                 self._tls_failed += 1
 
     def process_request(self, request: socket.socket, client_address: tuple[str, int]) -> None:
+        accepted_ns = time.time_ns()
         with self._wake_workers:
             now = time.monotonic()
             self._discard_pending_locked(now)
             if len(self._active) + len(self._pending) < self._admission_limit:
                 deadline = now + CONNECTION_LIFETIME
                 self._pending.append(_QueuedConnection(
-                    request, client_address, deadline, min(deadline, now + self._queue_timeout),
+                    request, client_address, accepted_ns, deadline, min(deadline, now + self._queue_timeout),
                 ))
                 self._wake_workers.notify()
                 return
@@ -342,7 +345,7 @@ class _Server(HTTPServer):
                     continue
                 job = self._pending.popleft()
                 request = job.request
-                self._active[request] = _ActiveConnection(job.deadline)
+                self._active[request] = _ActiveConnection(job.deadline, job.accepted_ns)
             try:
                 request.settimeout(IDLE_TIMEOUT)
                 self.finish_request(request, job.address)
@@ -365,6 +368,15 @@ class _Server(HTTPServer):
 
     def handle_error(self, request: socket.socket, client_address: tuple[str, int]) -> None:
         self.report_failure(request)
+
+    def client_socket(self, request: socket.socket, address: tuple[str, int]) -> HttpClientSocket | None:
+        with self._lock:
+            accepted_ns = self._active[request].accepted_ns
+        if not 0 < accepted_ns < 1 << 63:
+            return None
+        client_host, client_port = address
+        listener_host, listener_port = self.server_address
+        return HttpClientSocket(f"{client_host}:{client_port}", f"{listener_host}:{listener_port}", accepted_ns)
 
     def track_upstream(self, request: socket.socket, upstream: socket.socket) -> None:
         with self._lock:
@@ -519,6 +531,7 @@ class _Handler(BaseHTTPRequestHandler):
                     request_bytes=length or 0,
                     response_bytes=response_size,
                     tls=upstream.tls,
+                    client_socket=self.server.client_socket(self.connection, self.client_address),
                 ))
         except _Problem as error:
             self._report_problem(error.status, response_started)

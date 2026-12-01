@@ -11,6 +11,7 @@
 
 - Assign a product researcher to compare documented diagnostic workflows across multiple tools and check their equivalents against the running application and tests. Maintain [the feature matrix](docs/feature-matrix.md) with user-facing outcomes, acceptance criteria, release priorities, and platform evidence. A survey result can identify a gap. Runtime evidence determines feature status.
 - Assign a dedicated GUI architect to guide workspace navigation, visual design, panel behavior, keyboard operation, and accessibility. Prototype substantial toolkit and interaction changes with existing project data and use the findings to review desktop changes. Keep this role separate from the independent quality reviewer.
+- Use familiar traffic-workbench interactions and WireSift’s own visual design. Keep the history table and message inspector together, offer resizable and detachable panes, and preserve the selected record, filters, and keyboard focus when users move between related views.
 
 ## Commercial release gate
 

@@ -2,19 +2,20 @@ import json
 import os
 import sqlite3
 from collections.abc import Sequence
+from ipaddress import ip_address
 from itertools import chain
 from pathlib import Path
 
 from . import project_cipher
 from .model import (
-    HTTP_METHODS, Annotation, Exchange, HistoryRow, HttpExchangeMetrics, HttpExchangePreview, HttpMessagePreview,
-    RelayConnection, RelayRow, TlsMetadata,
+    HTTP_METHODS, Annotation, Exchange, HistoryRow, HttpClientSocket, HttpExchangeMetrics,
+    HttpExchangePreview, HttpMessagePreview, RelayConnection, RelayRow, TlsMetadata,
 )
 from .packet_archive import PacketArchive
 from .project_cipher import ENCRYPTED_PROJECT_SUFFIX, ProjectEncryptionUnavailable, ProjectUnlockError
 
 APPLICATION_ID = 0x57534946  # WSIF
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 HISTORY_PAGE_SIZE = 500
 NOTE_LIMIT = 4096
 PROJECT_ERRORS = (OSError, sqlite3.Error, ValueError, *project_cipher.SQLCIPHER_ERRORS)
@@ -34,7 +35,9 @@ _TLS_EXCHANGE_COLUMNS = {
     "tls_peer_sha256": "TEXT",
     "tls_not_after_ns": "INTEGER",
 }
-_EXCHANGE_COLUMN_NAMES = (*_BASE_EXCHANGE_COLUMNS, *_TLS_EXCHANGE_COLUMNS)
+_HTTP_CLIENT_SOCKET_COLUMNS = {"client_endpoint": "TEXT", "listener_endpoint": "TEXT", "accepted_ns": "INTEGER"}
+_EXCHANGE_CONTENT_COLUMNS = ", ".join((*_BASE_EXCHANGE_COLUMNS, *_TLS_EXCHANGE_COLUMNS))
+_EXCHANGE_COLUMN_NAMES = (*_BASE_EXCHANGE_COLUMNS, *_TLS_EXCHANGE_COLUMNS, *_HTTP_CLIENT_SOCKET_COLUMNS)
 _EXCHANGE_COLUMNS = ", ".join(_EXCHANGE_COLUMN_NAMES)
 _INSERT_EXCHANGE_PREFIX = f"INSERT INTO exchanges ({_EXCHANGE_COLUMNS}) VALUES "
 _EXCHANGE_PLACEHOLDERS = f"({', '.join('?' for _ in _EXCHANGE_COLUMN_NAMES)})"
@@ -43,6 +46,15 @@ _INSERT_EXCHANGE_GROUPS = tuple(
     _INSERT_EXCHANGE_PREFIX + ", ".join([_EXCHANGE_PLACEHOLDERS] * size)
     for size in range(1, _SQL_BATCH_LIMIT + 1)
 )
+# A bracketed IPv6 endpoint with a port is at most 47 ASCII characters, using up to 94 bytes in UTF-16.
+# Bound the raw bytes so malformed text can be rejected without a SQLite row decoding error.
+_HTTP_CLIENT_SOCKET_PROJECTION = """
+    CASE WHEN typeof(client_endpoint) = 'text' AND length(CAST(client_endpoint AS BLOB)) <= 94
+         THEN CAST(client_endpoint AS BLOB) END AS client_endpoint,
+    CASE WHEN typeof(listener_endpoint) = 'text' AND length(CAST(listener_endpoint AS BLOB)) <= 94
+         THEN CAST(listener_endpoint AS BLOB) END AS listener_endpoint,
+    CASE WHEN typeof(accepted_ns) = 'integer' AND accepted_ns > 0 THEN accepted_ns END AS accepted_ns
+"""
 
 _RELAY_METADATA_COLUMNS = """
     started_ns, duration_ns, client_endpoint, upstream_endpoint,
@@ -119,6 +131,7 @@ class Project:
             journal_mode = self._db.execute("PRAGMA journal_mode = WAL").fetchone()[0]
             if journal_mode != "wal":
                 raise sqlite3.OperationalError("Could not enable the project write-ahead log")
+            self._text_encoding = self._db.execute("PRAGMA encoding").fetchone()[0]
             self._db.create_function("casefold", 1, str.casefold, deterministic=True)
         except BaseException:
             self._db.close()
@@ -145,7 +158,8 @@ class Project:
             """)
             self._create_relay_table()
             self._create_annotation_table()
-            self._add_tls_columns()
+            self._add_exchange_columns(_TLS_EXCHANGE_COLUMNS)
+            self._add_exchange_columns(_HTTP_CLIENT_SOCKET_COLUMNS)
             self.packet_archive.initialize()
             self._db.execute(f"PRAGMA application_id = {APPLICATION_ID}")
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -180,8 +194,8 @@ class Project:
             CREATE INDEX bookmarked_exchanges ON exchange_annotations(exchange_id) WHERE bookmarked = 1
         """)
 
-    def _add_tls_columns(self) -> None:
-        for column, declared_type in _TLS_EXCHANGE_COLUMNS.items():
+    def _add_exchange_columns(self, columns: dict[str, str]) -> None:
+        for column, declared_type in columns.items():
             self._db.execute(f"ALTER TABLE exchanges ADD COLUMN {column} {declared_type}")
 
     def _open_existing(self) -> None:
@@ -209,14 +223,17 @@ class Project:
             else:
                 self._db.execute("SELECT exchange_id, note, bookmarked FROM exchange_annotations LIMIT 0")
             if version < 4:
-                self._add_tls_columns()
+                self._add_exchange_columns(_TLS_EXCHANGE_COLUMNS)
             else:
-                self._db.execute(f"SELECT id, {_EXCHANGE_COLUMNS} FROM exchanges LIMIT 0")
+                self._db.execute(f"SELECT id, {_EXCHANGE_CONTENT_COLUMNS} FROM exchanges LIMIT 0")
+            self._add_exchange_columns(_HTTP_CLIENT_SOCKET_COLUMNS)
             if version < 5:
                 self.packet_archive.initialize()
             else:
                 self.packet_archive.validate()
-                self.packet_archive.add_tcp_pair_index()
+                if version < 6:
+                    self.packet_archive.add_tcp_pair_index()
+                self.packet_archive.add_http_opening_index()
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def append(self, exchange: Exchange) -> int:
@@ -283,7 +300,8 @@ class Project:
 
     def get(self, exchange_id: int) -> Exchange | None:
         row = self._db.execute(
-            f"SELECT {_EXCHANGE_COLUMNS} FROM exchanges WHERE id = ?", (exchange_id,)
+            f"SELECT {_EXCHANGE_CONTENT_COLUMNS}, {_HTTP_CLIENT_SOCKET_PROJECTION} FROM exchanges WHERE id = ?",
+            (exchange_id,),
         ).fetchone()
         if row is None:
             return None
@@ -308,7 +326,15 @@ class Project:
             request_bytes=row["request_bytes"],
             response_bytes=row["response_bytes"],
             tls=tls,
+            client_socket=_http_client_socket(row, self._text_encoding),
         )
+
+    def get_http_client_socket(self, exchange_id: int) -> HttpClientSocket | None:
+        """Find recorded client socket metadata without loading the HTTP messages."""
+        row = self._db.execute(
+            f"SELECT {_HTTP_CLIENT_SOCKET_PROJECTION} FROM exchanges WHERE id = ?", (exchange_id,),
+        ).fetchone()
+        return _http_client_socket(row, self._text_encoding) if row is not None else None
 
     def get_exchange_preview(self, exchange_id: int) -> HttpExchangePreview | None:
         """Fetch bounded inspector fields without loading the complete stored messages."""
@@ -452,6 +478,12 @@ def _exchange_values(exchange: Exchange) -> tuple[int | str | bytes | None, ...]
         if tls is None
         else (tls.protocol, tls.cipher, tls.peer_sha256, tls.not_after_ns)
     )
+    socket = exchange.client_socket
+    socket_values = (
+        (None, None, None)
+        if socket is None
+        else (socket.client_endpoint, socket.listener_endpoint, socket.accepted_ns)
+    )
     return (
         exchange.started_ns,
         exchange.duration_ns,
@@ -465,7 +497,36 @@ def _exchange_values(exchange: Exchange) -> tuple[int | str | bytes | None, ...]
         exchange.request_bytes,
         exchange.response_bytes,
         *tls_values,
+        *socket_values,
     )
+
+
+def _http_client_socket(row: sqlite3.Row, encoding: str) -> HttpClientSocket | None:
+    peer, listener, accepted_ns = (row[column] for column in _HTTP_CLIENT_SOCKET_COLUMNS)
+    if peer is None or listener is None or accepted_ns is None:
+        return None
+    try:
+        client_endpoint, listener_endpoint = peer.decode(encoding), listener.decode(encoding)
+    except UnicodeDecodeError:
+        return None
+    if not (_is_canonical_endpoint(client_endpoint) and _is_canonical_endpoint(listener_endpoint)):
+        return None
+    return HttpClientSocket(client_endpoint, listener_endpoint, accepted_ns)
+
+
+def _is_canonical_endpoint(value: str) -> bool:
+    host, _, digits = value.rpartition(":")
+    if "%" in host or not (digits.isascii() and digits.isdecimal()):
+        return False
+    port = int(digits)
+    if not 1 <= port <= 65535:
+        return False
+    try:
+        address = ip_address(host.removeprefix("[").removesuffix("]"))
+    except ValueError:
+        return False
+    endpoint = f"[{address}]:{port}" if address.version == 6 else f"{address}:{port}"
+    return value == endpoint
 
 
 def _relay_fields(row: sqlite3.Row) -> dict:

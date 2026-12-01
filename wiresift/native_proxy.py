@@ -6,7 +6,7 @@ import threading
 from collections.abc import Callable
 from os import PathLike
 
-from .model import Exchange, TlsMetadata
+from .model import Exchange, HttpClientSocket, TlsMetadata
 from .proxy import TrustAnchorError, _parse_origin
 
 
@@ -73,9 +73,17 @@ class NativeProxy:
             self._listener = self._reader = None
 
     def _receive(self, listener) -> None:
-        while (record := listener.receive()) is not None:
-            started, duration, method, url, status, request_headers, response_headers, request, response, sent, received, tls = record
+        receive = getattr(listener, "receive_with_socket", listener.receive)
+        while (record := receive()) is not None:
+            if len(record) == 12:
+                # Previously packaged native listeners do not report the accepted socket.
+                record = (*record, None)
+            (
+                started, duration, method, url, status, request_headers, response_headers,
+                request, response, sent, received, tls, client_socket,
+            ) = record
             self._record(Exchange(
                 started, duration, method, url, status, tuple(request_headers), tuple(response_headers),
                 request, response, sent, received, TlsMetadata(*tls) if tls else None,
+                HttpClientSocket(*client_socket) if client_socket is not None else None,
             ))

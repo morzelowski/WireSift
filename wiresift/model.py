@@ -12,6 +12,13 @@ class TlsMetadata:
 
 
 @dataclass(frozen=True, slots=True)
+class HttpClientSocket:
+    client_endpoint: str
+    listener_endpoint: str
+    accepted_ns: int
+
+
+@dataclass(frozen=True, slots=True)
 class Exchange:
     started_ns: int
     duration_ns: int
@@ -25,6 +32,7 @@ class Exchange:
     request_bytes: int
     response_bytes: int
     tls: TlsMetadata | None = None
+    client_socket: HttpClientSocket | None = None
 
 
 @dataclass(frozen=True, slots=True)

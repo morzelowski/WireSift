@@ -4,12 +4,18 @@ import hashlib
 import os
 import socket
 import ssl
+import sys
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from http.client import HTTPConnection
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from tests.http_fixture import (
     REQUEST_BODY,
@@ -21,8 +27,26 @@ from tests.http_fixture import (
 )
 from tests.tls_fixture import local_tls_material, openssl_path, serve_tls_origin
 from wiresift.capture import CaptureSession
+from wiresift.model import HttpClientSocket
+from wiresift.native_proxy import NativeProxy
 from wiresift.project import Project, ProjectEncryptionUnavailable
 from wiresift.project_cipher import require_sqlcipher
+
+
+class NativeCaptureBridgeTests(unittest.TestCase):
+    def test_legacy_native_records_leave_client_socket_unavailable(self):
+        records = []
+        legacy_module = SimpleNamespace(Listener=object)
+        with patch.dict(sys.modules, {"wiresift._native_capture": legacy_module}):
+            proxy = NativeProxy("http://127.0.0.1:8080", records.append)
+        legacy_record = (
+            1, 2, "GET", "http://127.0.0.1:8080/fixture", 200,
+            [("Host", "127.0.0.1:8080")], [], b"", b"fixture", 0, 7, None,
+        )
+        proxy._receive(SimpleNamespace(receive=iter((legacy_record, None)).__next__))
+        (exchange,) = records
+        self.assertEqual(exchange.response_preview, b"fixture")
+        self.assertIsNone(exchange.client_socket)
 
 
 @unittest.skipUnless(
@@ -94,6 +118,46 @@ class NativeCaptureProjectTests(unittest.TestCase):
         with closing(Project(self.path, create=False)) as reopened:
             (record,) = reopened.history()
             self.assert_exchange(reopened.get(record.id), origin)
+
+    def test_native_listener_preserves_legacy_receive_tuple(self):
+        from wiresift._native_capture import Listener
+
+        with serve_origin() as origin, ThreadPoolExecutor(max_workers=1) as reader:
+            listener = Listener("http", "127.0.0.1", urlsplit(origin).port, 0)
+            pending = reader.submit(listener.receive)
+            try:
+                self.assertEqual(request_through_proxy(listener.port, origin), (201, RESPONSE_BODY))
+                record = pending.result(timeout=5)
+            finally:
+                listener.stop()
+
+        self.assertEqual(len(record), 12)
+        self.assertEqual(record[3], origin + REQUEST_PATH)
+        self.assertEqual(record[8], RESPONSE_BODY)
+
+    def test_native_client_socket_records_accepted_endpoints_and_persists(self):
+        with serve_origin() as origin, self.capture(origin, http_engine="rust") as (session, port):
+            before_connect = time.time_ns()
+            with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+                client.connect()
+                self.assertIsNotNone(client.sock)
+                client_host, client_port = client.sock.getsockname()
+                listener_host, listener_port = client.sock.getpeername()
+                client.request("POST", f"{origin}{REQUEST_PATH}", REQUEST_BODY)
+                with client.getresponse() as response:
+                    self.assertEqual((response.status, response.read()), (201, RESPONSE_BODY))
+            self.wait_for(lambda: session.status.saved == 1, "The exchange was not saved")
+
+        with closing(Project(self.path, create=False)) as reopened:
+            (record,) = reopened.history()
+            exchange = reopened.get(record.id)
+            self.assert_exchange(exchange, origin)
+            accepted = exchange.client_socket
+            self.assertIsInstance(accepted, HttpClientSocket)
+            self.assertEqual(accepted.client_endpoint, f"{client_host}:{client_port}")
+            self.assertEqual(accepted.listener_endpoint, f"{listener_host}:{listener_port}")
+            self.assertLessEqual(before_connect, accepted.accepted_ns)
+            self.assertLessEqual(accepted.accepted_ns, exchange.started_ns)
 
     def test_native_and_python_capture_share_an_encrypted_project(self):
         try:

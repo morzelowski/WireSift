@@ -15,7 +15,9 @@ from threading import Barrier
 from unittest.mock import patch
 
 from tests.test_pcap import ipv4, pcap_header, pcap_record
-from wiresift.model import Annotation, Exchange, HttpExchangePreview, HttpMessagePreview, RelayConnection, TlsMetadata
+from wiresift.model import (
+    Annotation, Exchange, HttpClientSocket, HttpExchangePreview, HttpMessagePreview, RelayConnection, TlsMetadata,
+)
 from wiresift.packet_archive import PacketArchive, TcpEndpointPair
 from wiresift.project import APPLICATION_ID, NOTE_LIMIT, SCHEMA_VERSION, Project, ProjectFormatError
 
@@ -55,6 +57,14 @@ TLS = TlsMetadata(
     not_after_ns=1_900_000_000_000_000_000,
 )
 
+CLIENT_SOCKET = HttpClientSocket("127.0.0.1:61000", "127.0.0.1:8000", EXCHANGE.started_ns + 1)
+
+
+def drop_http_socket_schema(database: sqlite3.Connection) -> None:
+    for column in ("client_endpoint", "listener_endpoint", "accepted_ns"):
+        database.execute(f"ALTER TABLE exchanges DROP COLUMN {column}")
+    database.execute("DROP INDEX offline_packets_http_opening")
+
 
 class ProjectTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -76,6 +86,61 @@ class ProjectTest(unittest.TestCase):
             self.assertEqual(reopened.history(before_id=second)[0].id, first)
             self.assertEqual(reopened.history("missing"), [])
             self.assertIsNone(reopened.get(0))
+
+    def test_client_socket_round_trips_and_metadata_read_loads_only_three_fields(self) -> None:
+        ipv4 = replace(EXCHANGE, client_socket=CLIENT_SOCKET)
+        ipv6 = replace(EXCHANGE, client_socket=HttpClientSocket("[::1]:61000", "[::1]:8000", 2**63 - 1))
+        with closing(Project(self.path)) as project:
+            first = project.append(ipv4)
+            project.append_http_batch([ipv6, EXCHANGE])
+            absent, second, _ = project.history()
+
+        with closing(Project(self.path, create=False)) as reopened:
+            read_columns = set()
+
+            def authorize(action, table, column, _database, _trigger):
+                if action == sqlite3.SQLITE_READ and table == "exchanges":
+                    read_columns.add(column)
+                return sqlite3.SQLITE_OK
+
+            reopened._db.set_authorizer(authorize)
+            self.assertEqual(reopened.get_http_client_socket(first), ipv4.client_socket)
+            self.assertEqual(reopened.get_http_client_socket(second.id), ipv6.client_socket)
+            self.assertIsNone(reopened.get_http_client_socket(absent.id))
+            self.assertIsNone(reopened.get_http_client_socket(-1))
+            self.assertEqual(read_columns, {"id", "client_endpoint", "listener_endpoint", "accepted_ns"})
+            self.assertEqual(reopened.get(first), ipv4)
+            self.assertEqual(reopened.get(second.id), ipv6)
+            self.assertEqual(reopened.get(absent.id), EXCHANGE)
+
+    def test_incomplete_or_malformed_client_socket_keeps_the_http_exchange_readable(self) -> None:
+        with closing(Project(self.path)) as project:
+            record_id = project.append(replace(EXCHANGE, client_socket=CLIENT_SOCKET))
+            for case, client, listener, accepted in (
+                ("partial", None, CLIENT_SOCKET.listener_endpoint, CLIENT_SOCKET.accepted_ns),
+                ("hostname", "localhost:61000", CLIENT_SOCKET.listener_endpoint, CLIENT_SOCKET.accepted_ns),
+                ("zone", "[::1%loopback]:61000", CLIENT_SOCKET.listener_endpoint, CLIENT_SOCKET.accepted_ns),
+                ("noncanonical IPv6", "[0:0:0:0:0:0:0:1]:61000", CLIENT_SOCKET.listener_endpoint,
+                 CLIENT_SOCKET.accepted_ns),
+                ("noncanonical port", "127.0.0.1:061000", CLIENT_SOCKET.listener_endpoint,
+                 CLIENT_SOCKET.accepted_ns),
+                ("large endpoint", CLIENT_SOCKET.client_endpoint, "x" * (128 * 1024), CLIENT_SOCKET.accepted_ns),
+                ("invalid port", CLIENT_SOCKET.client_endpoint, "127.0.0.1:65536", CLIENT_SOCKET.accepted_ns),
+                ("invalid timestamp", CLIENT_SOCKET.client_endpoint, CLIENT_SOCKET.listener_endpoint, 0),
+                ("noninteger timestamp", CLIENT_SOCKET.client_endpoint, CLIENT_SOCKET.listener_endpoint, 2.5),
+            ):
+                with self.subTest(case=case):
+                    project._db.execute(
+                        "UPDATE exchanges SET client_endpoint = ?, listener_endpoint = ?, accepted_ns = ? WHERE id = ?",
+                        (client, listener, accepted, record_id),
+                    )
+                    self.assertIsNone(project.get_http_client_socket(record_id))
+                    self.assertEqual(project.get(record_id), EXCHANGE)
+            project._db.execute(
+                "UPDATE exchanges SET client_endpoint = CAST(x'ff' AS TEXT), accepted_ns = 1 WHERE id = ?", (record_id,),
+            )
+            self.assertIsNone(project.get_http_client_socket(record_id))
+            self.assertEqual(project.get(record_id), EXCHANGE)
 
     def test_exchange_preview_preserves_recorded_fields_and_existing_tls_presence(self) -> None:
         sample = replace(EXCHANGE, request_preview=b"", response_headers=(), tls=TLS)
@@ -319,6 +384,7 @@ class ProjectTest(unittest.TestCase):
             packets = project.packet_archive.packets(source.source_id)
         with closing(sqlite3.connect(self.path)) as legacy, legacy:
             legacy.execute("DROP INDEX offline_packets_tcp_pair")
+            drop_http_socket_schema(legacy)
             legacy.execute("PRAGMA user_version = 5")
 
         add_index = PacketArchive.add_tcp_pair_index
@@ -343,6 +409,38 @@ class ProjectTest(unittest.TestCase):
             self.assertEqual(reopened.packet_archive.packets(source.source_id, pair=pair), packets)
             indexes = reopened._db.execute("PRAGMA index_list(offline_packets)").fetchall()
             self.assertIn("offline_packets_tcp_pair", [index["name"] for index in indexes])
+
+    def test_v6_migration_keeps_tcp_index_and_rolls_back_client_socket_changes_on_failure(self) -> None:
+        with closing(Project(self.path)) as project:
+            legacy_id = project.append(EXCHANGE)
+        with closing(sqlite3.connect(self.path)) as legacy, legacy:
+            drop_http_socket_schema(legacy)
+            legacy.execute("PRAGMA user_version = 6")
+
+        add_index = PacketArchive.add_http_opening_index
+
+        def fail_after_index(archive: PacketArchive) -> None:
+            add_index(archive)
+            raise sqlite3.OperationalError("synthetic migration failure")
+
+        with patch.object(PacketArchive, "add_http_opening_index", fail_after_index):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "synthetic migration failure"):
+                Project(self.path, create=False)
+        with closing(sqlite3.connect(self.path)) as legacy:
+            self.assertEqual(legacy.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertNotIn("client_endpoint", [row[1] for row in legacy.execute("PRAGMA table_info(exchanges)")])
+            indexes = {row[1] for row in legacy.execute("PRAGMA index_list(offline_packets)")}
+            self.assertIn("offline_packets_tcp_pair", indexes)
+            self.assertNotIn("offline_packets_http_opening", indexes)
+
+        with closing(Project(self.path, create=False)) as migrated:
+            self.assertEqual(migrated._db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+            self.assertEqual(migrated.get(legacy_id), EXCHANGE)
+            self.assertIsNone(migrated.get_http_client_socket(legacy_id))
+            indexes = {row["name"] for row in migrated._db.execute("PRAGMA index_list(offline_packets)")}
+            self.assertTrue({"offline_packets_tcp_pair", "offline_packets_http_opening"} <= indexes)
+            new_id = migrated.append(replace(EXCHANGE, client_socket=CLIENT_SOCKET))
+            self.assertEqual(migrated.get_http_client_socket(new_id), CLIENT_SOCKET)
 
     def test_bookmark_filter_combines_with_search_and_paginates_matching_rows(self) -> None:
         with closing(Project(self.path)) as project:

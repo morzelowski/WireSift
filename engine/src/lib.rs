@@ -154,6 +154,12 @@ fn loopback_host(host: &str) -> Option<(String, IpAddr)> {
 
 use tls::TlsMetadata;
 
+pub(crate) struct HttpClientSocket {
+    pub client_endpoint: SocketAddr,
+    pub listener_endpoint: SocketAddr,
+    pub accepted_ns: i64,
+}
+
 pub(crate) struct Exchange {
     pub started_ns: i64,
     pub duration_ns: i64,
@@ -167,6 +173,7 @@ pub(crate) struct Exchange {
     pub request_bytes: u64,
     pub response_bytes: u64,
     pub tls: Option<TlsMetadata>,
+    pub client_socket: Option<HttpClientSocket>,
 }
 
 #[derive(Default)]
@@ -188,7 +195,8 @@ impl Capture {
     pub fn start(origin: Arc<Origin>, port: u16) -> io::Result<(Self, mpsc::Receiver<Exchange>)> {
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         listener.set_nonblocking(true)?;
-        let port = listener.local_addr()?.port();
+        let listener_endpoint = listener.local_addr()?;
+        let port = listener_endpoint.port();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -203,7 +211,14 @@ impl Capture {
         let worker = thread::Builder::new()
             .name("WireSift HTTP capture".into())
             .spawn(move || {
-                runtime.block_on(accept(listener, origin, send, stopped, worker_counters));
+                runtime.block_on(accept(
+                    listener,
+                    listener_endpoint,
+                    origin,
+                    send,
+                    stopped,
+                    worker_counters,
+                ));
             })?;
         Ok((
             Self {
@@ -236,6 +251,7 @@ impl Drop for Capture {
 
 async fn accept(
     listener: TcpListener,
+    listener_endpoint: SocketAddr,
     origin: Arc<Origin>,
     send: mpsc::Sender<Exchange>,
     mut stop: oneshot::Receiver<()>,
@@ -251,7 +267,7 @@ async fn accept(
                 if result.is_err() { counters.failed.fetch_add(1, Relaxed); }
             }
             result = listener.accept() => {
-                let Ok((client, _)) = result else {
+                let Ok((client, client_endpoint)) = result else {
                     counters.failed.fetch_add(1, Relaxed);
                     // A queued peer can disconnect before accept completes.
                     tokio::select! {
@@ -259,6 +275,9 @@ async fn accept(
                         _ = tokio::time::sleep(Duration::from_millis(50)) => continue,
                     }
                 };
+                // Measure acceptance before the worker admission queue can delay the request.
+                let client_socket = checked_epoch_nanos(SystemTime::now())
+                    .map(|accepted_ns| HttpClientSocket { client_endpoint, listener_endpoint, accepted_ns });
                 if connections.len() >= CONNECTION_LIMIT {
                     counters.dropped.fetch_add(1, Relaxed);
                     continue;
@@ -269,7 +288,8 @@ async fn accept(
                         counters.dropped.fetch_add(1, Relaxed);
                         return;
                     };
-                    if timeout(LIFETIME, handle(client, &origin, &send, &counters)).await.is_err() {
+                    let exchange = handle(client, client_socket, &origin, &send, &counters);
+                    if timeout(LIFETIME, exchange).await.is_err() {
                         counters.failed.fetch_add(1, Relaxed);
                     }
                 });
@@ -281,6 +301,7 @@ async fn accept(
 
 async fn handle(
     client: TcpStream,
+    client_socket: Option<HttpClientSocket>,
     origin: &Origin,
     send: &mpsc::Sender<Exchange>,
     counters: &Counters,
@@ -352,6 +373,7 @@ async fn handle(
         Ok(mut exchange) => {
             exchange.started_ns = started_ns;
             exchange.duration_ns = nanos(started.elapsed());
+            exchange.client_socket = client_socket;
             if send.try_send(exchange).is_err() {
                 counters.event_drops.fetch_add(1, Relaxed);
             }
@@ -455,6 +477,7 @@ where
         request_bytes: request_body.total,
         response_bytes: response_body.total,
         tls,
+        client_socket: None,
     })
 }
 
@@ -579,4 +602,30 @@ fn reason(status: u16) -> &'static str {
 
 fn nanos(duration: Duration) -> i64 {
     i64::try_from(duration.as_nanos()).unwrap_or(i64::MAX)
+}
+
+fn checked_epoch_nanos(time: SystemTime) -> Option<i64> {
+    i64::try_from(time.duration_since(UNIX_EPOCH).ok()?.as_nanos()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepted_timestamp_requires_representable_epoch_nanoseconds() {
+        assert_eq!(checked_epoch_nanos(UNIX_EPOCH), Some(0));
+        assert_eq!(
+            checked_epoch_nanos(UNIX_EPOCH + Duration::from_secs(1)),
+            Some(1_000_000_000)
+        );
+        assert_eq!(
+            checked_epoch_nanos(UNIX_EPOCH - Duration::from_secs(1)),
+            None
+        );
+        assert_eq!(
+            checked_epoch_nanos(UNIX_EPOCH + Duration::from_secs(10_000_000_000)),
+            None
+        );
+    }
 }

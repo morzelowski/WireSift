@@ -21,12 +21,17 @@ from .pcap import (
 
 
 PAGE_SIZE = 500
+HTTP_CLIENT_OPENING_LIMIT = 9
 _WRITE_BATCH = 256
 _QUERY_LENGTH = 256
 _DISPLAY_NAME_LENGTH = 180
 _TCP_PAIR_FIRST = "min(source_endpoint, destination_endpoint)"
 _TCP_PAIR_SECOND = "max(source_endpoint, destination_endpoint)"
 _TCP_PAIR_ROWS = "source_endpoint IS NOT NULL AND destination_endpoint IS NOT NULL"
+_HTTP_OPENING_TIMESTAMP = "CAST(timestamp_ns AS INTEGER)"
+# SYN without FIN, RST or ACK. Round-trip canonical timestamps to exclude overflow from the index.
+_HTTP_OPENING_ROWS = f"flags & 0x17 = 0x02 AND timestamp_ns = CAST({_HTTP_OPENING_TIMESTAMP} AS TEXT)"
+_SQLITE_INT_MIN, _SQLITE_INT_MAX = -(2**63), 2**63 - 1
 _TCP_OBSERVATION_LIMIT = 8192
 _TCP_PAYLOAD_LIMIT = 16 * 1024**2
 _SOURCE_COUNTERS = """
@@ -253,6 +258,15 @@ def _records(cursor):
     return (dict(zip(names, row)) for row in cursor)
 
 
+def _packet_rows(cursor) -> list[PacketRow]:
+    results = []
+    for row in _records(cursor):
+        for key in ("timestamp_ticks", "timestamp_ns", "reported_drops"):
+            row[key] = _number(row[key])
+        results.append(PacketRow(**row))
+    return results
+
+
 def _check_page(limit: int, before_id: int | None) -> None:
     if not isinstance(limit, int) or not 1 <= limit <= PAGE_SIZE:
         raise ValueError(f"Page size must be from 1 to {PAGE_SIZE}.")
@@ -358,12 +372,20 @@ class PacketArchive:
         """)
         self._db.execute("CREATE INDEX offline_statistics_source ON offline_statistics(source_id, id)")
         self.add_tcp_pair_index()
+        self.add_http_opening_index()
 
     def add_tcp_pair_index(self) -> None:
         self._db.execute(f"""
             CREATE INDEX offline_packets_tcp_pair ON offline_packets (
                 source_id, section, interface_id, {_TCP_PAIR_FIRST}, {_TCP_PAIR_SECOND}, number
             ) WHERE {_TCP_PAIR_ROWS}
+        """)
+
+    def add_http_opening_index(self) -> None:
+        self._db.execute(f"""
+            CREATE INDEX IF NOT EXISTS offline_packets_http_opening ON offline_packets (
+                source_id, source_endpoint, destination_endpoint, {_HTTP_OPENING_TIMESTAMP}, number
+            ) WHERE {_HTTP_OPENING_ROWS}
         """)
 
     def validate(self) -> None:
@@ -541,12 +563,30 @@ class PacketArchive:
             """,
             parameters,
         )
-        results = []
-        for row in _records(cursor):
-            for key in ("timestamp_ticks", "timestamp_ns", "reported_drops"):
-                row[key] = _number(row[key])
-            results.append(PacketRow(**row))
-        return results
+        return _packet_rows(cursor)
+
+    def http_client_openings(
+        self, source_id: int, client_endpoint: str, listener_endpoint: str, accepted_ns: int,
+    ) -> list[PacketRow]:
+        """List directional opening observations within two seconds before to 100 ms after accept.
+
+        This compares timestamps on the same host clock. A full result may have more candidates.
+        """
+        if not _SQLITE_INT_MIN <= accepted_ns <= _SQLITE_INT_MAX:
+            return []
+        bounds = (max(accepted_ns - 2_000_000_000, _SQLITE_INT_MIN), min(accepted_ns + 100_000_000, _SQLITE_INT_MAX))
+        cursor = self._db.execute(
+            f"""
+            SELECT p.number AS id, i.link_type, {_PACKET_COLUMNS}
+            FROM offline_packets p
+            JOIN offline_interfaces i USING (source_id, section, interface_id)
+            WHERE p.source_id = ? AND p.source_endpoint = ? AND p.destination_endpoint = ?
+                AND {_HTTP_OPENING_ROWS} AND {_HTTP_OPENING_TIMESTAMP} BETWEEN ? AND ?
+            ORDER BY {_HTTP_OPENING_TIMESTAMP}, p.number LIMIT ?
+            """,
+            (source_id, client_endpoint, listener_endpoint, *bounds, HTTP_CLIENT_OPENING_LIMIT),
+        )
+        return _packet_rows(cursor)
 
     def statistics(
         self, source_id: int, *, limit: int = PAGE_SIZE, before_id: int | None = None,
