@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from tkinter import font, ttk
 from unittest.mock import patch
 
-from tests.gui_http_tcp_smoke import _request, _write_capture
+from tests.gui_http_tcp_smoke import _check_acceptance_time, _request, _write_capture
 from tests.gui_packet_smoke import _import_capture, _open_packet_browser, _select_capture
 from tests.gui_smoke import Desktop, run_phase
 from tests.http_fixture import REQUEST_BODY, RESPONSE_BODY, serve_origin
@@ -109,7 +109,8 @@ def _check_tcp_to_http(path: Path) -> None:
         accepted = project.get_http_client_socket(int(exchange_id))
         assert accepted is not None
         assert (accepted.client_endpoint, accepted.listener_endpoint) == (source, target)
-        assert started <= accepted.accepted_ns <= ended
+        _check_acceptance_time(accepted.accepted_ns, started, ended)
+        assert accepted.accepted_ns <= project.get(int(exchange_id)).started_ns
         app.start_button.invoke()
         desktop.until(lambda: app._session is None and not app._stopping, "closed listener before importing metadata")
 

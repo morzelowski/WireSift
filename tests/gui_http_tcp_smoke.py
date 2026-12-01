@@ -6,10 +6,11 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from http.client import HTTPConnection
 from ipaddress import IPv4Address
+from math import ceil
 from pathlib import Path
 from struct import pack
 from tempfile import TemporaryDirectory
-from time import time_ns
+from time import get_clock_info, time_ns
 from tkinter import ttk
 from unittest.mock import patch
 
@@ -36,6 +37,15 @@ def _request(port: int, origin: str) -> tuple[str, str, int, int]:
         with client.getresponse() as response:
             assert (response.status, response.read()) == (201, RESPONSE_BODY)
         return f"{source_ip}:{source_port}", f"{target_ip}:{target_port}", started, time_ns()
+
+
+def _check_acceptance_time(accepted_ns: int, started_ns: int, ended_ns: int) -> None:
+    # On Windows, CPython 3.12 can sample a coarser clock than Rust SystemTime.
+    clock_tick_ns = ceil(get_clock_info("time").resolution * 1_000_000_000)
+    assert started_ns - clock_tick_ns <= accepted_ns <= ended_ns + clock_tick_ns, (
+        f"Accepted at {accepted_ns}, client bounds {started_ns}–{ended_ns}, "
+        f"wall clock tick {clock_tick_ns} ns."
+    )
 
 
 def _write_capture(path: Path, client_socket: HttpClientSocket, *, duplicate: bool) -> None:
@@ -309,8 +319,9 @@ def _check_http_to_tcp(path: Path) -> None:
         client_socket = app._project.get_http_client_socket(int(original_row))
         assert client_socket is not None
         assert (client_socket.client_endpoint, client_socket.listener_endpoint) == (source, target)
-        assert started <= client_socket.accepted_ns <= ended
+        _check_acceptance_time(client_socket.accepted_ns, started, ended)
         stored = app._project.get(int(original_row))
+        assert client_socket.accepted_ns <= stored.started_ns
         timing = HttpTimelineTiming(client_socket.accepted_ns, stored.started_ns, stored.duration_ns)
 
         captured = clients.submit(_request, app.bound_port, origin)
