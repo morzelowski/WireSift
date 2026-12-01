@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from tests.gui_http_workspace_smoke import press_space
-from tests.gui_smoke import Desktop, run_phase, traffic_sash_extent
+from tests.gui_smoke import Desktop, drag_sash, run_phase, traffic_sash_extent
 from wiresift.l10n import LANGUAGES, TRAFFIC_SPLIT_SCALE, load_traffic_layout
 from wiresift.model import Exchange
 from wiresift.project import Project
@@ -68,11 +68,21 @@ def first_observation(desktop: Desktop) -> int:
 def check_minimum_geometry(desktop: Desktop) -> None:
     root, app = desktop.root, desktop.app
     panel = app._resource_map
-    previous_geometry, previous_language = root.geometry(), app.language
+    previous_language = app.language
     width, height = root.minsize()
     details = app._http_details
     toggle = app._details_toggle
-    desktop.until(details.winfo_viewable, "wide Target starts with Details visible")
+    # The preceding persistence check widens the resource tree. Give Details
+    # room to start in the shared layout on desktops with smaller work areas.
+    if app._narrow_target():
+        drag_sash(app._http_workspace, -app._http_workspace.sashpos(0))
+        root.update()
+    if app._narrow_target() and root.winfo_width() < 1140:
+        root.geometry(f"1140x{root.winfo_height()}")
+        root.update()
+    desktop.until(details.winfo_viewable, f"wide Target starts with Details visible ({root.geometry()}, "
+                                         f"message area {app._http_workbench.winfo_width()} px)")
+    previous_geometry = root.geometry()
     details.headers.focus_set()
     desktop.until(lambda: root.focus_get() == details.headers, "Details headers receive focus before narrowing")
     root.geometry(f"{width}x{height}")

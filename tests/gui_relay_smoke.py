@@ -128,7 +128,11 @@ def record_project(path: Path):
                     desktop.until(lambda: app._notice == "history_error", "HTTP tab history read error")
                 assert not app._show_new_button.winfo_viewable()
                 select_relay_tab(desktop)
-                assert len(app.relay_history.get_children()) == 2
+                desktop.until(app._show_new_button.winfo_viewable, "pending TCP entries survive the HTTP read error")
+                assert app.relay_history.get_children() == (selected,)
+                assert app.relay_history.selection() == (selected,)
+                app._show_new_button.invoke()
+                desktop.until(lambda: len(app.relay_history.get_children()) == 2, "show newly recorded TCP entries")
                 assert app.relay_history.selection() == (selected,)
                 assert not app._show_new_button.winfo_viewable()
     assert path.is_file(), "The project file was not created"
