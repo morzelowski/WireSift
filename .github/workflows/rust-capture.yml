@@ -5,12 +5,16 @@ on:
     paths:
       - '.github/workflows/rust-capture.yml'
       - 'engine/**'
+      - 'benchmarks/run.py'
+      - 'benchmarks/soak*.py'
       - 'wiresift/**'
       - 'tests/**'
   pull_request:
     paths:
       - '.github/workflows/rust-capture.yml'
       - 'engine/**'
+      - 'benchmarks/run.py'
+      - 'benchmarks/soak*.py'
       - 'wiresift/**'
       - 'tests/**'
 
@@ -74,3 +78,5 @@ jobs:
           ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_tcp_stream_smoke
           ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_http_tcp_smoke
           ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_tcp_http_smoke
+      - name: Verify the native desktop soak harness
+        run: ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_desktop_soak_smoke
