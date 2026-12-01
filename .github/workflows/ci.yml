@@ -34,6 +34,7 @@ jobs:
       - run: sudo apt-get install -y openssl python3-tk xvfb xauth xfonts-base x11-utils
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_smoke
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_http_workspace_smoke
+      - run: xvfb-run -a /usr/bin/python3 -m tests.gui_message_modes_smoke
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_http_resource_map_smoke
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_saved_history_filters_smoke
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_proxy_settings_smoke
@@ -75,6 +76,7 @@ jobs:
           python-version: '3.12'
       - run: python -m tests.gui_smoke
       - run: python -m tests.gui_http_workspace_smoke
+      - run: python -m tests.gui_message_modes_smoke
       - run: python -m tests.gui_http_resource_map_smoke
       - run: python -m tests.gui_saved_history_filters_smoke
       - run: python -m tests.gui_proxy_settings_smoke

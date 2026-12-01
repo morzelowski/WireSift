@@ -102,6 +102,14 @@ The native runtime probe checks one fixed request with an origin-form target and
 
 On Aqua, the approved Proxy layout placed the table above the full lower group, applied the fresh 43 percent history split, and preserved stored ratios and detached previews. At 720 × 520, the smoke used all five locales and moved the vertical separator to its lower-pane minimum. The smoke verified the omitted request notice, then switched to the recorded response and checked that its header and value were reachable. Settings and Resources retained their keyboard entry points. The client launch smoke sent a request through the proxy. [Workspace smoke](../tests/gui_http_workspace_smoke.py) · [Capture and reopen smoke](../tests/gui_smoke.py)
 
+### Native desktop layout from the approved preview
+
+The three native palettes use the approved canvas, surfaces, accent, text and navigation colors. The recorded history displays number, host, method, path, status, response body size, duration, time and bookmark. The capture and reopen smoke checks the actual values and a bounded projection from a reopened project with a bare query separator, an overlong address and a malformed legacy row. [Capture and reopen smoke](../tests/gui_smoke.py)
+
+The native Target view keeps its resizable resource tree beside the selected exchange. At 720 × 520 the Details control switches the right pane between the messages and the headers to keep both accessible. The test visits all five locales and checks the map selection and keyboard focus through workspace and details changes. [Target smoke](../tests/gui_http_resource_map_smoke.py)
+
+Pretty, Raw and Hex are available independently in Request and Response. The smoke checks real binary body bytes, incomplete bodies, JSON token preservation, keyboard selection and detached panes. The Python and Rust selectors use the same project inspection path. [Message modes smoke](../tests/gui_message_modes_smoke.py)
+
 ### Installed preview restoration
 
 The Ubuntu development DEB from `192bcf4` ran `/usr/bin/wiresift` as an unprivileged user on private Xvfb in a network-disabled Ubuntu 24.04.5 amd64 container. The package SHA-256 `d1af4097c3dfcf19b04906eb0bd2e9829c61b36a1235298ebfb808773c8a2a40` matched the manifest. The later `cf564a8` commit changes only the source GUI test. [Ubuntu artifact and manifest](https://github.com/morzelowski/WireSift/actions/runs/46705488583/artifacts/15519395325) · [Package job](https://github.com/morzelowski/WireSift/actions/runs/46705488583/job/142850342469)

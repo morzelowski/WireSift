@@ -424,6 +424,8 @@ class Project:
         rows = self._db.execute(
             f"""
             SELECT e.id, e.started_ns, e.method, e.url, e.status, e.duration_ns,
+                   CASE WHEN typeof(e.response_bytes) = 'integer' AND e.response_bytes >= 0
+                        THEN e.response_bytes END AS response_bytes,
                    COALESCE(a.bookmarked, 0) AS bookmarked
             FROM exchanges e LEFT JOIN exchange_annotations a ON a.exchange_id = e.id
             {where} ORDER BY e.id DESC LIMIT ?
@@ -439,6 +441,7 @@ class Project:
                 status=row["status"],
                 duration_ns=row["duration_ns"],
                 bookmarked=bool(row["bookmarked"]),
+                response_bytes=row["response_bytes"],
             )
             for row in rows
         ]

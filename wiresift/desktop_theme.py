@@ -14,6 +14,8 @@ class Palette:
     control: str
     hover: str
     border: str
+    divider: str
+    highlight: str
     ink: str
     muted: str
     accent: str
@@ -27,19 +29,22 @@ class Palette:
 
 PALETTES = {
     "light": Palette(
-        canvas="#f7f4fc", surface="#ffffff", control="#eee8f8", hover="#e4d9f5", border="#b6a8c9",
-        ink="#221831", muted="#574668", accent="#6337b4", accent_hover="#4f2499", accent_ink="#ffffff",
-        selection="#7958be", selection_ink="#ffffff", alert="#942742", menu_active="#9988b8",
+        canvas="#f5f1fb", surface="#ffffff", control="#f4eefb", hover="#e4d9f5", border="#9483ac",
+        divider="#dcd1eb", highlight="#ebdcfc",
+        ink="#261b37", muted="#625474", accent="#6939b0", accent_hover="#4f2499", accent_ink="#ffffff",
+        selection="#7958be", selection_ink="#ffffff", alert="#a93856", menu_active="#9988b8",
     ),
     "dark": Palette(
-        canvas="#15121e", surface="#1d1929", control="#292338", hover="#342b48", border="#615574",
-        ink="#f4eeff", muted="#c2b2d6", accent="#ad91fb", accent_hover="#c6b3ff", accent_ink="#201437",
-        selection="#9777d2", selection_ink="#180d28", alert="#ffa1ba", menu_active="#735f90",
+        canvas="#12101c", surface="#1c182a", control="#252036", hover="#403257", border="#615574",
+        divider="#39304e", highlight="#362750",
+        ink="#f5f0ff", muted="#b6abc9", accent="#b89bff", accent_hover="#c6b3ff", accent_ink="#22123e",
+        selection="#9777d2", selection_ink="#180d28", alert="#ff9aaf", menu_active="#735f90",
     ),
     "graphite": Palette(
-        canvas="#121419", surface="#1a1d24", control="#272b34", hover="#343945", border="#646b79",
-        ink="#eff2f8", muted="#b7becd", accent="#bdabed", accent_hover="#d0c2f4", accent_ink="#222034",
-        selection="#9589b8", selection_ink="#171422", alert="#ff9cb0", menu_active="#6d677f",
+        canvas="#111317", surface="#1b1e25", control="#252a33", hover="#3c4a66", border="#646b79",
+        divider="#3c4350", highlight="#313e59",
+        ink="#f2f4f9", muted="#b0b9ca", accent="#bdd0ff", accent_hover="#d4e0ff", accent_ink="#182b55",
+        selection="#9589b8", selection_ink="#171422", alert="#ffa5b7", menu_active="#6d677f",
     ),
 }
 RESIZABLE_PANES_STYLE = "Resizable.TPanedwindow"
@@ -71,9 +76,10 @@ def apply_desktop_theme(root: tk.Tk, theme: str) -> None:
     style.configure("TLabel", background=palette.canvas, foreground=palette.ink)
     style.configure("Toolbar.TLabel", background=palette.surface, foreground=palette.ink)
     style.configure("Project.TLabel", background=palette.surface, foreground=palette.ink)
+    style.configure("Brand.TLabel", background=palette.surface, foreground=palette.accent)
     style.configure("Muted.TLabel", foreground=palette.muted)
     style.configure("Notice.TLabel", foreground=palette.alert)
-    style.configure("TSeparator", background=palette.border)
+    style.configure("TSeparator", background=palette.divider)
     style.configure("TButton", padding=(10, 5), background=palette.control, relief="flat", borderwidth=1)
     style.map(
         "TButton",
@@ -85,10 +91,13 @@ def apply_desktop_theme(root: tk.Tk, theme: str) -> None:
     style.configure("Workspace.Toolbutton", padding=(13, 6), background=palette.surface, borderwidth=1)
     style.map(
         "Workspace.Toolbutton",
-        background=[("selected", palette.selection), ("active", palette.hover)],
-        foreground=[("selected", palette.selection_ink)],
-        bordercolor=[("focus", palette.accent), ("!focus", palette.surface)],
+        background=[("disabled", palette.canvas), ("selected", palette.highlight), ("active", palette.hover)],
+        foreground=[("disabled", palette.muted), ("selected", palette.ink), ("active", palette.ink),
+                    ("!selected", palette.muted)],
+        bordercolor=[("disabled", palette.canvas), ("focus", palette.accent), ("selected", palette.accent),
+                     ("!selected", palette.surface)],
     )
+    style.configure("PreviewMode.Workspace.Toolbutton", padding=(6, 2))
     style.configure(
         "Accent.TButton", background=palette.accent, foreground=palette.accent_ink,
         focuscolor=palette.accent_ink, focusthickness=2,
@@ -148,17 +157,25 @@ def apply_desktop_theme(root: tk.Tk, theme: str) -> None:
     row_height = font.nametofont("TkDefaultFont").metrics("linespace") + 10
     style.configure(
         "Treeview", rowheight=row_height, fieldbackground=palette.surface, background=palette.surface,
-        foreground=palette.ink, borderwidth=1,
+        foreground=palette.ink, borderwidth=1, bordercolor=palette.divider,
     )
     style.map(
         "Treeview",
-        background=[("selected", palette.accent)], foreground=[("selected", palette.accent_ink)],
+        background=[("selected", palette.selection)], foreground=[("selected", palette.selection_ink)],
         bordercolor=[("focus", palette.accent)],
     )
-    style.configure("Treeview.Heading", padding=(9, 6), background=palette.control, relief="flat")
-    style.map("Treeview.Heading", background=[("active", palette.hover)])
+    style.configure(
+        "Treeview.Heading", padding=(9, 6), background=palette.control, foreground=palette.muted,
+        bordercolor=palette.divider, relief="flat",
+    )
+    style.map(
+        "Treeview.Heading", background=[("active", palette.hover)], foreground=[("active", palette.ink)],
+    )
     for scrollbar in ("Vertical.TScrollbar", "Horizontal.TScrollbar"):
-        style.configure(scrollbar, arrowsize=11, borderwidth=1, background=palette.control, relief="flat")
+        style.configure(
+            scrollbar, arrowsize=11, borderwidth=1, background=palette.control,
+            bordercolor=palette.divider, relief="flat",
+        )
         style.map(scrollbar, background=[("active", palette.hover), ("pressed", palette.hover)])
 
     text_options = {

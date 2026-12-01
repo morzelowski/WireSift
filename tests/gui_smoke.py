@@ -16,6 +16,7 @@ import tempfile
 import time
 import tkinter as tk
 from tkinter import ttk
+from urllib.parse import urlsplit
 
 from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
 from tests.http_fixture import SyntheticOrigin as SyntheticOrigin
@@ -30,6 +31,8 @@ from wiresift.ui import WireSiftApp
 
 DETACHED_SIZES = {"request": (520, 330), "relay_upstream": (580, 374)}
 DETACHED_POSITIONS = {"request": (96, 100), "relay_upstream": (130, 100)}
+REQUEST_PRETTY = json.dumps(json.loads(REQUEST_BODY), indent=2)
+RESPONSE_PRETTY = json.dumps(json.loads(RESPONSE_BODY), indent=2)
 DEFAULT_TRAFFIC_RATIOS = tuple(
     tuple(TRAFFIC_LAYOUT_DEFAULTS[f"{protocol}_{split}"] for split in ("history", "preview"))
     for protocol in ("http", "tcp")
@@ -75,16 +78,22 @@ class Desktop:
             return None
 
         self.until(matching_row, "POST 201 entry in history")
+        history = self.app.history
+        row = matching_row()
+        assert str(history.set(row, "id")) == row
+        assert history.set(row, "history_host") == urlsplit(history.set(row, "url")).netloc
+        assert history.set(row, "history_path") == REQUEST_PATH
+        assert str(history.set(row, "history_size")) == str(len(RESPONSE_BODY))
         if select:
             self.app.history.selection_set(matching_row())
         else:
             assert self.app.history.selection() == (matching_row(),)
         self.until(
-            lambda: REQUEST_BODY.decode() in self.app.request_text.get("1.0", "end"),
+            lambda: REQUEST_PRETTY in self.app.request_text.get("1.0", "end"),
             "request body in the inspector",
         )
         self.until(
-            lambda: RESPONSE_BODY.decode() in self.app.response_text.get("1.0", "end"),
+            lambda: RESPONSE_PRETTY in self.app.response_text.get("1.0", "end"),
             "response body in the inspector",
         )
 
@@ -204,7 +213,7 @@ def check_live_history(desktop: Desktop, capture):
     capture(4)
     assert history.get_children() == (third, second) and history.selection() == (second,)
     assert detached_response.get("sel.first", "sel.last") == "HTTP"
-    assert RESPONSE_BODY.decode() in detached_response.get("1.0", "end-1c")
+    assert RESPONSE_PRETTY in detached_response.get("1.0", "end-1c")
     detached_response.event_generate("<Escape>")
     check_preview_redocked(desktop, response_window, body)
     assert body.get("sel.first", "sel.last") == "HTTP"
@@ -811,7 +820,7 @@ def dock_restored_previews(desktop: Desktop, path: Path, windows: dict[str, tk.T
     assert detached_windows(desktop) == windows
     request = windows["request"].nametowidget("content.text")
     assert request.get("1.0", "end-1c") == app.request_text.get("1.0", "end-1c")
-    assert REQUEST_BODY.decode() in request.get("1.0", "end-1c")
+    assert REQUEST_PRETTY in request.get("1.0", "end-1c")
     for direction, inline in (("request", app.request_text), ("relay_upstream", app.relay_upstream_text)):
         window = windows[direction]
         window.nametowidget("content.action").invoke()
@@ -877,7 +886,13 @@ def check_captured_inspector(desktop: Desktop, row: str):
         assert style.lookup("Accent.TButton", "focuscolor", ("focus",)) == palette.accent_ink
         assert style.lookup("TCheckbutton", "indicatorforeground", ("selected",)) == palette.accent_ink
         assert style.lookup("TCombobox", "background", ("active",)) == palette.hover
-        assert style.lookup("Treeview", "background", ("selected",)) == palette.accent
+        assert style.lookup("Treeview", "background", ("selected",)) == palette.selection
+        assert style.lookup("Treeview", "foreground", ("selected",)) == palette.selection_ink
+        assert style.lookup("Workspace.Toolbutton", "foreground", ("active",)) == palette.ink
+        assert style.lookup("Treeview.Heading", "foreground", ("active",)) == palette.ink
+        assert style.lookup("Workspace.Toolbutton", "bordercolor", ("selected",)) == palette.accent
+        assert style.lookup("PreviewMode.Workspace.Toolbutton", "background", ("disabled", "selected")) == palette.canvas
+        assert style.lookup("Workspace.Toolbutton", "bordercolor", ("focus", "selected")) == palette.accent
         assert style.lookup("TNotebook.Tab", "foreground", ("selected",)) == palette.accent
         if desktop.root.tk.call("tk", "windowingsystem") == "x11":
             assert str(app._view_menu.cget("background")) == palette.surface
@@ -1311,6 +1326,30 @@ def check_base64_transform(desktop: Desktop, path: Path):
     app._translate()
 
 
+def check_history_columns(desktop: Desktop, path: Path) -> None:
+    fixture = path.with_name("history-columns.wiresift")
+    exchange = Exchange(time.time_ns(), 1000, "GET", "http://inventory.test/jobs?", 200, (), (), b"", b"", 0, 0)
+    with closing(Project(fixture)) as project:
+        valid = str(project.append(replace(exchange, response_bytes=2**63 - 1)))
+        invalid = str(project.append(exchange))
+        long = str(project.append(replace(exchange, url="http://inventory.test/" + "a" * 9000)))
+        with project._db:
+            project._db.execute("UPDATE exchanges SET url = ? WHERE id = ?", (b"http://inventory.test/old", invalid))
+    app = desktop.app
+    with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(fixture)):
+        app._open_button.invoke()
+    history = app.history
+    desktop.until(lambda: history.get_children() == (long, invalid, valid), "bounded history columns from the reopened project")
+    assert history.set(valid, "history_host") == "inventory.test"
+    assert history.set(valid, "history_path") == "/jobs?"
+    assert history.set(valid, "history_size") == number(app.language, 2**63 - 1)
+    assert history.set(invalid, "history_path") == "—" and not history.set(invalid, "url")
+    assert history.set(long, "history_host") == "inventory.test"
+    for column in ("history_path", "url"):
+        text = history.set(long, column)
+        assert len(text) <= 8193 and text.endswith("…")
+
+
 def reopen_project(path: Path):
     with closing(Desktop()) as desktop:
         restored = check_restored_previews(desktop)
@@ -1346,6 +1385,7 @@ def reopen_project(path: Path):
         desktop.until(lambda: not detached_windows(desktop), "reset docks all previews")
         assert not saved_detached_layout(path)
         check_traffic_layout(desktop, DEFAULT_TRAFFIC_RATIOS)
+        check_history_columns(desktop, path)
     print("Reopened the project, inspected, compared and transformed saved HTTP messages.")
 
 

@@ -73,14 +73,15 @@ def check_headers(desktop: Desktop, direction: str, expected: tuple[tuple[str, s
 
 def check_http_geometry(desktop: Desktop) -> None:
     root, app = desktop.root, desktop.app
-    http, tcp, settings = app._workspace_buttons
-    assert all(button.winfo_viewable() for button in (http, tcp, settings))
-    assert http.winfo_rootx() < tcp.winfo_rootx() < settings.winfo_rootx()
-    proxy_controls = (app._history_view_button, app._resources_toggle, app._details_toggle, app._proxy_settings_button)
+    target, http, tcp, settings = app._workspace_buttons.values()
+    workspaces = (target, http, tcp, settings)
+    assert all(button.winfo_viewable() for button in workspaces)
+    assert target.winfo_rootx() < http.winfo_rootx() < tcp.winfo_rootx() < settings.winfo_rootx()
+    proxy_controls = (app._http_view_label, app._details_toggle, app._proxy_settings_button)
     assert all(button.winfo_viewable() for button in proxy_controls)
-    assert app._history_view_button.instate(("selected",))
-    assert max(button.winfo_rooty() + button.winfo_height() for button in (http, tcp, settings)) <= app._proxy_navigation.winfo_rooty()
-    assert app._proxy_navigation.winfo_rooty() + app._proxy_navigation.winfo_height() <= app.start_button.winfo_rooty()
+    assert http.instate(("selected",)) and app._http_view_label.cget("text") == app.tr("history")
+    assert max(button.winfo_rooty() + button.winfo_height() for button in workspaces) <= app._http_navigation.winfo_rooty()
+    assert app._http_navigation.winfo_rooty() + app._http_navigation.winfo_height() <= app.start_button.winfo_rooty()
     assert app.start_button.grid_info()["row"] == app._client_button.grid_info()["row"] == 0
     assert app.start_button.winfo_rootx() + app.start_button.winfo_width() <= app._client_button.winfo_rootx()
     assert not app._client_source_label.winfo_viewable()
@@ -107,8 +108,12 @@ def check_narrow_locales(desktop: Desktop) -> None:
             root.update_idletasks()
             check_http_geometry(desktop)
             for button, key in (
-                *zip(app._workspace_buttons, ("proxy_settings_section", "relay_tab", "settings"), strict=True),
-                (app._history_view_button, "history"), (app._resources_toggle, "http_resources"),
+                *zip(
+                    app._workspace_buttons.values(),
+                    ("target_workspace", "proxy_settings_section", "relay_tab", "settings"),
+                    strict=True,
+                ),
+                (app._http_view_label, "history"),
                 (app._details_toggle, "http_details"), (app._proxy_settings_button, "proxy_settings"),
                 (app._client_button, "client_launch"),
             ):
@@ -162,7 +167,7 @@ def record_workspace(path: Path) -> None:
     with closing(Desktop()) as desktop:
         root, app = desktop.root, desktop.app
         open_project(desktop, path)
-        http, tcp, settings = app._workspace_buttons
+        _, http, tcp, settings = app._workspace_buttons.values()
         assert http.instate(("selected",))
         tcp.invoke()
         desktop.until(lambda: app.relay_history.winfo_viewable() and tcp.instate(("selected",)), "TCP navigation opens in place")

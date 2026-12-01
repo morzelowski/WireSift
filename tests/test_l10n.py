@@ -236,6 +236,7 @@ class LocalizationTest(unittest.TestCase):
 
     def test_formats_grouping_and_decimal_separator(self):
         self.assertEqual(number("en", 1234.5, 1), "1,234.5")
+        self.assertEqual(number("en", 2**63 - 1), "9,223,372,036,854,775,807")
         self.assertEqual(number("pl", 1234.5, 1), "1\u00a0234,5")
         self.assertEqual(number("de", 1234.5, 1), "1.234,5")
         self.assertEqual(number("fr", 1234.5, 1), "1\u202f234,5")

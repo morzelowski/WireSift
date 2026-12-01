@@ -7,7 +7,8 @@ import sys
 import tkinter as tk
 from tkinter import ttk
 
-from .message_inspector import bind_preview_traversal, set_preview_text, visible_text
+from .message_inspector import bind_preview_traversal, inline_http_message_text, set_preview_text, visible_text
+from .model import HttpMessagePreview
 from .preview_geometry import (
     DEFAULT_PREVIEW_PLACEMENT, PREVIEW_MIN_SIZE, WindowPlacement, capture_preview_geometry, restore_preview_geometry,
 )
@@ -15,29 +16,85 @@ from .preview_geometry import (
 
 _INLINE_TOP_PAD = 6
 _CAPTION_BOTTOM_PAD = 6
+_MESSAGE_MODES = (("pretty", "msg_pretty"), ("raw", "msg_raw"), ("hex", "message_hex"))
 
 
 class _PreviewView:
-    def __init__(self, frame: ttk.Frame, action: Callable[[], object]) -> None:
+    def __init__(
+        self, frame: ttk.Frame, action: Callable[[], object], mode: tk.StringVar | None,
+        change_mode: Callable[[], None],
+    ) -> None:
         self.frame = frame
         frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(2, weight=1)
+        self.body_row = 3 if mode is not None else 2
+        frame.rowconfigure(self.body_row, weight=1)
         self.heading = ttk.Label(frame, style="Section.TLabel")
         self.heading.grid(row=0, column=0, sticky="w")
         self.action = ttk.Button(frame, name="action", style="PreviewAction.TButton", command=action)
         self.action.grid(row=0, column=1, columnspan=2, sticky="e", padx=(6, 0))
+        self.modes: ttk.Frame | None = None
+        self._mode_buttons: dict[str, ttk.Radiobutton] = {}
+        if mode is not None:
+            self.modes = ttk.Frame(frame, name="modes")
+            self.modes.grid(row=1, column=0, columnspan=3, sticky="w", pady=(1, 2))
+            for index, (key, _) in enumerate(_MESSAGE_MODES):
+                button = ttk.Radiobutton(
+                    self.modes, name=key, style="PreviewMode.Workspace.Toolbutton", variable=mode, value=key,
+                    command=change_mode, state="disabled",
+                )
+                button.grid(row=0, column=index, padx=(0, 3) if index < len(_MESSAGE_MODES) - 1 else 0)
+                self._mode_buttons[key] = button
         self.size = ttk.Label(frame, style="Muted.TLabel")
-        self.size.grid(row=1, column=0, columnspan=3, sticky="w", pady=(0, _CAPTION_BOTTOM_PAD))
+        self.size.grid(row=self.body_row - 1, column=0, columnspan=3, sticky="w", pady=(0, _CAPTION_BOTTOM_PAD))
         frame.bind("<Configure>", lambda event: self.size.configure(wraplength=max(1, event.width - 4)))
         self.text = tk.Text(
             frame, name="text", wrap="word", state="disabled", width=22, height=9, padx=9, pady=8,
             relief="flat", font="TkFixedFont", highlightthickness=1, takefocus=True,
         )
         bind_preview_traversal(self.text)
-        self.text.grid(row=2, column=0, columnspan=2, sticky="nsew")
+        self.text.grid(row=self.body_row, column=0, columnspan=2, sticky="nsew")
         self.scroll = ttk.Scrollbar(frame, orient="vertical", command=self.text.yview)
-        self.scroll.grid(row=2, column=2, sticky="ns")
+        self.scroll.grid(row=self.body_row, column=2, sticky="ns")
         self.text.configure(yscrollcommand=self.scroll.set)
+        self.horizontal: ttk.Scrollbar | None = None
+        if mode is not None:
+            self.horizontal = ttk.Scrollbar(frame, orient="horizontal", command=self.text.xview)
+            self.horizontal.grid(row=self.body_row + 1, column=0, columnspan=2, sticky="ew")
+            self.horizontal.grid_remove()
+            self.text.configure(xscrollcommand=self.horizontal.set)
+
+    def translate_modes(self, tr: Callable[..., str]) -> None:
+        for key, label in _MESSAGE_MODES:
+            if button := self._mode_buttons.get(key):
+                button.configure(text=tr(label))
+
+    def set_mode(self, mode: str | None) -> None:
+        for button in self._mode_buttons.values():
+            button.configure(state="normal" if mode is not None else "disabled")
+        wrap = "none" if mode == "hex" else "word"
+        if self.text.cget("wrap") != wrap:
+            self.text.configure(wrap=wrap)
+        if self.horizontal is not None:
+            if mode == "hex" and self.text.winfo_manager():
+                self.horizontal.grid()
+            else:
+                self.horizontal.grid_remove()
+
+    def hide_body(self) -> None:
+        self.text.grid_remove()
+        self.scroll.grid_remove()
+        if self.modes is not None:
+            self.modes.grid_remove()
+        if self.horizontal is not None:
+            self.horizontal.grid_remove()
+
+    def show_body(self) -> None:
+        self.text.grid()
+        self.scroll.grid()
+        if self.modes is not None:
+            self.modes.grid()
+        if self.horizontal is not None and self.text.cget("wrap") == "none":
+            self.horizontal.grid()
 
     def render(self, text: str, caption: str) -> None:
         if self.text.get("1.0", "end-1c") != text:
@@ -53,6 +110,8 @@ def _transfer_view(source: tk.Text, target: tk.Text) -> None:
     if selected:
         target.tag_add("sel", *selected)
     target.yview(top)
+    if source.cget("wrap") == target.cget("wrap") == "none":
+        target.xview_moveto(source.xview()[0])
 
 
 class RestoredPreviewFocus:
@@ -165,6 +224,7 @@ class TrafficPreview:
     def __init__(
         self, parent: ttk.Panedwindow, title: str, tr: Callable[..., str], activate_tab: Callable[[], None],
         remember: Callable[[WindowPlacement | None], None], on_interaction: Callable[[], None],
+        *, message_modes: bool = False,
     ) -> None:
         self._root = parent.winfo_toplevel()
         self._title = title
@@ -177,39 +237,69 @@ class TrafficPreview:
         self._last_normal_placement: WindowPlacement | None = None
         self._window: tk.Toplevel | None = None
         self._separate: _PreviewView | None = None
-        self._inline = _PreviewView(ttk.Frame(parent, padding=(0, _INLINE_TOP_PAD, 0, 0)), self.open)
+        self._mode = tk.StringVar(self._root, "pretty") if message_modes else None
+        self._http_message: tuple[str, HttpMessagePreview, str] | None = None
+        self._inline = _PreviewView(
+            ttk.Frame(parent, padding=(0, _INLINE_TOP_PAD, 0, 0)), self.open, self._mode, self._change_mode,
+        )
         parent.add(self._inline.frame, weight=1)
         self._placeholder = ttk.Label(self._inline.frame, style="Muted.TLabel")
         self.heading, self.size, self.text = self._inline.heading, self._inline.size, self._inline.text
         self.translate()
 
-    def minimum_width(self) -> int:
+    def minimum_width(self, *, compact: bool = False) -> int:
+        body_width = 0 if compact else self.text.winfo_reqwidth() + self._inline.scroll.winfo_reqwidth()
         return max(
-            self.text.winfo_reqwidth() + self._inline.scroll.winfo_reqwidth(),
+            body_width,
             self.heading.winfo_reqwidth() + self._inline.action.winfo_reqwidth() + 6,
+            self._inline.modes.winfo_reqwidth() if self._inline.modes is not None else 0,
         )
 
     def minimum_height(self) -> int:
         # Reserve room for the docked view even while its text widget is unmapped.
         heading = max(self.heading.winfo_reqheight(), self._inline.action.winfo_reqheight())
         content = (self.text.winfo_reqheight() + 1) // 2
-        return _INLINE_TOP_PAD + heading + self.size.winfo_reqheight() + _CAPTION_BOTTOM_PAD + content
+        modes = self._inline.modes.winfo_reqheight() + 3 if self._inline.modes is not None else 0
+        scrollbar = self._inline.horizontal.winfo_reqheight() if self._inline.horizontal is not None else 0
+        return _INLINE_TOP_PAD + heading + self.size.winfo_reqheight() + _CAPTION_BOTTOM_PAD + modes + content + scrollbar
 
     def translate(self) -> None:
         title = self._tr(self._title)
         self.heading.configure(text=title)
         self._inline.action.configure(text=self._tr("preview_show" if self._window else "preview_detach"))
         self._placeholder.configure(text=self._tr("preview_detached"))
+        self._inline.translate_modes(self._tr)
         if self._window is not None and self._separate is not None:
             self._window.title(self._tr("preview_window", name=title))
             self._separate.heading.configure(text=title)
             self._separate.action.configure(text=self._tr("preview_dock"))
+            self._separate.translate_modes(self._tr)
 
     def render(self, text: str, caption: str) -> None:
+        self._http_message = None
+        self._render_text(text, caption, None)
+
+    def render_message(self, first_line: str, message: HttpMessagePreview, caption: str) -> None:
+        self._http_message = (first_line, message, caption)
+        self._render_message()
+
+    def _change_mode(self) -> None:
+        self._on_interaction()
+        self._render_message()
+
+    def _render_message(self) -> None:
+        if self._mode is not None and self._http_message is not None:
+            first_line, message, caption = self._http_message
+            mode = self._mode.get()
+            text = inline_http_message_text(first_line, message, mode, self._tr)
+            self._render_text(text, caption, mode)
+
+    def _render_text(self, text: str, caption: str, mode: str | None) -> None:
         text = visible_text(text)
-        self._inline.render(text, caption)
-        if self._separate is not None:
-            self._separate.render(text, caption)
+        for view in (self._inline, self._separate):
+            if view is not None:
+                view.set_mode(mode)
+                view.render(text, caption)
 
     def open(self) -> None:
         self._on_interaction()
@@ -269,14 +359,15 @@ class TrafficPreview:
         window.geometry(restore_preview_geometry(self._root, self._placement))
         frame = ttk.Frame(window, name="content", padding=12)
         frame.pack(fill="both", expand=True)
-        separate = _PreviewView(frame, self.dock)
+        separate = _PreviewView(frame, self.dock, self._mode, self._change_mode)
         self._window, self._separate = window, separate
         self.translate()
+        if self._mode is not None and self._http_message is not None:
+            separate.set_mode(self._mode.get())
         separate.render(self.text.get("1.0", "end-1c"), str(self.size.cget("text")))
         _transfer_view(self.text, separate.text)
-        self.text.grid_remove()
-        self._inline.scroll.grid_remove()
-        self._placeholder.grid(row=2, column=0, columnspan=3, sticky="n", pady=(12, 0))
+        self._inline.hide_body()
+        self._placeholder.grid(row=self._inline.body_row, column=0, columnspan=3, sticky="n", pady=(12, 0))
         window.protocol("WM_DELETE_WINDOW", self.dock)
         window.bind("<Escape>", self._dock_key)
         modifier = "Command" if sys.platform == "darwin" else "Control"
@@ -327,6 +418,5 @@ class TrafficPreview:
     def _restore_inline(self) -> None:
         self._window = self._separate = None
         self._placeholder.grid_remove()
-        self.text.grid()
-        self._inline.scroll.grid()
+        self._inline.show_body()
         self.translate()

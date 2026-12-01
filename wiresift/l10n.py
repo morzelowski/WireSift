@@ -25,6 +25,7 @@ TRAFFIC_SPLIT_SCALE = 1000
 TRAFFIC_LAYOUT_DEFAULTS = {
     "http_details": 735,
     "http_history": 430,
+    "target_map": 250,
     "http_preview": 500,
     "tcp_history": 580,
     "tcp_preview": 500,
@@ -160,6 +161,9 @@ MESSAGES = {
         "time": "Local time",
         "method": "Method",
         "url": "URL",
+        "history_host": "Host",
+        "history_path": "Path",
+        "history_size": "Body (B)",
         "status": "Status",
         "status_all": "All",
         "saved_filters_button": "Filters…",
@@ -184,7 +188,8 @@ MESSAGES = {
         "request": "Request",
         "response": "Response",
         "http_details": "HTTP Details",
-        "http_resources": "Resources",
+        "target_workspace": "Target",
+        "site_map": "Site map",
         "http_resources_heading": "Resource",
         "http_resources_path": "Path",
         "http_resources_scope": "One page of HTTP history. Paths omit URL user information, queries and fragments.",
@@ -222,6 +227,9 @@ MESSAGES = {
         "message_body": "Body Preview",
         "message_text": "Text",
         "message_hex": "Hex",
+        "msg_pretty": "Pretty",
+        "msg_raw": "Raw",
+        "msg_hex_body": "Recorded body bytes",
         "base64_open": "Base64…",
         "base64_title": "Base64 Transform",
         "base64_source": "Exchange #{id} · {direction} · {project}",
@@ -572,6 +580,9 @@ MESSAGES = {
         "time": "Czas lokalny",
         "method": "Metoda",
         "url": "URL",
+        "history_host": "Host",
+        "history_path": "Ścieżka",
+        "history_size": "Treść (B)",
         "status": "Status",
         "status_all": "Wszystkie",
         "saved_filters_button": "Filtry…",
@@ -596,7 +607,8 @@ MESSAGES = {
         "request": "Żądanie",
         "response": "Odpowiedź",
         "http_details": "Szczegóły HTTP",
-        "http_resources": "Zasoby",
+        "target_workspace": "Cel",
+        "site_map": "Mapa witryny",
         "http_resources_heading": "Zasób",
         "http_resources_path": "Ścieżka",
         "http_resources_scope": "Jedna strona historii HTTP. Ścieżki pomijają dane użytkownika, zapytania i fragmenty z adresów URL.",
@@ -634,6 +646,9 @@ MESSAGES = {
         "message_body": "Podgląd treści",
         "message_text": "Tekst",
         "message_hex": "Hex",
+        "msg_pretty": "Format",
+        "msg_raw": "Surowy",
+        "msg_hex_body": "Zapisane bajty treści",
         "base64_open": "Base64…",
         "base64_title": "Transformacja Base64",
         "base64_source": "Wymiana nr {id} · {direction} · {project}",
@@ -1080,7 +1095,7 @@ def save_theme(theme: str) -> None:
 
 
 def number(language: str, value: int | float, decimals: int = 0) -> str:
-    rendered = f"{value:,.{decimals}f}"
+    rendered = f"{value:,d}" if isinstance(value, int) and decimals == 0 else f"{value:,.{decimals}f}"
     grouping = {"en": ",", "pl": "\u00a0", "de": ".", "fr": "\u202f", "pt-BR": "."}
     decimal = "." if language == "en" else ","
     return rendered.translate(str.maketrans({",": grouping[language], ".": decimal}))

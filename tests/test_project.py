@@ -87,6 +87,7 @@ class ProjectTest(unittest.TestCase):
         with closing(Project(self.path, create=False)) as reopened:
             self.assertEqual(reopened.get(first), EXCHANGE)
             self.assertEqual(reopened.history("ZAŻÓŁĆ")[0].id, first)
+            self.assertEqual(reopened.history("ZAŻÓŁĆ")[0].response_bytes, EXCHANGE.response_bytes)
             self.assertEqual(reopened.history("%25")[0].id, first)
             self.assertEqual([row.id for row in reopened.history("203")], [second, first])
             self.assertEqual(reopened.history("POST", limit=1)[0].id, second)

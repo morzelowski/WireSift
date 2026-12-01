@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from tkinter import filedialog, font, ttk
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from .capture import CaptureSession, CaptureStatus, HttpListenerConfig
@@ -22,7 +23,7 @@ from .native_proxy import NativeProxyUnavailable
 from .client_launch import BrowserLaunch, format_proxy_address, launch_chromium, launch_client
 from .client_launch_ui import ClientLaunchDialog
 from .compare_ui import open_comparison
-from .desktop_theme import apply_desktop_theme, desktop_menu_options
+from .desktop_theme import SASH_THICKNESS, apply_desktop_theme, desktop_menu_options
 from .diagnostic_ui import DiagnosticWindow
 from .diagnostics import DiagnosticLog, Event
 from .evidence_ui import open_evidence_preview
@@ -32,7 +33,7 @@ from .l10n import (
     DATE_FORMATS, LANGUAGES, THEMES, TRAFFIC_LAYOUT_DEFAULTS, DetachedPreviewState, configuration_path, load_language, load_theme,
     load_traffic_workspace, number, save_language, save_theme, save_traffic_layout, translate,
 )
-from .message_inspector import open_message_inspector, recorded_header_text
+from .message_inspector import open_message_inspector, visible_text
 from .model import Annotation, HistoryRow, HttpExchangePreview, HttpMessagePreview, RelayRow
 from .packet_archive import ImportSummary, PacketImportCancelled
 from .packet_ui import PacketWindow
@@ -60,9 +61,36 @@ from .traffic_preview import RestoredPreviewFocus, TrafficPreview
 
 PAGE_SIZE = 200
 PROJECT_SUFFIX = ".wiresift"
-COLUMNS = ("time", "method", "url", "status", "duration", "bookmark")
+HISTORY_URL_CHARS = 8192
+HISTORY_METHOD_CHARS = 256
+COLUMNS = (
+    "id", "history_host", "method", "history_path", "status", "history_size", "duration", "time", "bookmark", "url",
+)
 RELAY_COLUMNS = ("time", "relay_client_address", "relay_destination_address", "relay_outcome", "duration")
 RELAY_OUTCOMES = ("complete", "cancelled", "timeout", "connect_error", "io_error")
+_TARGET_WORKSPACE = 3
+_HTTP_MESSAGES_MIN_WIDTH = 420
+_HTTP_DETAILS_MIN_WIDTH = 230
+_WORKSPACES = ((_TARGET_WORKSPACE, "target_workspace"), (0, "proxy_settings_section"), (1, "relay_tab"), (2, "settings"))
+
+
+def _history_address(url: object) -> tuple[str, str, str]:
+    if not isinstance(url, str):
+        return "", "—", ""
+    bounded = url[:HISTORY_URL_CHARS]
+    ellipsis = "…" if len(url) > len(bounded) else ""
+    display_url = visible_text(bounded, multiline=False) + ellipsis
+    try:
+        address = urlsplit(bounded)
+    except ValueError:
+        return "", display_url, display_url
+    if not address.netloc:
+        return "", display_url, display_url
+    host = address.netloc.rsplit("@", 1)[-1]
+    target = address.path or "/"
+    if "?" in bounded.partition("#")[0]:
+        target += "?" + address.query
+    return visible_text(host, multiline=False), visible_text(target, multiline=False) + ellipsis, display_url
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +146,8 @@ class WireSiftApp:
         self._history_layout_job: str | None = None
         self._active_workspace = tk.IntVar(root, 0)
         self._show_http_details = tk.BooleanVar(root, True)
-        self._show_resources = tk.BooleanVar(root, False)
+        self._show_narrow_target_details = tk.BooleanVar(root, False)
+        self._show_resources = False
         self._resources_loaded = False
         self._history_return_focus: tk.Misc | None = None
         self._queries = {False: "", True: ""}
@@ -179,7 +208,7 @@ class WireSiftApp:
 
     @property
     def _resources_active(self) -> bool:
-        return not (self._relay_active or self._settings_active) and self._show_resources.get()
+        return not (self._relay_active or self._settings_active) and self._show_resources
 
     def _style(self) -> None:
         apply_desktop_theme(self.root, self._theme.get())
@@ -190,6 +219,7 @@ class WireSiftApp:
         label.configure(weight="bold")
         self._fonts = (project, label)
         style.configure("Project.TLabel", font=project)
+        style.configure("Brand.TLabel", font=project)
         style.configure("Section.TLabel", font=label)
 
     def _build(self) -> None:
@@ -252,48 +282,40 @@ class WireSiftApp:
 
         heading = ttk.Frame(shell, padding=(10, 6), style="Toolbar.TFrame")
         heading.grid(row=0, column=0, columnspan=2, sticky="ew")
-        heading.columnconfigure(0, weight=1)
+        heading.columnconfigure(1, weight=1)
+        brand = ttk.Label(heading, text="WireSift", style="Brand.TLabel")
+        brand.grid(row=0, column=0, sticky="w", padx=(0, 14))
         self._project_label = ttk.Label(heading, style="Project.TLabel", width=1)
-        self._project_label.grid(row=0, column=0, sticky="ew", padx=(0, 12))
+        self._project_label.grid(row=0, column=1, sticky="ew", padx=(0, 12))
         self._project_label.bind(
             "<Configure>", lambda event: self._project_label.configure(wraplength=max(1, event.width)),
         )
         self._new_button = ttk.Button(heading, command=self.new_project)
-        self._new_button.grid(row=0, column=1, padx=(0, 7))
+        self._new_button.grid(row=0, column=2, padx=(0, 7))
         self._open_button = ttk.Button(heading, command=self.open_project)
-        self._open_button.grid(row=0, column=2)
+        self._open_button.grid(row=0, column=3)
 
         navigation = ttk.Frame(shell, style="Toolbar.TFrame", padding=(8, 3))
         navigation.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(1, 6))
-        self._workspace_buttons = tuple(
-            ttk.Radiobutton(
+        self._workspace_buttons = {}
+        for column, (index, _) in enumerate(_WORKSPACES):
+            button = self._workspace_buttons[index] = ttk.Radiobutton(
                 navigation, style="Workspace.Toolbutton", variable=self._active_workspace, value=index,
                 command=partial(self._select_workspace, index),
             )
-            for index in range(3)
-        )
-        for index, button in enumerate(self._workspace_buttons):
-            button.grid(row=0, column=index, padx=(0, 4))
+            button.grid(row=0, column=column, padx=(0, 4))
 
-        proxy_navigation = self._proxy_navigation = ttk.Frame(shell, style="Toolbar.TFrame", padding=(8, 2))
-        proxy_navigation.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 3))
-        proxy_navigation.columnconfigure(2, weight=1)
-        self._history_view_button = ttk.Radiobutton(
-            proxy_navigation, style="Workspace.Toolbutton", variable=self._show_resources, value=False,
-            command=self._toggle_resources,
-        )
-        self._history_view_button.grid(row=0, column=0, padx=(0, 4))
-        self._resources_toggle = ttk.Radiobutton(
-            proxy_navigation, style="Workspace.Toolbutton", variable=self._show_resources, value=True,
-            command=self._toggle_resources,
-        )
-        self._resources_toggle.grid(row=0, column=1)
+        http_navigation = self._http_navigation = ttk.Frame(shell, style="Toolbar.TFrame", padding=(8, 2))
+        http_navigation.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 3))
+        http_navigation.columnconfigure(0, weight=1)
+        self._http_view_label = ttk.Label(http_navigation, style="Toolbar.TLabel", padding=(4, 3))
+        self._http_view_label.grid(row=0, column=0, sticky="w")
         self._details_toggle = ttk.Checkbutton(
-            proxy_navigation, variable=self._show_http_details, command=self._toggle_http_details,
+            http_navigation, variable=self._show_http_details, command=self._toggle_http_details,
         )
-        self._details_toggle.grid(row=0, column=3, padx=(7, 9))
-        self._proxy_settings_button = ttk.Button(proxy_navigation, command=self._open_proxy_settings)
-        self._proxy_settings_button.grid(row=0, column=4, sticky="e")
+        self._details_toggle.grid(row=0, column=1, padx=(7, 9))
+        self._proxy_settings_button = ttk.Button(http_navigation, command=self._open_proxy_settings)
+        self._proxy_settings_button.grid(row=0, column=2, sticky="e")
 
         controls = self._capture_controls = ttk.Frame(shell, padding=(10, 4), style="Toolbar.TFrame")
         controls.grid(row=3, column=0, columnspan=2, sticky="ew")
@@ -352,24 +374,23 @@ class WireSiftApp:
         self._capture_tabs = ttk.Notebook(shell, style="Workspace.TNotebook", takefocus=False)
         self._capture_tabs.grid(row=6, column=0, columnspan=2, sticky="nsew")
         self._capture_tabs.enable_traversal()
+        self._http_workspace = ttk.Panedwindow(self._capture_tabs, orient="horizontal")
         http_panes, self.history = self._history_surface(
-            self._capture_tabs, COLUMNS, (144, 68, 335, 65, 77, 95),
+            self._http_workspace, COLUMNS, (49, 156, 71, 248, 65, 86, 91, 150, 95, 0),
         )
-        self._capture_tabs.add(http_panes)
-        table_panel = self.history.master
-        self._history_table_widgets = tuple(table_panel.grid_slaves())
+        self.history.configure(displaycolumns=COLUMNS[:-1])
+        self._http_workspace.add(http_panes, weight=1)
+        self._capture_tabs.add(self._http_workspace)
         self._resource_map = ResourceMapPanel(
-            table_panel, self.tr, on_page=self._read_http_resources, on_select=self._inspect_resource,
+            self._http_workspace, self.tr, on_page=self._read_http_resources, on_select=self._inspect_resource,
         )
-        self._resource_map.grid(row=0, column=0, rowspan=2, columnspan=2, sticky="nsew")
-        self._resource_map.grid_remove()
         self._http_workbench = ttk.Panedwindow(http_panes, orient="horizontal")
         http_panes.add(self._http_workbench, weight=2)
-        http_detail = ttk.Panedwindow(self._http_workbench, orient="horizontal")
+        http_detail = self._http_messages = ttk.Panedwindow(self._http_workbench, orient="horizontal")
         self._http_workbench.add(http_detail, weight=1)
         self._http_details = HttpDetailsPanel(self._http_workbench, self.tr)
         self._http_workbench.add(self._http_details, weight=0)
-        self._http_details.bind("<<HttpDetailsChanged>>", self._schedule_history_layout)
+        self._http_details.bind("<<HttpDetailsChanged>>", self._http_details_changed)
         self.history.bind("<Return>", self._open_message_inspector)
         self.history.bind("<KP_Enter>", self._open_message_inspector)
         self._http_history_menu = tk.Menu(self.history, name="exchange_actions", tearoff=False, **menu_options)
@@ -408,11 +429,18 @@ class WireSiftApp:
         self._preview_revisions: dict[str, str] = {}
         self._traffic_splitters: dict[str, Callable[[int], None]] = {}
         self._restore_http_details_split = bind_splitter(
-            self._http_workbench, lambda: (420, 230),
+            self._http_workbench, lambda: (_HTTP_MESSAGES_MIN_WIDTH, _HTTP_DETAILS_MIN_WIDTH),
             ratio=layout.get("http_details", TRAFFIC_LAYOUT_DEFAULTS["http_details"]),
             on_change=lambda ratio: self._write_traffic_layout({"http_details": ratio}),
         )
         self._traffic_splitters["http_details"] = self._restore_http_details_split
+        self._http_workbench.bind("<Configure>", self._layout_http_inspector, add="+")
+        self._traffic_splitters["target_map"] = bind_splitter(
+            self._http_workspace, self._target_split_minimums,
+            ratio=layout.get("target_map", TRAFFIC_LAYOUT_DEFAULTS["target_map"]),
+            on_change=lambda ratio: self._write_traffic_layout({"target_map": ratio}),
+        )
+        self._http_workspace.configure(takefocus=False)
         self._bind_traffic_splitters(
             "http", layout, http_panes, http_detail, self.history,
             self._traffic_previews["request"], self._traffic_previews["response"],
@@ -468,6 +496,10 @@ class WireSiftApp:
                 return
             self._compact_proxy_layout = compact
             heading.grid_configure(columnspan=1 if compact else 2)
+            if compact:
+                brand.grid_remove()
+            else:
+                brand.grid()
             navigation.grid_configure(
                 row=0 if compact else 1, column=1 if compact else 0,
                 columnspan=1 if compact else 2, pady=0 if compact else (1, 6),
@@ -507,60 +539,101 @@ class WireSiftApp:
             self._settings_pages.configure(style=style)
 
     def _select_workspace(self, index: int) -> None:
-        self._capture_tabs.select(index)
+        if index in (0, _TARGET_WORKSPACE):
+            from_http = self._capture_tabs.index("current") == 0
+            self._capture_tabs.select(0)
+            self._set_resource_view(index == _TARGET_WORKSPACE, take_focus=from_http)
+        else:
+            self._capture_tabs.select(index)
 
     def _toggle_http_details(self) -> None:
-        if self._show_http_details.get():
-            self._http_workbench.add(self._http_details, weight=0)
-            self._http_workbench.configure(takefocus=True)
-            self.root.after_idle(self._restore_http_details_split, None)
-        else:
-            self._http_workbench.forget(self._http_details)
-            self._http_workbench.configure(takefocus=False)
-            self._restore_http_details_split(None)
-            self._details_toggle.focus_set()
+        self._layout_http_inspector()
+        self._details_toggle.focus_set()
         self._schedule_history_layout()
 
-    def _schedule_history_layout(self, _event: tk.Event | None = None) -> None:
+    def _target_split_minimums(self) -> tuple[int, int]:
+        messages = sum(self._traffic_previews[key].minimum_width(compact=True) for key in ("request", "response"))
+        return 285, max(380, messages + SASH_THICKNESS)
+
+    def _narrow_target(self) -> bool:
+        minimum = _HTTP_MESSAGES_MIN_WIDTH + _HTTP_DETAILS_MIN_WIDTH + SASH_THICKNESS
+        return self._show_resources and self._http_workbench.winfo_width() < minimum
+
+    def _layout_http_inspector(self, _event: tk.Event | None = None) -> None:
+        workbench = self._http_workbench
+        narrow = self._narrow_target()
+        preference = self._show_narrow_target_details if narrow else self._show_http_details
+        if self._details_toggle.cget("variable") != str(preference):
+            self._details_toggle.configure(variable=preference)
+        show_details = preference.get()
+        show_messages = not (narrow and show_details)
+        panes = workbench.panes()
+        focused = self.root.focus_get()
+        for pane, visible, weight, position in (
+            (self._http_messages, show_messages, 1, 0),
+            (self._http_details, show_details, 0, "end"),
+        ):
+            if visible and str(pane) not in panes:
+                workbench.insert(position, pane, weight=weight)
+            elif not visible and str(pane) in panes:
+                workbench.forget(pane)
+                if focused is pane or str(focused).startswith(f"{pane}."):
+                    self._schedule_workspace_focus(0, self._details_toggle)
+        if workbench.panes() != panes:
+            resizable = show_messages and show_details
+            workbench.configure(takefocus=resizable)
+            if resizable:
+                self.root.after_idle(self._restore_http_details_split, None)
+
+    def _http_details_changed(self, _event: tk.Event) -> None:
+        if not self._show_resources:
+            self._schedule_history_layout()
+
+    def _schedule_history_layout(self) -> None:
         if self._history_layout_job is None:
             self._history_layout_job = self.root.after_idle(self._restore_history_layout)
 
     def _restore_history_layout(self) -> None:
         self._history_layout_job = None
-        self._traffic_splitters["http_history"](None)
+        key = "target_map" if self._show_resources else "http_history"
+        self._traffic_splitters[key](None)
+        if self._narrow_target():
+            self._traffic_splitters["http_preview"](None)
 
-    def _toggle_resources(self, *, take_focus: bool = True) -> None:
-        requested = self._show_resources.get()
-        if requested == (self._resource_map.winfo_manager() == "grid"):
+    def _set_resource_view(self, visible: bool, *, take_focus: bool = True) -> None:
+        if visible == self._show_resources:
             return
+
         self._workspace_focus_generation += 1
-        if requested:
+        table = self.history.master
+        stack = table.master
+        if visible:
             self._history_return_focus = self.root.focus_get()
             if self._search_job is not None:
                 self._apply_search()
             if window := self.root.children.get("saved_history_filters"):
                 window.destroy()
-            for widget in self._history_table_widgets:
-                widget.grid_remove()
-            self._resource_map.grid()
-            self._load_resources()
+            stack.forget(table)
+            self._http_workspace.insert(0, self._resource_map, weight=0)
         else:
-            self._resource_map.grid_remove()
-            for widget in self._history_table_widgets:
-                widget.grid()
+            self._http_workspace.forget(self._resource_map)
+            stack.insert(0, table, weight=3)
+        self._http_workspace.configure(takefocus=visible)
+        stack.configure(takefocus=not visible)
+        self._show_resources = visible
+        self._layout_http_inspector()
+        if visible:
+            self._load_resources()
 
         self._sync_capture_controls()
         self._inspect()
         self._schedule_history_layout()
         if take_focus:
-            if self._resources_active:
-                focus = self._resource_map.tree
-            else:
-                focus = self._history_return_focus
-                if focus not in (self.history, self._search_entry):
-                    focus = self.history if self.history.selection() else self._search_entry
+            focus = self._resource_map.tree if visible else self._history_return_focus
+            if focus not in (self._resource_map.tree, self.history, self._search_entry):
+                focus = self.history if self.history.selection() else self._search_entry
             self._schedule_workspace_focus(0, focus)
-        if not requested:
+        if not visible:
             self._history_return_focus = None
 
     def _load_resources(self) -> None:
@@ -574,7 +647,7 @@ class WireSiftApp:
         return self._project.http_resource_page(before_id=before_id)
 
     def _inspect_resource(self, _exchange_id: int | None) -> None:
-        if self._show_resources.get():
+        if self._show_resources:
             self._inspect()
 
     def _history_surface(
@@ -588,7 +661,7 @@ class WireSiftApp:
         history = ttk.Treeview(panel, columns=columns, show="headings", selectmode="browse", height=12)
         history.grid(row=0, column=0, sticky="nsew")
         for column, width in zip(columns, widths):
-            history.column(column, width=width, minwidth=46, stretch=column in ("url", "relay_destination_address"))
+            history.column(column, width=width, minwidth=46, stretch=column in ("history_path", "relay_destination_address"))
         scrollbar = ttk.Scrollbar(panel, orient="vertical", command=history.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
         horizontal = ttk.Scrollbar(panel, orient="horizontal", command=history.xview)
@@ -604,9 +677,8 @@ class WireSiftApp:
         def stack_minimums() -> tuple[int, int]:
             row_height = int(ttk.Style(history).lookup("Treeview", "rowheight"))
             # Keep one history row at short heights, otherwise two, and room for the previews.
-            widget = self._resource_map.tree if protocol == "http" and self._show_resources.get() else history
             rows = 1 if protocol == "http" and self._compact_proxy_layout else 2
-            table = history.master.winfo_reqheight() - (int(widget.cget("height")) - rows) * row_height
+            table = history.master.winfo_reqheight() - (int(history.cget("height")) - rows) * row_height
             preview = max(first.minimum_height(), second.minimum_height())
             if protocol == "http" and self._show_http_details.get():
                 headers = self._http_details.headers
@@ -615,7 +687,8 @@ class WireSiftApp:
             return table, preview
 
         def preview_minimums() -> tuple[int, int]:
-            return first.minimum_width(), second.minimum_width()
+            compact = protocol == "http" and self._narrow_target()
+            return first.minimum_width(compact=compact), second.minimum_width(compact=compact)
 
         for name, panes, minimums in (("history", stack, stack_minimums), ("preview", directions, preview_minimums)):
             key = f"{protocol}_{name}"
@@ -701,6 +774,7 @@ class WireSiftApp:
         preview = TrafficPreview(
             parent, key, self.tr, lambda: self._activate_preview_tab(tab),
             lambda placement: self._remember_detached_preview(key, placement), self._cancel_startup_preview_focus,
+            message_modes=tab == 0,
         )
         self._traffic_previews[key] = preview
         self._preview_menu.add_command(command=preview.open)
@@ -735,10 +809,11 @@ class WireSiftApp:
         ):
             accelerator = self._shortcut + suffix if suffix else ""
             self._project_menu.add_command(label=self.tr(key), accelerator=accelerator, command=action)
-        for index, key in enumerate(("proxy_settings_section", "relay_tab", "settings")):
+        for index, key in _WORKSPACES:
             label = self.tr(key)
             self._workspace_buttons[index].configure(text=label)
-            self._capture_tabs.tab(index, text=label, underline=0)
+            if index != _TARGET_WORKSPACE:
+                self._capture_tabs.tab(index, text=label, underline=0)
         self._settings_pages.tab(self._proxy_settings, text=self.tr("proxy_settings_section"), underline=0)
         self._settings_pages.tab(self._appearance_settings, text=self.tr("appearance"), underline=0)
         for choice, theme in zip(self._theme_choices, THEMES, strict=True):
@@ -755,8 +830,6 @@ class WireSiftApp:
             (self.annotation_button, "annotation"), (self._bookmark_filter, "bookmark_filter"),
             (self._status_label, "status"), (self._saved_filters_button, "saved_filters_button"),
             (self._details_toggle, "http_details"),
-            (self._history_view_button, "history"),
-            (self._resources_toggle, "http_resources"),
             (self._tls_ca_button, "tls_choose_ca"), (self._tls_reset_button, "tls_reset_ca"),
             (self.tls_details_button, "tls_details"),
             (self._client_button, "client_launch"),
@@ -768,12 +841,14 @@ class WireSiftApp:
         status_class = max(0, self._status_filter.current())
         self._status_filter.configure(values=(self.tr("status_all"), "1xx", "2xx", "3xx", "4xx", "5xx"))
         self._status_filter.current(status_class)
-        for column in COLUMNS:
-            self.history.heading(column, text=self.tr(column))
+        for column in COLUMNS[:-1]:
+            self.history.heading(column, text="#" if column == "id" else self.tr(column))
         for column in RELAY_COLUMNS:
             self.relay_history.heading(column, text=self.tr(column))
         self._show_project_label()
         self._sync_capture_controls()
+        if self._show_resources:
+            self._schedule_history_layout()
         self._render_status()
         self._refresh_history(incoming=self._history_page.new_entries)
         self._inspect()
@@ -1120,9 +1195,7 @@ class WireSiftApp:
         if self._project is not project:
             return
         self._activate_preview_tab(0)
-        if self._show_resources.get():
-            self._show_resources.set(False)
-            self._toggle_resources(take_focus=False)
+        self._set_resource_view(False, take_focus=False)
         self.root.after_idle(self._restore_http_history, project, location)
 
     def _restore_http_history(self, project: Project, location: _HttpHistoryLocation) -> None:
@@ -1271,10 +1344,14 @@ class WireSiftApp:
     def _sync_capture_controls(self) -> None:
         importing = self._packet_results is not None
         copying = self._copy_results is not None
+        workspace = self._capture_tabs.index("current")
+        self._active_workspace.set(_TARGET_WORKSPACE if workspace == 0 and self._show_resources else workspace)
         history_active = not (self._settings_active or self._resources_active)
+        self._http_view_label.configure(text=self.tr("site_map" if self._resources_active else "history"))
         for frame, visible in (
-            (self._proxy_navigation, not (self._relay_active or self._settings_active)),
-            (self._capture_controls, not self._settings_active),
+            (self._http_navigation, not (self._relay_active or self._settings_active)),
+            (self._proxy_settings_button, not self._resources_active),
+            (self._capture_controls, history_active),
             (self._history_controls, history_active),
             (self._history_paging, history_active),
         ):
@@ -1498,7 +1575,6 @@ class WireSiftApp:
 
     def _change_tab(self, _event: tk.Event) -> None:
         workspace = self._capture_tabs.index("current")
-        self._active_workspace.set(workspace)
         if workspace == 2:
             if not self._settings_active:
                 self._settings_return_focus = self._settings_return_focus or self.root.focus_get()
@@ -1613,9 +1689,8 @@ class WireSiftApp:
         return True
 
     def _focus_search(self, _event: tk.Event | None = None) -> str:
-        if not self._relay_active and self._show_resources.get():
-            self._show_resources.set(False)
-            self._toggle_resources(take_focus=False)
+        if not self._relay_active:
+            self._set_resource_view(False, take_focus=False)
         if self._settings_active:
             self._settings_return_focus = self._search_entry
             self._close_proxy_settings()
@@ -1771,12 +1846,17 @@ class WireSiftApp:
             duration = self.tr("duration_value", value=number(self.language, row.duration_ns / 1e6, 1))
             if isinstance(row, RelayRow):
                 outcome = self.tr(f"relay_{row.outcome}") if row.outcome in RELAY_OUTCOMES else row.outcome
-                fields = (row.client_endpoint, row.upstream_endpoint, outcome)
+                values = (timestamp, row.client_endpoint, row.upstream_endpoint, outcome, duration)
             else:
-                fields = (row.method, row.url, row.status)
-            values = (timestamp, *fields, duration)
-            if isinstance(row, HistoryRow):
-                values += ("★" if row.bookmarked else "",)
+                host, target, url = _history_address(row.url)
+                method = "—"
+                if isinstance(row.method, str):
+                    method = visible_text(row.method[:HISTORY_METHOD_CHARS], multiline=False)
+                size = "—" if row.response_bytes is None else number(self.language, row.response_bytes)
+                values = (
+                    row.id, host, method, target, row.status, size, duration, timestamp,
+                    "★" if row.bookmarked else "", url,
+                )
             tree.insert("", "end", iid=str(row.id), values=values)
         if previous and tree.exists(previous[0]):
             tree.selection_set(previous[0])
@@ -1799,7 +1879,7 @@ class WireSiftApp:
         tree = self.relay_history if relay else self.history
         selected = tree.selection()
         exchange_id = int(selected[0]) if selected else None
-        if not relay and self._show_resources.get():
+        if not relay and self._show_resources:
             exchange_id = self._resource_map.selected_exchange
         record = None
         try:
@@ -2096,15 +2176,11 @@ class WireSiftApp:
     def _message(
         self, pane: TrafficPreview, first_line: str, message: HttpMessagePreview,
     ) -> None:
-        headers = recorded_header_text(message.headers, self.tr)
         preview, total = message.body, message.body_bytes
-        text = f"{first_line}\n{headers}" if headers else first_line
-        if preview:
-            text += "\n\n" + preview.decode("utf-8", errors="backslashreplace")
         caption = self.tr(
             "inspect_size", shown=number(self.language, len(preview)), total=number(self.language, total)
         ) if total else self.tr("inspect_empty")
-        pane.render(text, caption)
+        pane.render_message(first_line, message, caption)
 
     def _relay_message(self, pane: TrafficPreview, preview: bytes, total: int, eof: bool) -> None:
         caption = self.tr(

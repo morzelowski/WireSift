@@ -84,6 +84,7 @@ class HistoryRow:
     status: int
     duration_ns: int
     bookmarked: bool = False
+    response_bytes: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

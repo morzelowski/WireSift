@@ -14,7 +14,7 @@ from tkinter import ttk
 from unittest.mock import patch
 
 from tests.gui_packet_smoke import _import_capture, _select_capture
-from tests.gui_smoke import Desktop, run_phase
+from tests.gui_smoke import Desktop, REQUEST_PRETTY, run_phase
 from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, serve_origin
 from tests.test_pcap import enhanced_packet, interface, ipv4, option, section_header
 from wiresift.model import HttpClientSocket, HttpTimelineTiming
@@ -391,7 +391,7 @@ def _check_http_to_tcp(path: Path) -> None:
         assert app.history.exists(other_row)
         assert app.history.focus() == original_row
         desktop.until(lambda: desktop.root.focus_get() is app.history, "HTTP history widget focus after Back")
-        assert REQUEST_BODY.decode() in app.request_text.get("1.0", "end-1c")
+        assert REQUEST_PRETTY in app.request_text.get("1.0", "end-1c")
 
         app.history.selection_set(other_row)
         desktop.root.update()

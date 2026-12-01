@@ -68,11 +68,13 @@ class ResourceMapPanel(ttk.Frame):
         )
         self._path_entry.grid(row=4, column=1, columnspan=4, sticky="ew", pady=(4, 0))
 
-        self._refresh = ttk.Button(self, name="refresh", command=self.refresh, style="PreviewAction.TButton", width=0)
-        self._newer = ttk.Button(self, name="newer", command=self._show_newer, style="PreviewAction.TButton", width=0)
-        self._older = ttk.Button(self, name="older", command=self._show_older, style="PreviewAction.TButton", width=0)
-        for column, button in enumerate((self._refresh, self._newer, self._older), 1):
-            button.grid(row=5, column=column, sticky="e", padx=(5, 0), pady=(4, 0))
+        actions = ttk.Frame(self, name="actions")
+        actions.grid(row=5, column=0, columnspan=5, sticky="e", pady=(4, 0))
+        self._refresh = ttk.Button(actions, name="refresh", command=self.refresh, style="PreviewAction.TButton", width=0)
+        self._newer = ttk.Button(actions, name="newer", command=self._show_newer, style="PreviewAction.TButton", width=0)
+        self._older = ttk.Button(actions, name="older", command=self._show_older, style="PreviewAction.TButton", width=0)
+        for column, button in enumerate((self._refresh, self._newer, self._older)):
+            button.grid(row=0, column=column, padx=(5, 0))
         self.bind("<Configure>", self._wrap_labels)
         self.retranslate()
         self._sync_buttons()
