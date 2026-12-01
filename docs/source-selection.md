@@ -1,6 +1,19 @@
 # Choosing a traffic source
 
-WireSift can make one owned application's diagnostic traffic easier to reach through a chosen local origin and a listener dedicated to that launch. The source picker records the selected launch or display scope, the observation method, and the strength of the available association. Selecting a window gives a convenient starting point for filtering by its owning process. Many applications send traffic through worker processes or share one network process across several windows.
+WireSift can launch a compatible program or an isolated Chromium profile for a configured loopback origin. An exchange in project history confirms that traffic used the configured listener. The following source-selection designs include future work for selecting already-running applications, attributing socket ownership, and observing managed interfaces.
+
+## Verify an isolated Chromium window
+
+Run the graphical smoke from the repository root with a local Chromium-family executable and a desktop session. On Linux, an isolated Xvfb display and the `x11-utils` package also work.
+
+```sh
+WIRESIFT_TEST_CHROMIUM='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' \
+  python3 -m tests.gui_chromium_smoke
+```
+
+The test uses the app's **Launch client** dialog and checks the launched process for a visible browser window. It serves a synthetic page on loopback, finds the browser's exchange in WireSift, verifies cleanup of the disposable profile when the child exits, and opens the saved project in a fresh desktop process. The test uses an independent profile. Each runner records the browser it actually used. [Ubuntu runner image](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md), [macOS runner image](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-arm64-Readme.md), [Windows runner image](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md)
+
+A local Apple Silicon run with macOS 27.0.1 and Google Chrome 158.0.8127.37 observed a visible window belonging to the launched PID and reopened the same GET 200 exchange in WireSift. The window check verified the test process and the capture verified the dedicated listener. [Graphical browser smoke](../tests/gui_chromium_smoke.py)
 
 ## First-use choices
 
