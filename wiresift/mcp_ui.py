@@ -139,6 +139,7 @@ class McpApproval:
                 self._show_sharing(display_name, path.name)
             except tk.TclError:
                 reader.close()
+                self.dismiss()
                 return None
         return reader
 

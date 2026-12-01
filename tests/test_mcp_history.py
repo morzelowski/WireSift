@@ -126,6 +126,17 @@ class ProjectHistoryReaderTest(unittest.TestCase):
                 with self.assertRaises(ProjectFormatError):
                     ProjectHistoryReader(self.path)
 
+    def test_rechecks_schema_for_each_page(self) -> None:
+        with closing(Project(self.path)) as writer:
+            writer.append(EXCHANGE)
+        with closing(ProjectHistoryReader(self.path)) as reader:
+            self.assertEqual(len(reader.search()["rows"]), 1)
+            with closing(sqlite3.connect(self.path)) as writer, writer:
+                writer.execute("ALTER TABLE exchanges RENAME COLUMN duration_ns TO old_duration_ns")
+                writer.execute("ALTER TABLE exchanges ADD COLUMN duration_ns INTEGER AS (length(url))")
+            with self.assertRaises(ProjectFormatError):
+                reader.search()
+
     def test_missing_and_unrelated_paths_are_rejected(self) -> None:
         with self.assertRaises(sqlite3.OperationalError):
             ProjectHistoryReader(self.path)

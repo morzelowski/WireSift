@@ -96,9 +96,14 @@ class ProjectHistoryReader:
             parameters.append(status)
         parameters.append(limit + 1)
         with _read_budget(self._db):
-            rows = self._db.execute(
-                f"{_SELECT} WHERE {' AND '.join(conditions)} ORDER BY id DESC LIMIT ?", parameters,
-            ).fetchall()
+            self._db.execute("BEGIN")
+            try:
+                _validate_history_table(self._db)
+                rows = self._db.execute(
+                    f"{_SELECT} WHERE {' AND '.join(conditions)} ORDER BY id DESC LIMIT ?", parameters,
+                ).fetchall()
+            finally:
+                self._db.rollback()
         return {
             "rows": [dict(zip(_FIELDS, row, strict=True)) for row in rows[:limit]],
             "next_before_id": rows[limit - 1][0] if len(rows) > limit else None,

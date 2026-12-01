@@ -17,9 +17,10 @@ def run_stdio() -> int:
         return 1
     transport = Stdio(sys.stdin.fileno(), sys.stdout.fileno())
     desktop = None
+    active_approval = None
 
     def approve(name: str | None, interrupted: Callable[[], bool]) -> ProjectHistoryReader | None:
-        nonlocal desktop
+        nonlocal desktop, active_approval
         if interrupted():
             return None
         if desktop is None:
@@ -58,9 +59,17 @@ def run_stdio() -> int:
             if reader is not None:
                 reader.close()
             return None
+        if reader is not None:
+            active_approval = approval
         return reader
 
-    server = HistoryServer(approve)
+    def dismiss_approval() -> None:
+        nonlocal active_approval
+        approval, active_approval = active_approval, None
+        if approval is not None:
+            approval.dismiss()
+
+    server = HistoryServer(approve, dismiss_approval)
 
     def dispatch(request: Request) -> None:
         def interrupted() -> bool:
@@ -76,6 +85,7 @@ def run_stdio() -> int:
         if transport.closed.is_set():
             desktop.quit()
             return
+        server.reconcile_approval()
         for _ in range(4):
             try:
                 request = transport.requests.get_nowait()

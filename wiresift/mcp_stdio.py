@@ -101,11 +101,14 @@ def _valid_arguments(arguments: object) -> bool:
 
 
 class HistoryServer:
-    def __init__(self, approve: Callable[[str | None, Callable[[], bool]], ProjectHistoryReader | None]):
+    def __init__(self, approve: Callable[[str | None, Callable[[], bool]], ProjectHistoryReader | None],
+                 dismiss_approval: Callable[[], None]):
         self._approve = approve
+        self._dismiss_approval = dismiss_approval
         self._reader = None
         self._scope = None
         self._decided = False
+        self._initial_request = None
         self._calls: deque[float] = deque()
 
     def close(self) -> None:
@@ -114,8 +117,23 @@ class HistoryServer:
             self._reader = None
         self._scope = None
         self._decided = True
+        self._initial_request = None
+
+    def _discard_approval(self) -> None:
+        self.close()
+        self._decided = False
+        self._dismiss_approval()
+
+    def reconcile_approval(self) -> None:
+        request = self._initial_request
+        if request is not None:
+            if request.delivered.is_set():
+                self._initial_request = None
+            elif request.cancelled.is_set():
+                self._discard_approval()
 
     def respond(self, request: Request, interrupted: Callable[[], bool]) -> dict | None:
+        self.reconcile_approval()
         if interrupted():
             return None
         if request.parse_error:
@@ -155,10 +173,11 @@ class HistoryServer:
             return _error(request_id, -32601, "Method not found")
         if params.get("name") != _TOOL_NAME or not isinstance(params.get("arguments", {}), dict):
             return _error(request_id, -32602, "Invalid tool call")
-        fields = self._search(params.get("arguments", {}), client_name, interrupted)
+        fields = self._search(params.get("arguments", {}), client_name, request, interrupted)
         return None if interrupted() else _result(request_id, fields)
 
-    def _search(self, arguments: dict, client: str | None, interrupted: Callable[[], bool]) -> dict:
+    def _search(self, arguments: dict, client: str | None, request: Request,
+                interrupted: Callable[[], bool]) -> dict:
         now = monotonic()
         while self._calls and now - self._calls[0] >= 1:
             self._calls.popleft()
@@ -179,12 +198,15 @@ class HistoryServer:
             self._reader = reader
             if self._reader is not None:
                 self._scope = secrets.token_urlsafe(18)
+                self._initial_request = request
                 scope = self._scope
         if interrupted() or self._reader is None or self._scope is None or scope != self._scope:
             return _tool_error("A matching, locally approved WireSift project scope is required.")
         try:
             content = {**self._reader.search(**arguments), "scope": self._scope}
         except PROJECT_ERRORS:
+            if self._initial_request is request:
+                self._discard_approval()
             return _tool_error("WireSift could not read the approved project history.")
         return {"structuredContent": content, "content": [{"type": "text", "text": json.dumps(content)}]}
 
@@ -201,6 +223,7 @@ class Request:
     id: int | str | None = None
     parse_error: bool = False
     cancelled: threading.Event = field(default_factory=threading.Event)
+    delivered: threading.Event = field(default_factory=threading.Event)
 
 
 def _reject_json_constant(_: str) -> None:
@@ -295,6 +318,8 @@ class Stdio:
                     remaining = memoryview(encoded)
                     while remaining and not self.closed.is_set():
                         remaining = remaining[os.write(stdout, remaining):]
+                    if not remaining:
+                        request.delivered.set()
                 finally:
                     self._forget(request)
         except OSError:
