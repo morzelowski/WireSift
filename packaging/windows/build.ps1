@@ -87,18 +87,24 @@ if ($IncludeNativeCapture) {
 $dist = Join-Path $work 'frozen'
 $payload = Join-Path $dist 'WireSift'
 $freezerArguments = @(
-    '-m', 'PyInstaller', '--clean', '--noconfirm', '--onedir', '--windowed', '--noupx', '--name', 'WireSift',
-    '--paths', $repo, '--distpath', $dist, '--workpath', (Join-Path $work 'analysis'), '--specpath', $work
+    '-m', 'PyInstaller', '--clean', '--noconfirm', '--distpath', $dist, '--workpath', (Join-Path $work 'analysis'),
+    (Join-Path $PSScriptRoot 'WireSift.spec'), '--'
 )
-if ($SqlcipherWheel) { $freezerArguments += @('--hidden-import', 'sqlcipher3._sqlite3') }
-if ($IncludeNativeCapture) {
-    $freezerArguments += @('--hidden-import', 'wiresift._native_capture', '--add-binary', "${stablePythonDll}:.")
-} else {
-    $freezerArguments += @('--exclude-module', 'wiresift._native_capture')
-}
-$freezerArguments += (Join-Path $PSScriptRoot 'launch.py')
+if ($SqlcipherWheel) { $freezerArguments += '--sqlcipher' }
+if ($IncludeNativeCapture) { $freezerArguments += @('--stable-python-dll', $stablePythonDll) }
 & $python @freezerArguments
 if ($LASTEXITCODE -ne 0) { throw 'Freezing WireSift failed.' }
+$launcherProbe = @'
+import sys
+import pefile
+
+for path, subsystem in zip(sys.argv[1:], (2, 3), strict=True):
+    with pefile.PE(path, fast_load=True) as binary:
+        if binary.FILE_HEADER.Machine != 0x8664 or binary.OPTIONAL_HEADER.Subsystem != subsystem:
+            raise SystemExit("The frozen Windows launchers have unexpected architecture or subsystems.")
+'@
+& $python -c $launcherProbe (Join-Path $payload 'WireSift.exe') (Join-Path $payload 'WireSiftMCP.exe')
+if ($LASTEXITCODE -ne 0) { throw 'Verifying the frozen desktop and MCP launchers failed.' }
 if ($SqlcipherWheel) {
     $frozenExtensions = @(Get-ChildItem -LiteralPath $payload -Filter '_sqlite3*.pyd' -File -Recurse |
         Where-Object { $_.Directory.Name -ceq 'sqlcipher3' })
