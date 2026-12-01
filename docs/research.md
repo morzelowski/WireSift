@@ -114,6 +114,18 @@ Make the history, request, response and connection detail panels resizable and m
 
 Evaluate the proposal by opening and comparing two saved exchanges, then returning to the same history record while capture continues. Repeat while changing split proportions, detaching a panel and removing a display. In a separate restart trial, verify the saved layout and the reset action. Record keyboard and mouse operation, minimum size in five locales, focus return and screen-reader announcements in the installed app on each platform. Existing inspector resizing and comparison tests prove parts of this path. Full workspace behavior remains a candidate. [Desktop acceptance](feature-matrix.md#inspection-navigation-and-sharing)
 
+### Approved desktop layout
+
+The owner approved the interactive WireSift desktop prototype on December 1, 2026. The reviewed standalone HTML has SHA-256 `60b69c6c0275bc2d21210bee186c05cdd98a84baf119f5672bff88507ac416df`. It uses synthetic records and presents the intended layout and navigation for the native application.
+
+- Use a compact project header and one global tool row. Proxy keeps its local views and direct listener settings shortcut together. Show each local view when its workflow is ready for use.
+- Give HTTP history the full width above the resizable request and response panels. Put message formats under their panel titles. Place the collapsible details panel alongside the messages and keep both the table and filters visible when it opens.
+- Put the host and path hierarchy on the left of the Target workspace. Place matching exchanges above the selected record on the right. Preserve selection, search, scroll position and pane sizes as the user moves between workspaces.
+- Give listener settings an inline editor for the bind address and port. Take the destination from the request in normal proxy mode and keep a fixed route as a separate choice. Keep network and trust controls in the same settings workspace.
+- Implement the approved Dark Violet, Light Violet and Graphite appearance with readable selection and keyboard focus. Verify each shipping layout with the full language catalog and at the minimum desktop size.
+
+The prototype has an Overview, Target, Proxy, request workbench, variants, sessions, Decoder, Comparer, TCP Relay, Packets, Activity, Organizer, Integrations and Settings. The [feature matrix](feature-matrix.md) records which outcomes have evidence from the running app.
+
 ### Native docking trial
 
 An isolated PySide6 Essentials 6.12.1 trial on macOS loaded a synthetic WireSift project with 192 HTTP exchanges and eight TCP connections through the existing project read APIs. The trial paged history and displayed stored details with five dockable panels. A native interaction detached the request panel into a separate window. Automated checks exercised resizing, redocking and restoring a saved layout in a second window, and verified that the project bytes remained intact. Manual separator dragging in the native window still needs verification. [Qt dock widgets](https://doc.qt.io/qt-6/qdockwidget.html) · [Qt layout state](https://doc.qt.io/qt-6/qmainwindow.html#saveState)
