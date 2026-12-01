@@ -36,6 +36,18 @@ python3 -m venv "$work/venv"
 python="$work/venv/bin/python"
 "$python" -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r "$script_dir/build-requirements.txt"
 
+sqlcipher_wheel=${WIRESIFT_SQLCIPHER_WHEEL:-}
+set --
+if [[ -n $sqlcipher_wheel ]]; then
+    test -f "$sqlcipher_wheel"
+    test -s "$notice_dir/sqlcipher3.txt"
+    test -s "$notice_dir/SQLCipher.txt"
+    test -s "$notice_dir/OpenSSL-SQLCipher.txt"
+    "$python" -m pip install --no-index --no-deps "$sqlcipher_wheel"
+    (cd "$source_root" && "$python" -c 'from wiresift.project_cipher import require_sqlcipher; require_sqlcipher()')
+    set -- --hidden-import sqlcipher3._sqlite3
+fi
+
 cat > "$work/WireSift.py" <<'PY'
 from wiresift.__main__ import main
 
@@ -47,7 +59,7 @@ PYTHONHASHSEED=0 PYINSTALLER_CONFIG_DIR="$work/pyinstaller" \
     "$python" -m PyInstaller --clean --noconfirm --onedir --windowed --noupx \
     --name WireSift --target-architecture arm64 --osx-bundle-identifier io.github.morzelowski.WireSift \
     --paths "$source_root" --add-data "$notice_dir:ThirdPartyNotices" \
-    --specpath "$work" --workpath "$work/build" --distpath "$work/dist" "$work/WireSift.py"
+    --specpath "$work" --workpath "$work/build" --distpath "$work/dist" "$@" "$work/WireSift.py"
 
 app="$work/dist/WireSift.app"
 "$python" - "$app/Contents/Info.plist" "$version" <<'PY'
@@ -64,6 +76,17 @@ PY
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
 test "$(/usr/bin/lipo -archs "$app/Contents/MacOS/WireSift")" = arm64
+if [[ -n $sqlcipher_wheel ]]; then
+    cipher_module=$(find "$app/Contents/Frameworks" -type f -path '*/sqlcipher3/_sqlite3*.so')
+    test -f "$cipher_module"
+    test "$(/usr/bin/lipo -archs "$cipher_module")" = arm64
+    test "$(/usr/bin/nm -gUj "$cipher_module" | LC_ALL=C sort -u)" = _PyInit__sqlite3
+    links=$(/usr/bin/otool -L "$cipher_module")
+    if printf '%s\n' "$links" | tail -n +2 | grep -Eq 'libcrypto|libssl|libsqlite3'; then
+        echo "The frozen SQLCipher extension has unexpected dynamic dependencies." >&2
+        exit 1
+    fi
+fi
 
 mkdir "$work/image"
 ditto "$app" "$work/image/WireSift.app"

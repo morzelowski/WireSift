@@ -26,9 +26,28 @@ jobs:
           architecture: arm64
       - name: Collect runtime notices
         run: python3 packaging/macos/prepare-notices.py "$RUNNER_TEMP/wiresift-notices"
+      - name: Build private SQLCipher runtime from pinned sources
+        run: |
+          wheel_dir="$RUNNER_TEMP/wiresift-sqlcipher"
+          bash packaging/macos/build-sqlcipher-wheel.sh "$wheel_dir" "$RUNNER_TEMP/wiresift-notices"
+          wheels=("$wheel_dir"/sqlcipher3-*.whl)
+          test "${#wheels[@]}" = 1
+          test -f "${wheels[0]}"
+          printf 'WIRESIFT_SQLCIPHER_WHEEL=%s\n' "${wheels[0]}" >> "$GITHUB_ENV"
+      - name: Verify native encrypted-project capture and reopen
+        run: |
+          test_env="$RUNNER_TEMP/wiresift-encryption-test"
+          python3 -m venv "$test_env"
+          "$test_env/bin/python" -m pip install --no-index --no-deps "$WIRESIFT_SQLCIPHER_WHEEL"
+          "$test_env/bin/python" -m unittest tests.test_project_encryption
+          "$test_env/bin/python" -m tests.gui_encryption_smoke
       - name: Build ad-hoc signed Apple Silicon prototype
-        run: bash packaging/macos/build-dmg.sh . 0.1.0 "dist/macos" "$RUNNER_TEMP/wiresift-notices"
+        run: |
+          bash packaging/macos/build-dmg.sh . 0.1.0 "dist/macos" "$RUNNER_TEMP/wiresift-notices"
+          cp "$RUNNER_TEMP/wiresift-sqlcipher/"{sqlcipher-wheel-SHA256SUMS,sqlcipher-library-links.txt} dist/macos/
       - name: Mount, open, copy, launch and remove the prototype
+        env:
+          WIRESIFT_VERIFY_SQLCIPHER: '1'
         run: bash packaging/macos/smoke-dmg.sh dist/macos/WireSift-0.1.0-prototype-macos-arm64.dmg
       - uses: actions/upload-artifact@v4
         with:
