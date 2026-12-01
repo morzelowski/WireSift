@@ -3,11 +3,14 @@ name: Native prototype packages
 on:
   push:
     branches:
-      - work/http-capture
+      - main
+      - 'work/**'
     paths:
       - '.github/workflows/prototype-packages.yml'
       - 'packaging/**'
       - 'wiresift/**'
+      - 'tests/gui_encryption_smoke.py'
+      - 'tests/test_project_encryption.py'
   workflow_dispatch:
 
 permissions:

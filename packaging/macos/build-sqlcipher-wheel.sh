@@ -10,6 +10,16 @@ if [[ $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
     exit 2
 fi
 
+CC=$(xcrun --sdk macosx --find clang)
+SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
+export CC SDKROOT
+export MACOSX_DEPLOYMENT_TARGET=11.0
+export ARCHFLAGS='-arch arm64'
+if ! printf '#include <stdlib.h>\n#include <string.h>\n#include <sys/types.h>\n' | "$CC" -arch arm64 -fsyntax-only -x c -; then
+    echo "Clang could not find the standard C headers in macOS SDK: $SDKROOT" >&2
+    exit 1
+fi
+
 script_dir=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1" "$2"
 output_dir=$(cd "$1" && pwd)
@@ -34,6 +44,8 @@ openssl_sha=603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a
 wrapper_archive=sqlcipher3-0.6.5.tar.gz
 wrapper_url="https://files.pythonhosted.org/packages/8b/89/6f67a4ea4e837f32b837808665c03b9caca82b3df699c870676b362d6df5/$wrapper_archive"
 wrapper_sha=368a77f1bc8f6a5b88a7b0774bcf681dc8127511948727a359223629efd9d634
+cipher_notice_url=https://raw.githubusercontent.com/sqlcipher/sqlcipher/v4.20.0/LICENSE.md
+cipher_notice_sha=2a2826f6acf46fa650730cf42cbb22a642be33a7ef119c9c4f4bf6daf3bef48e
 
 download_source() (
     cd "$work"
@@ -43,10 +55,13 @@ download_source() (
 )
 download_source "$openssl_url" "$openssl_archive" "$openssl_sha"
 download_source "$wrapper_url" "$wrapper_archive" "$wrapper_sha"
+(
+    cd "$work"
+    curl --fail --silent --show-error --location --retry 2 --max-time 20 \
+        --output SQLCipher.txt "$cipher_notice_url"
+    printf '%s  SQLCipher.txt\n' "$cipher_notice_sha" | shasum -a 256 -c -
+)
 
-export CC="$(xcrun --find clang)"
-export MACOSX_DEPLOYMENT_TARGET=11.0
-export ARCHFLAGS='-arch arm64'
 private_crypto="$work/private-openssl"
 (
     cd "$work/openssl-$openssl_version"
@@ -106,9 +121,7 @@ PY
 
 cp "$wrapper/LICENSE" "$notice_dir/sqlcipher3.txt"
 cp "$work/openssl-$openssl_version/LICENSE.txt" "$notice_dir/OpenSSL-SQLCipher.txt"
-curl --fail --silent --show-error --location --retry 2 --max-time 20 \
-    https://raw.githubusercontent.com/sqlcipher/sqlcipher/v4.20.0/LICENSE.md \
-    --output "$notice_dir/SQLCipher.txt"
+cp "$work/SQLCipher.txt" "$notice_dir/SQLCipher.txt"
 cat > "$notice_dir/sqlcipher-source.txt" <<EOF
 SQLCipher 4.20.0 community is included in the sqlcipher3 source distribution.
 WireSift changes sqlcipher3 linkage to use a private static OpenSSL library and export the Python initializer only.
@@ -117,5 +130,8 @@ $wrapper_url
 $wrapper_sha
 $openssl_url
 $openssl_sha
+SQLCipher Community license and SHA-256 digest
+$cipher_notice_url
+$cipher_notice_sha
 EOF
 (cd "$output_dir" && shasum -a 256 "$(basename "${wheels[0]}")" > sqlcipher-wheel-SHA256SUMS)

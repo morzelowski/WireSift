@@ -3,11 +3,15 @@ name: Encrypted project Linux runtime
 on:
   push:
     branches:
-      - work/http-capture
+      - main
+      - 'work/**'
     paths:
       - '.github/workflows/encrypted-linux-runtime.yml'
       - 'packaging/encryption/**'
+      - 'packaging/linux/**'
       - 'wiresift/project*.py'
+      - 'wiresift/runtime_check.py'
+      - 'tests/gui_encryption_smoke.py'
       - 'tests/test_project_encryption.py'
   workflow_dispatch:
     inputs:
@@ -91,7 +95,8 @@ jobs:
       - name: Install, probe and remove the Debian packages
         run: |
           artifact_dir="$RUNNER_TEMP/wiresift-cipher/debs"
-          bash packaging/linux/build-deb.sh "$WIRESIFT_DEB_VERSION" "$artifact_dir"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE" \
+            bash packaging/linux/build-deb.sh "$WIRESIFT_DEB_VERSION" "$artifact_dir"
           bash packaging/encryption/build-encryption-deb.sh "$RUNNER_TEMP/wiresift-encrypted/bin/python" \
             "$RUNNER_TEMP/wiresift-cipher/release" "$WIRESIFT_DEB_VERSION+debian13+py313" \
             "$WIRESIFT_DEB_VERSION" "$artifact_dir"
