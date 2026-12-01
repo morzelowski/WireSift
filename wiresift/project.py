@@ -33,6 +33,7 @@ _PREVIEW_METHOD_CHARS = 256
 _PREVIEW_URL_CHARS = 8192
 _PREVIEW_HEADER_BYTES = 512 * 1024
 _PREVIEW_BODY_BYTES = 16 * 1024
+_IMMUTABLE_LENGTH_LIMIT = 2 * 1024 * 1024
 _HTTP_ENDPOINT_MAX_CHARS = 47  # A bracketed IPv6 address and port.
 
 _BASE_EXCHANGE_COLUMNS = (
@@ -148,12 +149,11 @@ class Project:
         if create and read_only:
             raise ValueError("A read-only project must already exist")
         path = Path(path).resolve(strict=True) if read_only else Path(path).absolute()
-        if read_only and path.suffix.casefold() == ENCRYPTED_PROJECT_SUFFIX:
-            raise ProjectFormatError("Encrypted projects need the regular workspace")
         if read_only:
             closed_project_signature(path)
         backend, phrase = _project_backend(path, password)
         self.encrypted = phrase is not None
+        self._immutable_cipher = read_only and self.encrypted
 
         created = False
         if create:
@@ -176,12 +176,14 @@ class Project:
             self._db.execute("PRAGMA trusted_schema = OFF")
             self._db.execute("PRAGMA foreign_keys = ON")
             if read_only:
-                self._db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2 * 1024 * 1024)
+                if not self._immutable_cipher:
+                    self._db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _IMMUTABLE_LENGTH_LIMIT)
                 self._db.execute("PRAGMA query_only = ON")
                 if _project_version(self._db) != SCHEMA_VERSION:
                     raise ProjectFormatError("Open this project in the desktop workspace to update it")
                 self._open_existing()
-                self._validate_resource_table()
+                self._validate_stored_table("exchanges", "id", _EXCHANGE_COLUMN_NAMES)
+                self._validate_stored_table("exchange_annotations", "exchange_id", ("note", "bookmarked"))
             else:
                 self._db.execute("PRAGMA synchronous = FULL")
                 if created:
@@ -444,14 +446,23 @@ class Project:
     ) -> list[HistoryRow]:
         _validate_status_class(status_class)
         required = ["a.bookmarked = 1"] if bookmarked_only else []
+        started, method, url = "e.started_ns", "e.method", "e.url"
+        status, duration, bookmarked = "e.status", "e.duration_ns", "COALESCE(a.bookmarked, 0)"
+        if self._immutable_cipher:
+            method = f"COALESCE({self._cipher_value(method, 'text', 4 * _PREVIEW_METHOD_CHARS)}, '')"
+            url = f"COALESCE({self._cipher_value(url, 'text', 4 * _PREVIEW_URL_CHARS)}, '')"
+            started, status, duration = (self._cipher_value(column, "integer") for column in (started, status, duration))
+            bookmarked = f"COALESCE({self._cipher_value('a.bookmarked', 'integer')}, 0)"
+            if bookmarked_only:
+                required = [f"{bookmarked} = 1"]
         bounds: tuple[int, ...] = ()
         if status_class is not None:
-            required.append("e.status BETWEEN ? AND ?")
+            required.append(f"{status} BETWEEN ? AND ?")
             minimum = status_class * 100
             bounds = (minimum, minimum + 99)
         where, parameters = _history_filter(
             query,
-            ("casefold(method)", "casefold(url)", "CAST(status AS TEXT)"),
+            (f"casefold({method})", f"casefold({url})", f"CAST({status} AS TEXT)"),
             limit,
             before_id,
             required=required,
@@ -459,10 +470,11 @@ class Project:
         )
         rows = self._db.execute(
             f"""
-            SELECT e.id, e.started_ns, e.method, e.url, e.status, e.duration_ns,
+            SELECT e.id, {started} AS started_ns, {method} AS method, {url} AS url,
+                   {status} AS status, {duration} AS duration_ns,
                    CASE WHEN typeof(e.response_bytes) = 'integer' AND e.response_bytes >= 0
                         THEN e.response_bytes END AS response_bytes,
-                   COALESCE(a.bookmarked, 0) AS bookmarked
+                   {bookmarked} AS bookmarked
             FROM exchanges e LEFT JOIN exchange_annotations a ON a.exchange_id = e.id
             {where} ORDER BY e.id DESC LIMIT ?
             """,
@@ -482,6 +494,14 @@ class Project:
             for row in rows
         ]
 
+    def _byte_length(self, column: str) -> str:
+        # SQLCipher's pinned SQLite can measure a column without loading overflow text/blob pages.
+        return f"octet_length({column})" if self._immutable_cipher else f"length(CAST({column} AS BLOB))"
+
+    def _cipher_value(self, column: str, kind: str, limit: int | None = None) -> str:
+        size = f" AND {self._byte_length(column)} <= {limit}" if limit is not None else ""
+        return f"CASE WHEN typeof({column}) = '{kind}'{size} THEN {column} END"
+
     def http_resource_page(self, *, before_id: int | None = None) -> HttpResourcePage:
         """Read one page of recorded HTTP URLs without loading message content."""
         if before_id is not None and (type(before_id) is not int or not 1 <= before_id <= SQLITE_INT_MAX):
@@ -492,11 +512,11 @@ class Project:
         try:
             self._validate_resource_table()
             rows = self._db.execute(
-                """
+                f"""
                 SELECT id,
-                       CASE WHEN typeof(url) = 'text' AND length(CAST(url AS BLOB)) <= :url_bytes
+                       CASE WHEN typeof(url) = 'text' AND {self._byte_length('url')} <= :url_bytes
                             THEN CAST(url AS BLOB) END,
-                       CASE WHEN typeof(method) = 'text' AND length(CAST(method AS BLOB)) <= :method_bytes
+                       CASE WHEN typeof(method) = 'text' AND {self._byte_length('method')} <= :method_bytes
                             THEN CAST(method AS BLOB) END,
                        CASE WHEN typeof(status) = 'integer' AND status BETWEEN 100 AND 599 THEN status END
                 FROM main.exchanges WHERE id BETWEEN 1 AND :last_id ORDER BY id DESC LIMIT :limit
@@ -530,15 +550,18 @@ class Project:
         return HttpResourcePage(tuple(observations), omitted, next_before_id)
 
     def _validate_resource_table(self) -> None:
-        table = self._db.execute("PRAGMA main.table_list('exchanges')").fetchone()
-        columns = self._db.execute("PRAGMA main.table_xinfo('exchanges')").fetchall()
+        self._validate_stored_table("exchanges", "id", ("url", "method", "status"))
+
+    def _validate_stored_table(self, table_name: str, key_name: str, required: Sequence[str]) -> None:
+        table = self._db.execute(f"PRAGMA main.table_list('{table_name}')").fetchone()
+        columns = self._db.execute(f"PRAGMA main.table_xinfo('{table_name}')").fetchall()
         key = [(column["name"], column["type"], column["hidden"]) for column in columns if column["pk"]]
         stored = {column["name"] for column in columns if column["hidden"] == 0}
-        indexes = self._db.execute("PRAGMA main.index_list('exchanges')")
-        if (table is None or table["type"] != "table" or table["wr"] != 0 or key != [("id", "INTEGER", 0)]
-                or not {"url", "method", "status"}.issubset(stored)
+        indexes = self._db.execute(f"PRAGMA main.index_list('{table_name}')")
+        if (table is None or table["type"] != "table" or table["wr"] != 0 or key != [(key_name, "INTEGER", 0)]
+                or not stored.issuperset(required)
                 or any(index["origin"] == "pk" for index in indexes)):
-            raise ProjectFormatError("The project does not have a supported HTTP resource table")
+            raise ProjectFormatError("The project does not have a supported stored table")
 
     def get(self, exchange_id: int) -> Exchange | None:
         row = self._db.execute(
@@ -621,21 +644,36 @@ class Project:
 
     def get_exchange_preview(self, exchange_id: int) -> HttpExchangePreview | None:
         """Fetch bounded inspector fields without loading the complete stored messages."""
+        method, url, status = "method", "url", "status"
+        request, response = "request_preview", "response_preview"
+        request_bytes, response_bytes = "request_bytes", "response_bytes"
+        summary_omitted = ""
+        has_tls = "tls_protocol <> '' AND tls_cipher <> '' AND tls_peer_sha256 <> ''"
+        if self._immutable_cipher:
+            method = self._cipher_value(method, "text", 4 * _PREVIEW_METHOD_CHARS)
+            url = self._cipher_value(url, "text", 4 * _PREVIEW_URL_CHARS)
+            summary_omitted = f"{method} IS NULL OR {url} IS NULL OR "
+            status = self._cipher_value(status, "integer")
+            request, response = (self._cipher_value(column, "blob", _IMMUTABLE_LENGTH_LIMIT)
+                                 for column in (request, response))
+            request_bytes, response_bytes = (f"COALESCE({self._cipher_value(column, 'integer')}, 0)"
+                                             for column in (request_bytes, response_bytes))
+            has_tls = "octet_length(tls_protocol) > 0 AND octet_length(tls_cipher) > 0 AND octet_length(tls_peer_sha256) > 0"
         row = self._db.execute(
-            """
-            SELECT substr(method, 1, :method_chars) AS method,
-                   substr(url, 1, :url_chars) AS url,
-                   (method COLLATE BINARY <> substr(method, 1, :method_chars)
-                        OR url COLLATE BINARY <> substr(url, 1, :url_chars)) AS summary_truncated,
-                   status,
-                   CASE WHEN length(CAST(request_headers AS BLOB)) <= :header_bytes
+            f"""
+            SELECT COALESCE(substr({method}, 1, :method_chars), '') AS method,
+                   COALESCE(substr({url}, 1, :url_chars), '') AS url,
+                   ({summary_omitted}{method} COLLATE BINARY <> substr({method}, 1, :method_chars)
+                        OR {url} COLLATE BINARY <> substr({url}, 1, :url_chars)) AS summary_truncated,
+                   {status} AS status,
+                   CASE WHEN {self._byte_length('request_headers')} <= :header_bytes
                         THEN request_headers END AS request_headers,
-                   CASE WHEN length(CAST(response_headers AS BLOB)) <= :header_bytes
+                   CASE WHEN {self._byte_length('response_headers')} <= :header_bytes
                         THEN response_headers END AS response_headers,
-                   COALESCE(substr(CAST(request_preview AS BLOB), 1, :body_bytes), x'') AS request_preview,
-                   COALESCE(substr(CAST(response_preview AS BLOB), 1, :body_bytes), x'') AS response_preview,
-                   request_bytes, response_bytes,
-                   (tls_protocol <> '' AND tls_cipher <> '' AND tls_peer_sha256 <> '') AS has_tls
+                   COALESCE(substr(CAST({request} AS BLOB), 1, :body_bytes), x'') AS request_preview,
+                   COALESCE(substr(CAST({response} AS BLOB), 1, :body_bytes), x'') AS response_preview,
+                   {request_bytes} AS request_bytes, {response_bytes} AS response_bytes,
+                   ({has_tls}) AS has_tls
             FROM exchanges WHERE id = :id
             """,
             {

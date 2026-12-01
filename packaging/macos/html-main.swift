@@ -5,21 +5,25 @@ import WebKit
 
 private let pageURL = URL(string: "wiresift://desktop/index.html")!
 private let responseLimit = 512 * 1024
+private let commandLimit = 8192
+private let passphraseLimit = 1024
 private let backendErrors: Set<String> = [
-    "unsupported_project", "encrypted_project", "invalid_request", "project_read_failed", "not_found", "project_busy", "project_changed",
+    "unsupported_project", "invalid_request", "project_read_failed", "not_found", "project_busy", "project_changed",
+    "unlock_failed", "encryption_unavailable",
 ]
 
 private func failure(_ code: String) -> [String: Any] {
     ["ok": false, "error": code]
 }
 
-private struct Request: Encodable, Sendable {
-    enum Action: String, Encodable, Sendable { case open, history, resources, message }
+private struct Request: Sendable {
+    enum Action: String, Sendable { case open, history, resources, message }
 
     let action: Action
     var query: String?
     var before: String?
     var id: String?
+    var locale: String?
 
     init?(_ body: Any) {
         guard let fields = body as? [String: Any],
@@ -28,7 +32,11 @@ private struct Request: Encodable, Sendable {
         let keys = Set(fields.keys)
         switch action {
         case .open:
-            guard keys == ["action"] else { return nil }
+            guard keys.isSubset(of: ["action", "locale"]) else { return nil }
+            if let value = fields["locale"] {
+                guard let locale = value as? String, ["en", "pl", "de", "fr", "pt-BR"].contains(locale) else { return nil }
+                self.locale = locale
+            }
         case .history, .resources:
             let allowed: Set<String> = action == .history ? ["action", "query", "before"] : ["action", "before"]
             guard keys.isSubset(of: allowed) else { return nil }
@@ -51,6 +59,13 @@ private struct Request: Encodable, Sendable {
               let number = Int64(value), number > 0, String(number) == value else { return nil }
         return value
     }
+
+    func commandData(passphrase: String?) throws -> Data {
+        let fields: [String: String?] = [
+            "action": action.rawValue, "query": query, "before": before, "id": id, "_passphrase": passphrase,
+        ]
+        return try JSONEncoder().encode(fields.compactMapValues { $0 })
+    }
 }
 
 private final class ProjectRead: @unchecked Sendable {
@@ -60,9 +75,11 @@ private final class ProjectRead: @unchecked Sendable {
     private let input = Pipe()
     private let output = Pipe()
     private let request: Request
+    private var passphrase: String?
 
-    init(runtime: URL, project: URL, stamp: String?, request: Request) {
+    init(runtime: URL, project: URL, stamp: String?, request: Request, passphrase: String?) {
         self.request = request
+        self.passphrase = passphrase
         process.executableURL = runtime
         process.arguments = ["--desktop-project-read", project.path] + (stamp.map { [$0] } ?? [])
         process.currentDirectoryURL = runtime.deletingLastPathComponent()
@@ -86,6 +103,7 @@ private final class ProjectRead: @unchecked Sendable {
         let writer = input.fileHandleForWriting
         let reader = output.fileHandleForReading
         defer {
+            passphrase = nil
             try? writer.close()
             try? reader.close()
         }
@@ -100,7 +118,7 @@ private final class ProjectRead: @unchecked Sendable {
                 if process.isRunning { cancel() }
                 process.waitUntilExit()
             }
-            try writer.write(contentsOf: JSONEncoder().encode(request))
+            guard try writeCommand(to: writer, deadline: deadline) else { return nil }
             try writer.close()
             guard let data = readResponse(reader, deadline: deadline) else { return nil }
             while process.isRunning {
@@ -113,24 +131,52 @@ private final class ProjectRead: @unchecked Sendable {
         }
     }
 
-    private func readResponse(_ reader: FileHandle, deadline: DispatchTime) -> Data? {
-        var result = Data()
-        var descriptor = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
-        var buffer = [UInt8](repeating: 0, count: 8192)
+    private func waitForIO(_ fd: Int32, event: Int16, deadline: DispatchTime) -> Bool {
+        var descriptor = pollfd(fd: fd, events: event, revents: 0)
         while true {
             let now = DispatchTime.now().uptimeNanoseconds
             let end = deadline.uptimeNanoseconds
-            guard now < end else { return nil }
+            guard now < end else { return false }
             let milliseconds = Int32((end - now + 999_999) / 1_000_000)
             let ready = poll(&descriptor, 1, milliseconds)
             if ready < 0 && errno == EINTR { continue }
-            guard ready > 0 else { return nil }
-            let count = read(descriptor.fd, &buffer, min(buffer.count, responseLimit + 1 - result.count))
+            return ready > 0
+        }
+    }
+
+    private func writeCommand(to writer: FileHandle, deadline: DispatchTime) throws -> Bool {
+        var command = try request.commandData(passphrase: passphrase)
+        passphrase = nil
+        defer { command.resetBytes(in: command.startIndex..<command.endIndex) }
+        let fd = writer.fileDescriptor
+        let flags = fcntl(fd, F_GETFL)
+        guard command.count <= commandLimit, flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { return false }
+        return command.withUnsafeBytes { bytes in
+            guard let start = bytes.baseAddress else { return false }
+            var written = 0
+            while written < bytes.count {
+                guard waitForIO(fd, event: Int16(POLLOUT), deadline: deadline) else { return false }
+                let count = write(fd, start.advanced(by: written), bytes.count - written)
+                if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+                guard count > 0 else { return false }
+                written += count
+            }
+            return true
+        }
+    }
+
+    private func readResponse(_ reader: FileHandle, deadline: DispatchTime) -> Data? {
+        var result = Data()
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        let fd = reader.fileDescriptor
+        while waitForIO(fd, event: Int16(POLLIN), deadline: deadline) {
+            let count = read(fd, &buffer, min(buffer.count, responseLimit + 1 - result.count))
             if count == 0 { return result }
             if count < 0 && errno == EINTR { continue }
             guard count > 0, result.count + count <= responseLimit else { return nil }
             result.append(contentsOf: buffer.prefix(count))
         }
+        return nil
     }
 }
 
@@ -182,17 +228,68 @@ private final class DesktopResources: NSObject, WKURLSchemeHandler {
 private struct SelectedProject {
     let url: URL
     let stamp: String
+    let passphrase: String?
 }
 
 private struct SelfTest {
     let project: URL
     let expectedError: String?
+    var passphrase: String?
+}
+
+private func validPassphrase(_ value: String) -> Bool {
+    !value.isEmpty && value.utf8.count <= passphraseLimit && !value.utf8.contains(0)
+}
+
+private func readTestPassphrase() -> String? {
+    let input = FileHandle.standardInput
+    guard isatty(input.fileDescriptor) == 0 else { return nil }
+    var data = Data()
+    defer { data.resetBytes(in: data.startIndex..<data.endIndex) }
+    do {
+        while data.count <= passphraseLimit {
+            guard let chunk = try input.read(upToCount: passphraseLimit + 1 - data.count), !chunk.isEmpty else {
+                guard let value = String(data: data, encoding: .utf8), validPassphrase(value) else { return nil }
+                return value
+            }
+            data.append(chunk)
+        }
+    } catch {}
+    return nil
+}
+
+private struct UnlockLabels {
+    let title: String
+    let instructions: String
+    let passphrase: String
+    let unlock: String
+    let cancel: String
+
+    static func localized(preferred language: String?) -> UnlockLabels {
+        let translations = [
+            "en": UnlockLabels(title: "Unlock encrypted project", instructions: "Enter the project passphrase.",
+                               passphrase: "Project passphrase", unlock: "Unlock", cancel: "Cancel"),
+            "pl": UnlockLabels(title: "Odblokuj zaszyfrowany projekt", instructions: "Wprowadź hasło projektu.",
+                               passphrase: "Hasło projektu", unlock: "Odblokuj", cancel: "Anuluj"),
+            "de": UnlockLabels(title: "Verschlüsseltes Projekt entsperren", instructions: "Geben Sie die Passphrase des Projekts ein.",
+                               passphrase: "Projektpassphrase", unlock: "Entsperren", cancel: "Abbrechen"),
+            "fr": UnlockLabels(title: "Déverrouiller le projet chiffré", instructions: "Saisissez la phrase secrète du projet.",
+                               passphrase: "Phrase secrète du projet", unlock: "Déverrouiller", cancel: "Annuler"),
+            "pt": UnlockLabels(title: "Desbloquear projeto criptografado", instructions: "Digite a senha do projeto.",
+                               passphrase: "Senha do projeto", unlock: "Desbloquear", cancel: "Cancelar"),
+        ]
+        if let language, let labels = translations[language == "pt-BR" ? "pt" : language] { return labels }
+        let preferred = Locale.preferredLanguages.lazy.compactMap { tag in
+            tag.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first
+        }
+        return preferred.lazy.compactMap { translations[String($0)] }.first ?? translations["en"]!
+    }
 }
 
 @MainActor
 private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
     private let bundle = Bundle.main.bundleURL
-    private let selfTest: SelfTest?
+    private var selfTest: SelfTest?
     private var window: NSWindow!
     private var webView: WKWebView!
     private var project: SelectedProject?
@@ -245,6 +342,8 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
 
     func applicationWillTerminate(_ notification: Notification) {
         read?.cancel()
+        project = nil
+        selfTest?.passphrase = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "wiresift", contentWorld: .page)
     }
 
@@ -265,6 +364,8 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             const noProject = await bridge.postMessage({action: 'history'});
             if (noProject.ok || noProject.error !== 'no_project') return false;
             for (const invalidRequest of [{action: 'open', query: 'unexpected'},
+                                          {action: 'open', _passphrase: 'unexpected'},
+                                          {action: 'open', locale: 'unexpected'},
                                           {action: 'resources', query: 'unexpected'},
                                           {action: 'resources', before: '01'}]) {
                 const invalid = await bridge.postMessage(invalidRequest);
@@ -273,7 +374,8 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             if (expectedError) {
                 const opened = await bridge.postMessage({action: 'open'});
                 const history = await bridge.postMessage({action: 'history'});
-                return !opened.ok && opened.error === expectedError && history.error === 'no_project';
+                return !opened.ok && opened.error === expectedError && !('_passphrase' in opened) &&
+                       history.error === 'no_project' && !('_passphrase' in history);
             }
             const find = (selector) => document.querySelector(selector);
             const waitFor = async (test) => {
@@ -294,14 +396,15 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             if (!await waitFor(() => !hex.disabled && response.textContent.trim())) return false;
             const history = await bridge.postMessage({action: 'history', query: '', before: null});
             const id = history.rows?.[0]?.id;
-            if (!history.ok || typeof id !== 'string') return false;
+            if (!history.ok || '_passphrase' in history || typeof id !== 'string') return false;
             const message = await bridge.postMessage({action: 'message', id});
-            if (!message.ok || !message.response?.hex) return false;
+            if (!message.ok || '_passphrase' in message || !message.response?.hex) return false;
             hex.click();
             if (!await waitFor(() => hex.getAttribute('aria-pressed') === 'true' &&
                                     response.textContent === message.response.hex)) return false;
             const resources = await bridge.postMessage({action: 'resources', before: null});
-            if (!resources.ok || '_projectStamp' in resources || !Array.isArray(resources.rows)) return false;
+            if (!resources.ok || '_projectStamp' in resources || '_passphrase' in resources ||
+                !Array.isArray(resources.rows)) return false;
             const observed = resources.rows.find(row => row.id === id);
             if (!observed || observed.path !== '/inventory' || observed.origin !== 'http://127.0.0.1') return false;
             if (JSON.stringify(resources).includes('synthetic-query-marker')) return false;
@@ -344,34 +447,72 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             return (await open(request), nil)
         }
         guard let project else { return (failure("no_project"), nil) }
-        return (await respond(to: request, project: project.url, stamp: project.stamp), nil)
+        return (await respond(to: request, project: project.url, stamp: project.stamp, passphrase: project.passphrase), nil)
     }
 
     private func open(_ request: Request) async -> [String: Any] {
         if let selfTest, !testSelectionUsed {
             testSelectionUsed = true
-            return await respond(to: request, project: selfTest.project)
+            self.selfTest?.passphrase = nil
+            return await respond(to: request, project: selfTest.project, passphrase: selfTest.passphrase)
         }
         picking = true
+        defer { picking = false }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        if let type = UTType(filenameExtension: "wiresift") { panel.allowedContentTypes = [type] }
+        panel.allowedContentTypes = ["wiresift", "wiresiftx"].compactMap { UTType(filenameExtension: $0) }
         let answer = await withCheckedContinuation { continuation in
             panel.beginSheetModal(for: window) { response in
                 continuation.resume(returning: response)
             }
         }
-        picking = false
         guard answer == .OK, let url = panel.url else { return ["ok": true, "cancelled": true] }
-        guard url.isFileURL, url.pathExtension.lowercased() == "wiresift" else { return failure("unsupported_project") }
-        return await respond(to: request, project: url.standardizedFileURL)
+        guard url.isFileURL else { return failure("unsupported_project") }
+        let projectURL = url.standardizedFileURL
+        switch projectURL.pathExtension.lowercased() {
+        case "wiresift":
+            return await respond(to: request, project: projectURL)
+        case "wiresiftx":
+            guard let passphrase = await requestPassphrase(locale: request.locale) else { return ["ok": true, "cancelled": true] }
+            guard validPassphrase(passphrase) else { return failure("unlock_failed") }
+            return await respond(to: request, project: projectURL, passphrase: passphrase)
+        default:
+            return failure("unsupported_project")
+        }
     }
 
-    private func respond(to request: Request, project url: URL, stamp: String? = nil) async -> [String: Any] {
+    private func requestPassphrase(locale: String?) async -> String? {
+        let labels = UnlockLabels.localized(preferred: locale)
+        let alert = NSAlert()
+        alert.messageText = labels.title
+        alert.informativeText = labels.instructions
+        alert.addButton(withTitle: labels.unlock)
+        alert.addButton(withTitle: labels.cancel).keyEquivalent = "\u{1b}"
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 270, height: 24))
+        field.placeholderString = labels.passphrase
+        field.setAccessibilityLabel(labels.passphrase)
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        let answer = await withCheckedContinuation { continuation in
+            alert.beginSheetModal(for: window) { response in
+                continuation.resume(returning: response)
+            }
+        }
+        alert.window.endEditing(for: field)
+        let passphrase = answer == .alertFirstButtonReturn ? field.stringValue : nil
+        field.stringValue = ""
+        if let editor = alert.window.fieldEditor(false, for: field) as? NSTextView {
+            editor.string = ""
+            editor.undoManager?.removeAllActions()
+        }
+        return passphrase
+    }
+
+    private func respond(to request: Request, project url: URL, stamp: String? = nil, passphrase: String? = nil) async -> [String: Any] {
         let runtime = bundle.appendingPathComponent("Contents/Helpers/WireSiftRuntime.app/Contents/MacOS/WireSift")
-        let job = ProjectRead(runtime: runtime, project: url, stamp: stamp, request: request)
+        let job = ProjectRead(runtime: runtime, project: url, stamp: stamp, request: request, passphrase: passphrase)
         read = job
         let raw = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -387,11 +528,12 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             return failure(backendErrors.contains(code) ? code : "project_read_failed")
         }
         let approvedStamp = result.removeValue(forKey: "_projectStamp") as? String
+        result.removeValue(forKey: "_passphrase")
         if request.action == .open {
             guard let approvedStamp, !approvedStamp.isEmpty, approvedStamp.utf8.count <= 160 else {
                 return failure("project_read_failed")
             }
-            project = SelectedProject(url: url, stamp: approvedStamp)
+            project = SelectedProject(url: url, stamp: approvedStamp, passphrase: passphrase)
         }
         return result
     }
@@ -407,23 +549,32 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
 
 @MainActor
 private func main() {
-    let arguments = Array(CommandLine.arguments.dropFirst())
-    let selfTest: SelfTest?
+    var arguments = Array(CommandLine.arguments.dropFirst())
+    let passphraseFromStdin = arguments.first == "--self-test" && arguments.last == "--passphrase-stdin"
+    if passphraseFromStdin { arguments.removeLast() }
+    var selfTest: SelfTest?
     if arguments.isEmpty {
         selfTest = nil
     } else if (arguments.count == 2 || arguments.count == 4), arguments[0] == "--self-test",
               arguments[1].hasPrefix("/"),
               arguments.count == 2 || (arguments[2] == "--expect-error" && backendErrors.contains(arguments[3])) {
-        selfTest = SelfTest(project: URL(fileURLWithPath: arguments[1]).standardizedFileURL,
-                            expectedError: arguments.count == 4 ? arguments[3] : nil)
+        let project = URL(fileURLWithPath: arguments[1]).standardizedFileURL
+        let passphrase = passphraseFromStdin && project.pathExtension.lowercased() == "wiresiftx" ? readTestPassphrase() : nil
+        if passphraseFromStdin && passphrase == nil {
+            FileHandle.standardError.write(Data("Invalid self-test input.\n".utf8))
+            exit(EXIT_FAILURE)
+        }
+        selfTest = SelfTest(project: project, expectedError: arguments.count == 4 ? arguments[3] : nil,
+                            passphrase: passphrase)
     } else {
-        FileHandle.standardError.write(Data("Usage: WireSift [--self-test PROJECT [--expect-error CODE]]\n".utf8))
+        FileHandle.standardError.write(Data("Usage: WireSift [--self-test PROJECT [--expect-error CODE] [--passphrase-stdin]]\n".utf8))
         exit(EXIT_FAILURE)
     }
 
     signal(SIGPIPE, SIG_IGN)
     let app = NSApplication.shared
     let delegate = DesktopApplication(selfTest: selfTest)
+    selfTest = nil
     app.delegate = delegate
     app.setActivationPolicy(.regular)
     withExtendedLifetime(delegate) { app.run() }

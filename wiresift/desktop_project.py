@@ -9,13 +9,15 @@ import sys
 from .message_preview import inline_http_message_text, visible_text
 from .model import HttpMessagePreview
 from .project import (
-    ENCRYPTED_PROJECT_SUFFIX, PROJECT_ERRORS, Project, ProjectBusyError, ProjectFormatError, closed_project_signature,
+    ENCRYPTED_PROJECT_SUFFIX, PROJECT_ERRORS, Project, ProjectBusyError, ProjectEncryptionUnavailable,
+    ProjectFormatError, ProjectUnlockError, closed_project_signature,
 )
 from .resource_map import history_address
 
 _PAGE_SIZE = 50
 _QUERY_LIMIT = 256
-_COMMAND_BYTES = 4096
+_COMMAND_BYTES = 8192
+_PASSPHRASE_BYTES = 1024
 _REPLY_BYTES = 512 * 1024
 _SQLITE_ID_MAX = 2**63 - 1
 _JS_INTEGER_MAX = 2**53 - 1
@@ -42,6 +44,16 @@ def _id(value: object) -> int:
 
 def _count(value: object) -> int | None:
     return value if type(value) is int and 0 <= value <= _JS_INTEGER_MAX else None
+
+
+def _passphrase(value: object) -> str:
+    if isinstance(value, str) and 1 <= len(value) <= _PASSPHRASE_BYTES and "\0" not in value:
+        try:
+            if len(value.encode("utf-8")) <= _PASSPHRASE_BYTES:
+                return value
+        except UnicodeEncodeError:
+            pass
+    raise ProjectUnlockError("A valid preview passphrase is required")
 
 
 def _history(project: Project, path: Path, query: str, before: int | None) -> dict:
@@ -138,24 +150,27 @@ def read_project(path: Path, command: object, *, expected_stamp: str | None = No
     cursor = command.get("before")
     if action not in ("open", "history", "resources", "message") or not isinstance(query, str) or len(query) > _QUERY_LIMIT:
         return {"ok": False, "error": "invalid_request"}
-    if action == "resources" and not command.keys() <= {"action", "before"}:
+    if action == "resources" and not command.keys() <= {"action", "before", "_passphrase"}:
         return {"ok": False, "error": "invalid_request"}
     try:
         before = None if cursor is None else _id(cursor)
         exchange_id = _id(command.get("id")) if action == "message" else None
     except ValueError:
         return {"ok": False, "error": "invalid_request"}
-    if path.suffix.casefold() == ENCRYPTED_PROJECT_SUFFIX:
-        return {"ok": False, "error": "encrypted_project"}
-    if not path.is_absolute() or path.suffix.casefold() != ".wiresift":
+    suffix = path.suffix.casefold()
+    if not path.is_absolute() or suffix not in (".wiresift", ENCRYPTED_PROJECT_SUFFIX):
         return {"ok": False, "error": "unsupported_project"}
+    encrypted = suffix == ENCRYPTED_PROJECT_SUFFIX
+    if not encrypted and "_passphrase" in command:
+        return {"ok": False, "error": "invalid_request"}
     try:
         path = path.resolve(strict=True)
         before_read = closed_project_signature(path)
         stamp = ":".join(map(str, before_read))
         if expected_stamp is not None and expected_stamp != stamp:
             return {"ok": False, "error": "project_changed"}
-        with closing(Project(path, create=False, read_only=True)) as project:
+        password = _passphrase(command.get("_passphrase")) if encrypted else None
+        with closing(Project(path, create=False, read_only=True, password=password)) as project:
             if action == "resources":
                 result = _resources(project, path, before)
             elif exchange_id is not None:
@@ -171,6 +186,10 @@ def read_project(path: Path, command: object, *, expected_stamp: str | None = No
         return {"ok": False, "error": "project_changed" if expected_stamp else "unsupported_project"}
     except ProjectBusyError:
         return {"ok": False, "error": "project_busy"}
+    except ProjectEncryptionUnavailable:
+        return {"ok": False, "error": "encryption_unavailable"}
+    except ProjectUnlockError:
+        return {"ok": False, "error": "unlock_failed"}
     except ProjectFormatError:
         return {"ok": False, "error": "unsupported_project"}
     except (*PROJECT_ERRORS, TypeError, RecursionError, OverflowError):

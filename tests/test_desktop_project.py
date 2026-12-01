@@ -8,8 +8,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tests.test_project import EXCHANGE
+from wiresift import project_cipher
 from wiresift.desktop_project import _REPLY_BYTES, read_project
 from wiresift.project import Project
 from wiresift.resource_map import HTTP_RESOURCE_PAGE_SIZE
@@ -64,7 +66,8 @@ class DesktopProjectTest(unittest.TestCase):
         self.assertEqual(read_project(self.path, {"action": "open"})["error"], "unsupported_project")
         self.assertEqual(self.path.read_bytes(), before)
         encrypted = self.path.with_suffix(".wiresiftx")
-        self.assertEqual(read_project(encrypted, {"action": "open"})["error"], "encrypted_project")
+        self.assertEqual(read_project(encrypted, {"action": "open"})["error"], "unsupported_project")
+        self.assertEqual(read_project(self.path, {"action": "open", "_passphrase": "synthetic"})["error"], "invalid_request")
 
     def test_active_project_and_replaced_selection_are_rejected(self) -> None:
         with closing(Project(self.path)) as writer:
@@ -165,3 +168,130 @@ class DesktopProjectTest(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual(len(result.stdout.splitlines()), 1)
         self.assertEqual(len(json.loads(result.stdout)["rows"]), 1)
+
+    def test_encrypted_runtime_or_unlock_failure_is_reported_without_any_secret(self) -> None:
+        encrypted = self.path.with_suffix(".wiresiftx")
+        encrypted.write_bytes(b"Synthetic encrypted-format selection")
+        with patch.object(project_cipher, "_sqlcipher", None):
+            self.assertEqual(read_project(encrypted, {"action": "open", "_passphrase": "synthetic-secret"}),
+                             {"ok": False, "error": "encryption_unavailable"})
+            for value in (None, "", "bad\0password", "\ud800", "ż" * 513, 25):
+                with self.subTest(value_type=type(value)):
+                    self.assertEqual(read_project(encrypted, {"action": "open", "_passphrase": value}),
+                                     {"ok": False, "error": "unlock_failed"})
+        self.assertEqual(encrypted.read_bytes(), b"Synthetic encrypted-format selection")
+        self.assertEqual(list(encrypted.parent.iterdir()), [encrypted])
+
+    def test_preview_rejects_generated_message_fields_and_noncanonical_annotations(self) -> None:
+        fixtures = (
+            ("generated", (
+                "ALTER TABLE exchanges RENAME COLUMN request_headers TO hidden_headers",
+                "ALTER TABLE exchanges ADD COLUMN request_headers TEXT AS (hidden_headers)",
+            )),
+            ("annotations", (
+                "DROP TABLE exchange_annotations",
+                "CREATE TABLE exchange_annotations (exchange_id INTEGER, note TEXT, bookmarked INTEGER)",
+                "INSERT INTO exchange_annotations VALUES (1, 'fixture', 1), (1, 'repeat', 0)",
+            )),
+        )
+        for label, statements in fixtures:
+            with self.subTest(label=label):
+                path = self.path.with_stem(label)
+                with closing(Project(path)) as writer:
+                    writer.append(EXCHANGE)
+                    with writer._db:
+                        for statement in statements:
+                            writer._db.execute(statement)
+                before = path.read_bytes()
+                self.assertEqual(read_project(path, {"action": "open"}), {"ok": False, "error": "unsupported_project"})
+                self.assertEqual(path.read_bytes(), before)
+
+    def require_cipher(self):
+        try:
+            return project_cipher.require_sqlcipher()
+        except project_cipher.ProjectEncryptionUnavailable as error:
+            self.skipTest(str(error))
+
+    def test_closed_encrypted_project_authenticates_all_reads_via_private_stdin(self) -> None:
+        backend = self.require_cipher()
+        encrypted = self.path.with_suffix(".WIRESIFTX")
+        prefix = "  \tżółć\n exact synthetic key "
+        phrase = prefix + "\x01" * (1023 - len(prefix.encode("utf-8"))) + " "
+        fixture = replace(EXCHANGE, url="https://inventory.test/private-item?discarded-query", response_preview=b"secret-bytes",
+                          response_bytes=12)
+        with closing(Project(encrypted, password=phrase)) as writer:
+            exchange_id = str(writer.append(fixture))
+            journal = {item.name: item.read_bytes() for item in encrypted.parent.iterdir()}
+            self.assertEqual(read_project(encrypted, {"action": "open", "_passphrase": phrase}),
+                             {"ok": False, "error": "project_busy"})
+            self.assertEqual({item.name: item.read_bytes() for item in encrypted.parent.iterdir()}, journal)
+        before = encrypted.read_bytes()
+        self.assertNotIn(fixture.response_preview, before)
+
+        def bridge(command, stamp=None):
+            args = [sys.executable, "-m", "wiresift.desktop_project", "--desktop-project-read", str(encrypted)]
+            if stamp is not None:
+                args.append(stamp)
+            result = subprocess.run(args, input=json.dumps(command).encode("utf-8"), capture_output=True, check=True, timeout=5)
+            self.assertEqual(result.stderr, b"")
+            self.assertNotIn(b"exact synthetic key", result.stdout)
+            return json.loads(result.stdout)
+
+        private = {"_passphrase": phrase}
+        opened = bridge({"action": "open", **private})
+        self.assertTrue(opened["ok"])
+        stamp = opened["_projectStamp"]
+        history = bridge({"action": "history", "query": "INVENTORY", **private}, stamp)
+        self.assertEqual([row["id"] for row in history["rows"]], [exchange_id])
+        resources = bridge({"action": "resources", "before": None, **private}, stamp)
+        self.assertEqual([(row["id"], row["path"]) for row in resources["rows"]], [(exchange_id, "/private-item")])
+        self.assertNotIn("discarded-query", repr(resources))
+        message = bridge({"action": "message", "id": exchange_id, **private}, stamp)
+        self.assertIn("secret-bytes", message["response"]["raw"])
+        for password in ({}, {"_passphrase": phrase.strip()}, {"_passphrase": phrase + "x"}):
+            self.assertEqual(bridge({"action": "history", **password}, stamp), {"ok": False, "error": "unlock_failed"})
+        with closing(Project(encrypted, create=False, read_only=True, password=phrase)) as snapshot:
+            self.assertEqual(snapshot.get_exchange_preview(int(exchange_id)).url, fixture.url)
+            with self.assertRaises(backend.OperationalError):
+                snapshot.append(fixture)
+        self.assertEqual(encrypted.read_bytes(), before)
+        self.assertEqual(list(encrypted.parent.iterdir()), [encrypted])
+
+        replacement = encrypted.with_name("replacement.wiresiftx")
+        Project(replacement, password=phrase).close()
+        replacement.replace(encrypted)
+        self.assertEqual(bridge({"action": "resources", **private}, stamp), {"ok": False, "error": "project_changed"})
+
+    def test_encrypted_history_and_preview_gate_large_fields_before_display(self) -> None:
+        self.require_cipher()
+        encrypted = self.path.with_suffix(".wiresiftx")
+        phrase = "Synthetic large fields test"
+        oversized = 3 * 1024 * 1024
+        hidden = "x" * oversized + "out-of-view-marker"
+        with closing(Project(encrypted, password=phrase)) as writer:
+            exchange_id = writer.append(EXCHANGE)
+            with writer._db:
+                writer._db.execute("""
+                    UPDATE exchanges SET method=?, url=?, request_headers=?, response_preview=zeroblob(?),
+                        response_bytes=?, duration_ns=? WHERE id=?
+                    """, (hidden, hidden, hidden, oversized, oversized, hidden, exchange_id))
+        before = encrypted.read_bytes()
+
+        opened = read_project(encrypted, {"action": "open", "_passphrase": phrase})
+        self.assertTrue(opened["ok"])
+        stamp = opened["_projectStamp"]
+        row, = opened["rows"]
+        self.assertEqual((row["method"], row["host"], row["durationMs"]), ("", "", None))
+        filtered = read_project(encrypted, {"action": "history", "query": "out-of-view-marker", "_passphrase": phrase},
+                                expected_stamp=stamp)
+        self.assertTrue(filtered["ok"])
+        self.assertEqual(filtered["rows"], [])
+        resources = read_project(encrypted, {"action": "resources", "_passphrase": phrase}, expected_stamp=stamp)
+        self.assertTrue(resources["ok"])
+        self.assertEqual((resources["rows"], resources["omittedCount"]), ([], 1))
+        message = read_project(encrypted, {"action": "message", "id": str(exchange_id), "_passphrase": phrase}, expected_stamp=stamp)
+        self.assertTrue(message["ok"])
+        self.assertTrue(message["request"]["headersOmitted"])
+        self.assertEqual((message["response"]["bodyBytes"], message["response"]["bodyPreviewBytes"]), (oversized, 0))
+        self.assertEqual(encrypted.read_bytes(), before)
+        self.assertEqual(list(encrypted.parent.iterdir()), [encrypted])

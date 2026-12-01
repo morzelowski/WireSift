@@ -4,6 +4,7 @@ import plistlib
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+from secrets import token_urlsafe
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -13,52 +14,58 @@ from wiresift.model import Exchange
 from wiresift.project import Project
 
 
-def launch(app: Path, project: Path, error: str | None = None) -> None:
+def launch(app: Path, project: Path, error: str | None = None, *, passphrase: str | None = None) -> None:
     with (app / "Contents/Info.plist").open("rb") as stream:
         name = plistlib.load(stream)["CFBundleExecutable"]
     launcher = app / "Contents/MacOS" / name
     arguments = [launcher, "--self-test", project]
     if error is not None:
         arguments.extend(("--expect-error", error))
-    subprocess.run(arguments, cwd=launcher.parent, check=True, timeout=32)
+    if passphrase is not None:
+        arguments.append("--passphrase-stdin")
+    subprocess.run(arguments, input=None if passphrase is None else passphrase.encode("utf-8"),
+                   cwd=launcher.parent, check=True, timeout=32)
 
 
 def main(app: Path) -> None:
     with TemporaryDirectory(prefix="wiresift-html-smoke-") as temporary:
-        path = Path(temporary).resolve() / "Inventory review żółć.wiresift"
+        folder = Path(temporary).resolve()
         response = b'{"fixture":"inventory"}'
         fixture = Exchange(
             1, 2, "GET", "http://127.0.0.1/inventory?synthetic-query-marker=1", 200, (("Accept", "application/json"),),
             (("Content-Type", "application/json"),), b"", response, 0, len(response),
         )
-        with closing(Project(path)) as project:
-            alternate = b'{"fixture":"alternate"}'
-            project.append(replace(fixture, url="https://assets.test/catalog", response_preview=alternate,
-                                   response_bytes=len(alternate)))
-            project.append(fixture)
-        before = path.read_bytes()
-        original = set(path.parent.iterdir())
-        launch(app, path)
-        if path.read_bytes() != before or set(path.parent.iterdir()) != original:
-            raise RuntimeError("The HTML workspace changed the synthetic project")
+        alternate = b'{"fixture":"alternate"}'
+        selection = replace(fixture, url="https://assets.test/catalog", response_preview=alternate,
+                            response_bytes=len(alternate))
+        # The encrypted fixture verifies exact Unicode and whitespace using a disposable secret.
+        passphrase = f" żółć {token_urlsafe(24)}  "
+        for suffix, password in ((".wiresift", None), (".wiresiftx", passphrase)):
+            path = folder / f"Inventory review żółć{suffix}"
+            with closing(Project(path, password=password)) as project:
+                project.append(selection)
+                project.append(fixture)
+            before = path.read_bytes()
+            if password is not None and (before.startswith(b"SQLite format 3\0") or response in before):
+                raise RuntimeError("The encrypted fixture contains plaintext project data")
+            original = set(folder.iterdir())
+            if password is not None:
+                launch(app, path, "unlock_failed", passphrase=password.strip())
+            launch(app, path, passphrase=password)
+            if path.read_bytes() != before or set(folder.iterdir()) != original:
+                raise RuntimeError("The HTML workspace changed the synthetic project")
 
-        with closing(Project(path, create=False)) as writer:
-            writer.append(fixture)
-            active = {item.name: item.read_bytes() for item in path.parent.iterdir()}
-            launch(app, path, "project_busy")
-            if {item.name: item.read_bytes() for item in path.parent.iterdir()} != active:
-                raise RuntimeError("The HTML workspace changed files for the active project")
+            with closing(Project(path, create=False, password=password)) as writer:
+                writer.append(fixture)
+                active = {item.name: item.read_bytes() for item in folder.iterdir()}
+                launch(app, path, "project_busy", passphrase=password)
+                if {item.name: item.read_bytes() for item in folder.iterdir()} != active:
+                    raise RuntimeError("The HTML workspace changed files for the active project")
 
-        missing = path.with_name("unavailable.wiresift")
+        missing = folder / "unavailable.wiresift"
         launch(app, missing, "unsupported_project")
         if missing.exists():
             raise RuntimeError("The HTML workspace created a missing project")
-
-        protected = path.with_suffix(".wiresiftx")
-        protected.write_bytes(b"Synthetic encrypted-format selection")
-        launch(app, protected, "encrypted_project")
-        if protected.read_bytes() != b"Synthetic encrypted-format selection":
-            raise RuntimeError("The HTML workspace changed an unsupported selection")
 
 
 if __name__ == "__main__":

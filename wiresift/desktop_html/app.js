@@ -10,7 +10,7 @@
   const idPattern = /^[1-9]\d{0,18}$/;
   const errorCodes = new Set([
     "invalid_request", "project_read_failed", "project_busy", "project_changed", "unsupported_project",
-    "encrypted_project", "not_found", "no_project", "busy", "bridgeUnavailable",
+    "unlock_failed", "encryption_unavailable", "not_found", "no_project", "busy", "bridgeUnavailable",
   ]);
   function workspaceState(display = { request: "pretty", response: "pretty" }) {
     return {
@@ -495,7 +495,7 @@
     ++messageVersion;
     syncControls();
     renderMessages();
-    const result = await send({ action: "open" });
+    const result = await send({ action: "open", locale: state.locale });
     state.opening = false;
     if (result.ok === true && result.cancelled === true) {
       $("search").value = proxy.query;

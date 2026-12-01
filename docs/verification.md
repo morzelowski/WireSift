@@ -116,6 +116,12 @@ The macOS HTML development build exercises its own origin and path tree, matchin
 
 The resource response contains observations from a bounded scan page. It omits URL credentials, query strings and fragments and returns exact grouping keys for retained origins and paths. The unit test forces the 512 KiB transport limit, counts dropped observations and uses the returned cursor to reach the next scan page. It also checks the unchanged directory and rejects a replaced selected project. [Bridge regression tests](../tests/test_desktop_project.py)
 
+### Encrypted projects in the packaged HTML workspace
+
+The package smoke uses a disposable randomly generated passphrase with Unicode and leading and trailing spaces. The native test entry receives those bytes on stdin. The test rejects a trimmed passphrase, unlocks with the original passphrase, and exercises Proxy search, Target and the message preview. It also checks refusal to open projects with an active writer and verifies the bytes and directory contents after each read-only flow. [Package smoke](../packaging/macos/smoke-html-app.py)
+
+The bridge tests cover the same project stamp checks for plain and encrypted files. SQLCipher bounds the history and message projections before oversized fields are returned. The native sheet and helper use the same passphrase limit. [Bridge regression tests](../tests/test_desktop_project.py)
+
 ### Installed preview restoration
 
 The Ubuntu development DEB from `192bcf4` ran `/usr/bin/wiresift` as an unprivileged user on private Xvfb in a network-disabled Ubuntu 24.04.5 amd64 container. The package SHA-256 `d1af4097c3dfcf19b04906eb0bd2e9829c61b36a1235298ebfb808773c8a2a40` matched the manifest. The later `cf564a8` commit changes only the source GUI test. [Ubuntu artifact and manifest](https://github.com/morzelowski/WireSift/actions/runs/46705488583/artifacts/15519395325) · [Package job](https://github.com/morzelowski/WireSift/actions/runs/46705488583/job/142850342469)
