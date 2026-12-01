@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -10,11 +11,12 @@ import threading
 import time
 import unittest
 
-from tests.http_fixture import REQUEST_PATH, RESPONSE_BODY, SyntheticOrigin, request_through_proxy, serve_origin
+from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, SyntheticOrigin, request_through_proxy, serve_origin
 from tests.tls_fixture import local_tls_material, openssl_path, serve_tls_origin
 from wiresift.capture import CaptureSession, HTTP_LISTENER_LIMIT, HTTP_LISTENER_ORIGIN_LIMIT, HttpListenerConfig
 from wiresift.model import Exchange
 from wiresift.project import Project
+from wiresift.proxy import normalize_bind_host
 
 try:
     from wiresift._native_capture import Listener
@@ -55,6 +57,21 @@ class ListenerConfigTest(unittest.TestCase):
         self.assertEqual(HttpListenerConfig(prefix + padding + port).origin, prefix + padding + port)
         with self.assertRaises(ValueError):
             HttpListenerConfig(prefix + padding + "0" + port)
+
+    def test_listener_bind_hosts_are_exact_numeric_unicast_addresses(self):
+        origin = "http://127.0.0.1:8000"
+        self.assertEqual(HttpListenerConfig(origin).bind_host, "127.0.0.1")
+        self.assertEqual(HttpListenerConfig(origin, bind_host="0:0:0:0:0:0:0:1").bind_host, "::1")
+        self.assertEqual(normalize_bind_host("192.0.2.1"), "192.0.2.1")
+        for invalid in (
+            "", " 127.0.0.1", "127.0.0.1\n", "localhost", "127.0.0.1:8000", "[::1]", "::1%1",
+            "0.0.0.0", "::", "224.0.0.1", "ff02::1", "255.255.255.255", "::ffff:0.0.0.0", "::ffff:127.0.0.1",
+            "1" * 1000, None, 127,
+        ):
+            with self.subTest(bind_host=invalid), self.assertRaises(ValueError):
+                HttpListenerConfig(origin, bind_host=invalid)
+        with self.assertRaises(ValueError):
+            CaptureSession(Path("unused"), "127.0.0.1:8000", relay=True, bind_host="::1")
 
 
 class CaptureSessionTest(unittest.TestCase):
@@ -127,6 +144,46 @@ class CaptureSessionTest(unittest.TestCase):
             self.assertEqual(set(exchanges), {first + REQUEST_PATH, second + REQUEST_PATH})
             for origin, port in zip((first, second), active, strict=True):
                 self.assertEqual(exchanges[origin + REQUEST_PATH].client_socket.listener_endpoint, f"127.0.0.1:{port}")
+
+    def check_explicit_bind_host(self, host, family, *, primary):
+        with closing(socket.socket(family)) as probe:
+            try:
+                probe.bind((host, 0))
+            except OSError as error:
+                self.skipTest(f"Loopback address {host} is unavailable: {error}")
+        with serve_origin() as first, serve_origin() as second, closing(reserve_port()) as default_address:
+            # The same port is reserved on the default address. The selected address must bind separately.
+            default_address.listen()
+            port = default_address.getsockname()[1]
+            if primary:
+                session = self.session(first, bind_host=host, port=port,
+                                       additional_http_listeners=(HttpListenerConfig(second),))
+                origin, slot = first, 0
+            else:
+                session = self.session(first, additional_http_listeners=(HttpListenerConfig(second, port, host),))
+                origin, slot = second, 1
+            with self.start(session):
+                self.assertEqual(session.ports[slot], port)
+                with closing(HTTPConnection(host, port, timeout=5)) as client:
+                    client.connect()
+                    client_host, client_port = client.sock.getsockname()[:2]
+                    client.request("POST", f"{origin}{REQUEST_PATH}", REQUEST_BODY)
+                    with client.getresponse() as response:
+                        self.assertEqual((response.status, response.read()), (201, RESPONSE_BODY))
+            with closing(Project(self.path, create=False)) as reopened:
+                (record,) = reopened.history()
+                exchange = reopened.get(record.id)
+                self.assertEqual(exchange.url, origin + REQUEST_PATH)
+                if family == socket.AF_INET6:
+                    host, client_host = f"[{host}]", f"[{client_host}]"
+                self.assertEqual(exchange.client_socket.listener_endpoint, f"{host}:{port}")
+                self.assertEqual(exchange.client_socket.client_endpoint, f"{client_host}:{client_port}")
+
+    def test_explicit_ipv4_primary_binds_and_records_selected_address(self):
+        self.check_explicit_bind_host("127.0.0.2", socket.AF_INET, primary=True)
+
+    def test_explicit_ipv6_additional_binds_and_records_bracketed_addresses(self):
+        self.check_explicit_bind_host("::1", socket.AF_INET6, primary=False)
 
     def test_second_bind_failure_releases_primary_and_can_retry(self):
         with closing(reserve_port()) as primary, closing(reserve_port()) as occupied:

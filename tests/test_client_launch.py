@@ -158,6 +158,16 @@ class ClientLaunchTests(TestCase):
                         launch_chromium(Path(sys.executable), origin, 43210)
             spawn.assert_not_called()
 
+    def test_selected_listen_ip_is_used_by_both_launchers(self):
+        with patch("wiresift.client_launch.subprocess.Popen") as spawn:
+            launch_client(Path(sys.executable), [], 8080, bind_host="::1")
+            self.assertEqual(spawn.call_args.kwargs["env"]["http_proxy"], "http://[::1]:8080")
+            spawn.return_value.poll.return_value = 0
+            browser = launch_chromium(Path(sys.executable), "http://localhost:8000", 8080, bind_host="::1")
+            self.addCleanup(browser.clean_up)
+            self.assertIn("--proxy-server=http=[::1]:8080", spawn.call_args.args[0])
+            self.assertEqual(spawn.call_args.kwargs["env"]["http_proxy"], "http://[::1]:8080")
+
     def test_browser_cleanup_continues_when_a_helper_removes_a_nested_file(self):
         with patch("wiresift.client_launch.subprocess.Popen") as spawn:
             spawn.return_value.poll.return_value = 0

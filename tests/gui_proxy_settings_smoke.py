@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -24,8 +25,8 @@ def open_settings(desktop: Desktop):
     return panel
 
 
-def edit_listener(panel, origin: str, port: str = "0") -> None:
-    for name, value in (("origin", origin), ("port", port)):
+def edit_listener(panel, origin: str, port: str = "0", bind_host: str = "127.0.0.1") -> None:
+    for name, value in (("origin", origin), ("port", port), ("bind_host", bind_host)):
         entry = panel.nametowidget(f"editor.{name}")
         entry.delete(0, "end")
         entry.insert(0, value)
@@ -38,7 +39,17 @@ def open_project(desktop: Desktop, path: Path) -> None:
     desktop.until(lambda: desktop.app._path == path and desktop.app.history.get_children(), "project history is visible")
 
 
+def available_loopback() -> str:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as listener:
+            listener.bind(("::1", 0))
+    except OSError:
+        return "127.0.0.1"
+    return "::1"
+
+
 def exercise_settings(path: Path) -> None:
+    primary_host = available_loopback()
     with closing(Project(path)) as project:
         existing = str(project.append(Exchange(
             1, 0, "GET", "http://127.0.0.1/synthetic-existing", 200, (), (), b"", b"", 0, 0,
@@ -52,9 +63,12 @@ def exercise_settings(path: Path) -> None:
             tree = panel.listeners
             assert tree.get_children() == ("0",)
             assert panel.nametowidget("actions.remove").instate(("disabled",))
+            assert panel.nametowidget("actions.copy").instate(("disabled",))
 
             panel.nametowidget("actions.edit").invoke()
-            edit_listener(panel, first)
+            edit_listener(panel, first, bind_host="0.0.0.0")
+            assert panel.nametowidget("notice").cget("text") == app.tr("proxy_listener_invalid_bind_host")
+            edit_listener(panel, first, bind_host=primary_host)
             panel.nametowidget("actions.add").invoke()
             edit_listener(panel, "https://example.invalid")
             desktop.until(lambda: panel.nametowidget("editor").winfo_viewable() and
@@ -73,14 +87,29 @@ def exercise_settings(path: Path) -> None:
             panel = open_settings(desktop)
             addresses = [panel.listeners.set(row, "bound") for row in panel.listeners.get_children()]
             ports = [int(address.rsplit(":", 1)[1]) for address in addresses]
-            assert len(ports) == 2 and len(set(ports)) == 2 and ports[0] == app.bound_port
-            assert addresses == [f"127.0.0.1:{port}" for port in ports]
+            assert len(ports) == 2 and len(set(addresses)) == 2 and ports[0] == app.bound_port
+            assert addresses[0] == (f"[::1]:{ports[0]}" if primary_host == "::1" else f"127.0.0.1:{ports[0]}")
+            assert addresses[1] == f"127.0.0.1:{ports[1]}"
+            assert [panel.listeners.set(row, "bind_host") for row in panel.listeners.get_children()] == [
+                primary_host, "127.0.0.1",
+            ]
+            assert app._origin_label.cget("text") == app.tr("proxy_listener_primary_origin")
             assert panel.nametowidget("actions.add").instate(("disabled",))
             assert panel.nametowidget("actions.edit").instate(("disabled",))
+            for row, address in zip(panel.listeners.get_children(), addresses, strict=True):
+                panel.listeners.selection_set(row)
+                root.update()
+                copy = panel.nametowidget("actions.copy")
+                assert copy.instate(("!disabled",))
+                with patch.object(panel, "clipboard_clear") as clear, patch.object(panel, "clipboard_append") as append:
+                    copy.invoke()
+                clear.assert_called_once_with()
+                append.assert_called_once_with(address)
+                assert panel.nametowidget("notice").cget("text") == app.tr("proxy_listener_address_copied")
 
             requests = [
-                clients.submit(request_through_proxy, port, origin, fixture=f"listeners-{index}")
-                for index, (port, origin) in enumerate(zip(ports, (first, second), strict=True))
+                clients.submit(request_through_proxy, port, origin, fixture=f"listeners-{index}", proxy_host=host)
+                for index, (port, origin, host) in enumerate(zip(ports, (first, second), (primary_host, "127.0.0.1"), strict=True))
             ]
             desktop.until(lambda: all(request.done() for request in requests), "both local services replied")
             assert all(request.result() == (201, RESPONSE_BODY) for request in requests)
@@ -92,6 +121,7 @@ def exercise_settings(path: Path) -> None:
             session = app._session
             with patch.object(session._listeners[-1], "stop", side_effect=OSError("synthetic close failure")):
                 app.start_button.invoke()
+                assert panel.nametowidget("actions.copy").instate(("disabled",))
                 desktop.until(lambda: session.stop_failed and not app._stopping,
                               "incomplete stop stays attached and makes retry available")
             assert app._session is session and session.ports == (0, ports[-1])
@@ -106,7 +136,9 @@ def exercise_settings(path: Path) -> None:
             panel = open_settings(restarted)
             tree = panel.listeners
             assert [tree.set(row, "origin") for row in tree.get_children()] == [first, second]
+            assert tree.set("0", "bind_host") == primary_host
             assert all(tree.set(row, "bound") == "—" for row in tree.get_children())
+            assert panel.nametowidget("actions.copy").instate(("disabled",))
     print("The embedded settings recovered both listeners after restart and both live routes reached the same project.")
 
 

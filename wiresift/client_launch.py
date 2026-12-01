@@ -10,17 +10,18 @@ import subprocess
 import tempfile
 from time import monotonic
 
-from .proxy import _parse_origin
+from .proxy import DEFAULT_HTTP_BIND_HOST, _parse_origin, normalize_bind_host
 
 
 _PROXY_KEYS = frozenset({"http_proxy", "https_proxy", "all_proxy", "no_proxy"})
 _PROFILE_QUIET_SECONDS = 2.0
 
 
-def _proxy_address(port: int) -> str:
+def format_proxy_address(port: int, bind_host: str = DEFAULT_HTTP_BIND_HOST) -> str:
     if type(port) is not int or not 1 <= port <= 65535:
         raise ValueError("An active local HTTP proxy port is required.")
-    return f"127.0.0.1:{port}"
+    host = normalize_bind_host(bind_host)
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
 def _executable_path(executable: Path) -> Path:
@@ -40,14 +41,16 @@ def _client_environment(proxy_address: str) -> dict[str, str]:
     return child
 
 
-def launch_client(executable: Path, arguments: Sequence[str], proxy_port: int) -> subprocess.Popen[bytes]:
+def launch_client(
+    executable: Path, arguments: Sequence[str], proxy_port: int, *, bind_host: str = DEFAULT_HTTP_BIND_HOST,
+) -> subprocess.Popen[bytes]:
     """Launch one client with the local HTTP proxy in its own environment."""
     path = _executable_path(executable)
     if isinstance(arguments, (str, bytes)) or any(
         not isinstance(argument, str) or "\0" in argument for argument in arguments
     ):
         raise ValueError("Provide the client arguments as individual strings.")
-    address = _proxy_address(proxy_port)
+    address = format_proxy_address(proxy_port, bind_host)
     return subprocess.Popen([str(path), *arguments], env=_client_environment(address), shell=False, close_fds=True)
 
 
@@ -80,13 +83,15 @@ class BrowserLaunch:
         return now - self._profile_absent_since >= _PROFILE_QUIET_SECONDS
 
 
-def launch_chromium(executable: Path, origin: str, proxy_port: int) -> BrowserLaunch:
+def launch_chromium(
+    executable: Path, origin: str, proxy_port: int, *, bind_host: str = DEFAULT_HTTP_BIND_HOST,
+) -> BrowserLaunch:
     """Open a new Chromium profile at the configured loopback HTTP origin."""
     path = _executable_path(executable)
     local = _parse_origin(origin)
     if local.scheme != "http":
         raise ValueError("The Chromium launcher requires a local HTTP origin.")
-    address = _proxy_address(proxy_port)
+    address = format_proxy_address(proxy_port, bind_host)
     # Keep a live browser's profile when the WireSift desktop closes first.
     profile = tempfile.TemporaryDirectory(prefix="wiresift-chromium-", delete=False)
     try:

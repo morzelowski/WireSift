@@ -1,4 +1,5 @@
 use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
@@ -33,8 +34,11 @@ struct Listener {
 
 #[pymethods]
 impl Listener {
+    #[classattr]
+    const SUPPORTS_BIND_HOST: bool = true;
+
     #[new]
-    #[pyo3(signature = (scheme, host, port, listen_port, ca_file=None))]
+    #[pyo3(signature = (scheme, host, port, listen_port, ca_file=None, *, bind_host=None))]
     fn new(
         py: Python<'_>,
         scheme: String,
@@ -42,11 +46,18 @@ impl Listener {
         port: u16,
         listen_port: u16,
         ca_file: Option<PathBuf>,
+        bind_host: Option<String>,
     ) -> PyResult<Self> {
+        let bind_host = match bind_host {
+            Some(host) => host.parse::<IpAddr>().map_err(|_| {
+                PyValueError::new_err("The HTTP listener needs a numeric unicast address")
+            })?,
+            None => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        };
         let (capture, records) = py
             .detach(|| {
                 let origin = Origin::new(&scheme, &host, port, ca_file.as_deref())?;
-                Capture::start(Arc::new(origin), listen_port)
+                Capture::start(Arc::new(origin), SocketAddr::new(bind_host, listen_port))
             })
             .map_err(config_error)?;
         Ok(Self {

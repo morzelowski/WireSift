@@ -45,6 +45,7 @@ class ProxyPreferencesTest(unittest.TestCase):
             {"http_listeners": [{**good, "origin": 12}]}, {"http_listeners": [good, None]},
             {"http_listeners": [{"origin": good["origin"]}]},
             {"http_listeners": [{**good, "unknown": "synthetic"}]},
+            {"http_listeners": [{**good, "bind_host": "0.0.0.0"}]},
             {"http_listeners": [{**good, "port": 0}] * (HTTP_LISTENER_LIMIT + 1)},
         )
         for data in invalid:
@@ -61,6 +62,15 @@ class ProxyPreferencesTest(unittest.TestCase):
             self.assertIsNone(load_http_listener_settings(self.path))
         self.path.write_bytes(original + b" " * (64 * 1024))
         self.assertIsNone(load_http_listener_settings(self.path))
+
+    def test_round_trip_accepts_legacy_and_specific_address_together(self):
+        fixed = HttpListenerConfig("http://127.0.0.1:8002", 9001, "0:0:0:0:0:0:0:1")
+        configs = (_LISTENERS[0], fixed)
+        save_http_listener_settings(self.path, configs)
+        rows = json.loads(self.path.read_text(encoding="utf-8"))["http_listeners"]
+        self.assertNotIn("bind_host", rows[0])
+        self.assertEqual(rows[1]["bind_host"], "::1")
+        self.assertEqual(load_http_listener_settings(self.path), configs)
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO creation is unavailable")
     def test_nonregular_settings_file_returns_without_waiting_for_a_writer(self):

@@ -28,7 +28,7 @@ from tests.http_fixture import (
 from tests.tls_fixture import local_tls_material, openssl_path, serve_tls_origin
 from wiresift.capture import CaptureSession
 from wiresift.model import HttpClientSocket
-from wiresift.native_proxy import NativeProxy
+from wiresift.native_proxy import NativeProxy, NativeProxyUnavailable
 from wiresift.project import Project, ProjectEncryptionUnavailable
 from wiresift.project_cipher import require_sqlcipher
 
@@ -47,6 +47,34 @@ class NativeCaptureBridgeTests(unittest.TestCase):
         (exchange,) = records
         self.assertEqual(exchange.response_preview, b"fixture")
         self.assertIsNone(exchange.client_socket)
+
+    def test_legacy_native_listener_keeps_default_bind_and_requires_upgrade_for_explicit_host(self):
+        calls = []
+
+        class LegacyListener:
+            def __init__(self, scheme, host, port, listen_port, ca_file):
+                self.port = listen_port
+                calls.append((scheme, host, port, listen_port, ca_file))
+
+            def receive(self):
+                return None
+
+            def counts(self):
+                return 0, 0, 0, 0
+
+            def stop(self):
+                pass
+
+        origin = "http://127.0.0.1:8080"
+        with patch.dict(sys.modules, {"wiresift._native_capture": SimpleNamespace(Listener=LegacyListener)}):
+            proxy = NativeProxy(origin, lambda _: None, port=4321)
+            try:
+                self.assertEqual(proxy.start(), 4321)
+            finally:
+                proxy.stop()
+            with self.assertRaisesRegex(NativeProxyUnavailable, "does not support a custom listener address"):
+                NativeProxy(origin, lambda _: None, bind_host="::1")
+        self.assertEqual(calls, [("http", "127.0.0.1", 8080, 4321, None)])
 
 
 @unittest.skipUnless(

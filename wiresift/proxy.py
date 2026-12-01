@@ -30,6 +30,7 @@ PENDING_LIMIT = 16
 QUEUE_TIMEOUT = 2.0
 IDLE_TIMEOUT = 5.0
 CONNECTION_LIFETIME = 30.0
+DEFAULT_HTTP_BIND_HOST = "127.0.0.1"
 _TOKEN = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 _LENGTH = re.compile(r"[0-9]{1,19}")
 _HOP_HEADERS = {
@@ -40,6 +41,7 @@ _BODYLESS_STATUS = {204, 205, 304}
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 Headers = tuple[tuple[str, str], ...]
+_SocketAddress = tuple[str, int] | tuple[str, int, int, int]
 
 
 @dataclass(frozen=True)
@@ -66,6 +68,30 @@ class _Problem(Exception):
 
 class TrustAnchorError(ValueError):
     """The selected PEM trust anchor could not be configured."""
+
+
+def normalize_bind_host(host: str) -> str:
+    """Return a numeric unicast address. The socket bind checks local availability."""
+    message = "Enter a numeric unicast IPv4 or IPv6 listener address."
+    if not isinstance(host, str) or not 1 <= len(host) <= 45 or "%" in host:
+        raise ValueError(message)
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        raise ValueError(message) from None
+    if (address.is_unspecified or address.is_multicast or address == ipaddress.IPv4Address("255.255.255.255")
+            or isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None):
+        raise ValueError(message)
+    return str(address)
+
+
+def _recorded_endpoint(address: _SocketAddress) -> str | None:
+    host, port = address[:2]
+    if len(address) == 4:
+        if address[3] or "%" in host:
+            return None
+        return f"[{ipaddress.IPv6Address(host)}]:{port}"
+    return f"{host}:{port}"
 
 
 def _origin_from_url(url: str) -> _Origin:
@@ -246,7 +272,7 @@ class _ActiveConnection:
 @dataclass(frozen=True)
 class _QueuedConnection:
     request: socket.socket
-    address: tuple[str, int]
+    address: _SocketAddress
     accepted_ns: int
     deadline: float
     queue_deadline: float
@@ -259,9 +285,10 @@ class _Server(HTTPServer):
     server_name = "localhost"
 
     def __init__(
-        self, port: int, origin: _Origin, tls_context: ssl.SSLContext | None,
+        self, bind_host: str, port: int, origin: _Origin, tls_context: ssl.SSLContext | None,
         on_exchange: Callable[[Exchange], None],
     ):
+        self.address_family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
         self.origin = origin
         self.tls_context = tls_context
         self.on_exchange = on_exchange
@@ -277,7 +304,7 @@ class _Server(HTTPServer):
         self._dropped = 0
         self._failed = 0
         self._tls_failed = 0
-        super().__init__(("127.0.0.1", port), _Handler)
+        super().__init__((bind_host, port), _Handler)
         try:
             for index in range(WORKER_LIMIT):
                 worker = threading.Thread(target=self._work, name=f"WireSift HTTP worker {index + 1}")
@@ -319,7 +346,7 @@ class _Server(HTTPServer):
                 active.tls_failed = True
                 self._tls_failed += 1
 
-    def process_request(self, request: socket.socket, client_address: tuple[str, int]) -> None:
+    def process_request(self, request: socket.socket, client_address: _SocketAddress) -> None:
         accepted_ns = time.time_ns()
         with self._wake_workers:
             now = time.monotonic()
@@ -366,17 +393,18 @@ class _Server(HTTPServer):
             self._dropped += 1
             self.shutdown_request(job.request)
 
-    def handle_error(self, request: socket.socket, client_address: tuple[str, int]) -> None:
+    def handle_error(self, request: socket.socket, client_address: _SocketAddress) -> None:
         self.report_failure(request)
 
-    def client_socket(self, request: socket.socket, address: tuple[str, int]) -> HttpClientSocket | None:
+    def client_socket(self, request: socket.socket, address: _SocketAddress) -> HttpClientSocket | None:
         with self._lock:
             accepted_ns = self._active[request].accepted_ns
         if not 0 < accepted_ns < 1 << 63:
             return None
-        client_host, client_port = address
-        listener_host, listener_port = self.server_address
-        return HttpClientSocket(f"{client_host}:{client_port}", f"{listener_host}:{listener_port}", accepted_ns)
+        client_endpoint, listener_endpoint = _recorded_endpoint(address), _recorded_endpoint(self.server_address)
+        if client_endpoint is None or listener_endpoint is None:
+            return None
+        return HttpClientSocket(client_endpoint, listener_endpoint, accepted_ns)
 
     def track_upstream(self, request: socket.socket, upstream: socket.socket) -> None:
         with self._lock:
@@ -614,7 +642,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 class Proxy:
-    """Record completed HTTP exchanges from clients on IPv4 loopback.
+    """Record completed HTTP exchanges on a numeric listener address.
 
     The callback runs on a proxy worker and should return promptly. The listener
     handles one exchange per plaintext connection and never follows upstream
@@ -624,9 +652,10 @@ class Proxy:
 
     def __init__(
         self, origin: str, on_exchange: Callable[[Exchange], None], *, port: int = 0,
-        ca_file: str | os.PathLike[str] | None = None,
+        ca_file: str | os.PathLike[str] | None = None, bind_host: str = DEFAULT_HTTP_BIND_HOST,
     ):
         self._origin = _parse_origin(origin)
+        self._bind_host = normalize_bind_host(bind_host)
         if not isinstance(port, int) or not 0 <= port <= 65535:
             raise ValueError("Enter a port between 0 and 65535.")
         if ca_file is not None and self._origin.scheme != "https":
@@ -657,7 +686,7 @@ class Proxy:
     def start(self) -> int:
         with self._lifecycle:
             if self._server is None:
-                server = _Server(self._port, self._origin, self._tls_context, self._record)
+                server = _Server(self._bind_host, self._port, self._origin, self._tls_context, self._record)
                 thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, name="WireSift HTTP listener")
                 try:
                     thread.start()

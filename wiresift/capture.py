@@ -12,7 +12,7 @@ from pathlib import Path
 from .model import Exchange, RelayConnection
 from .native_proxy import NativeProxy
 from .project import PROJECT_ERRORS, Project
-from .proxy import Proxy, _parse_origin
+from .proxy import DEFAULT_HTTP_BIND_HOST, Proxy, _parse_origin, normalize_bind_host
 from .relay import Relay
 
 HTTP_BATCH_LIMIT = 32
@@ -30,12 +30,14 @@ def _validate_port(port: int) -> None:
 class HttpListenerConfig:
     origin: str
     port: int = 0
+    bind_host: str = DEFAULT_HTTP_BIND_HOST
 
     def __post_init__(self) -> None:
         _validate_port(self.port)
         if not isinstance(self.origin, str) or len(self.origin) > HTTP_LISTENER_ORIGIN_LIMIT:
             raise ValueError("Enter an HTTP or HTTPS URL for a loopback origin.")
         _parse_origin(self.origin)
+        object.__setattr__(self, "bind_host", normalize_bind_host(self.bind_host))
 
 
 @dataclass(frozen=True)
@@ -54,7 +56,8 @@ class CaptureSession:
     def __init__(
         self, path: Path, target: str, *, relay: bool = False,
         ca_file: Path | None = None, password: str | None = None, http_engine: str = "python",
-        port: int = 0, additional_http_listeners: Sequence[HttpListenerConfig] = (),
+        port: int = 0, bind_host: str = DEFAULT_HTTP_BIND_HOST,
+        additional_http_listeners: Sequence[HttpListenerConfig] = (),
     ):
         self._path = path
         self._password = password
@@ -62,19 +65,22 @@ class CaptureSession:
         if relay:
             if additional_http_listeners:
                 raise ValueError("TCP relay supports one listener.")
+            if bind_host != DEFAULT_HTTP_BIND_HOST:
+                raise ValueError("TCP relay uses the default listener address.")
             _validate_port(port)
             self._listeners = (Relay(target, self._record, port=port),)
             self._bind_order = (0,)
         else:
             if len(additional_http_listeners) >= HTTP_LISTENER_LIMIT:
                 raise ValueError(f"HTTP capture supports up to {HTTP_LISTENER_LIMIT} listeners.")
-            configs = (HttpListenerConfig(target, port), *additional_http_listeners)
+            configs = (HttpListenerConfig(target, port, bind_host), *additional_http_listeners)
             fixed_ports = [config.port for config in configs if config.port]
             if len(fixed_ports) != len(set(fixed_ports)):
                 raise ValueError("HTTP capture listeners need distinct fixed ports.")
             proxy = NativeProxy if http_engine == "rust" else Proxy
             self._listeners = tuple(
-                proxy(config.origin, self._record, port=config.port, ca_file=ca_file if index == 0 else None)
+                proxy(config.origin, self._record, port=config.port, bind_host=config.bind_host,
+                      ca_file=ca_file if index == 0 else None)
                 for index, config in enumerate(configs)
             )
             # Reserve requested ports before the operating system assigns dynamic ones.

@@ -7,6 +7,7 @@ import stat
 
 from .capture import HTTP_LISTENER_LIMIT, HttpListenerConfig
 from .l10n import _write_preferences
+from .proxy import DEFAULT_HTTP_BIND_HOST
 
 
 _MAX_SETTINGS_BYTES = 16 * 1024
@@ -39,9 +40,13 @@ def load_http_listener_settings(path: Path) -> tuple[HttpListenerConfig, ...] | 
         rows = data[_LISTENERS_KEY]
         if not isinstance(rows, list) or not 1 <= len(rows) <= HTTP_LISTENER_LIMIT:
             return None
-        if any(not isinstance(row, dict) or row.keys() != {"origin", "port"} for row in rows):
+        if any(not isinstance(row, dict) or row.keys() not in ({"origin", "port"}, {"origin", "port", "bind_host"})
+               for row in rows):
             return None
-        configs = tuple(HttpListenerConfig(row["origin"], row["port"]) for row in rows)
+        configs = tuple(
+            HttpListenerConfig(row["origin"], row["port"], row.get("bind_host", DEFAULT_HTTP_BIND_HOST))
+            for row in rows
+        )
         _validate_settings(configs)
         return configs
     except (OSError, RecursionError, ValueError):
@@ -53,7 +58,13 @@ def save_http_listener_settings(path: Path, configs: tuple[HttpListenerConfig, .
     _validate_settings(configs)
     if any(len(config.origin) > _MAX_SETTINGS_BYTES for config in configs):
         raise ValueError("HTTP listener settings are too large.")
-    data: dict[str, object] = {_LISTENERS_KEY: [{"origin": config.origin, "port": config.port} for config in configs]}
+    rows = []
+    for config in configs:
+        row = {"origin": config.origin, "port": config.port}
+        if config.bind_host != DEFAULT_HTTP_BIND_HOST:
+            row["bind_host"] = config.bind_host
+        rows.append(row)
+    data = {_LISTENERS_KEY: rows}
     # The shared writer uses the same JSON defaults, including ASCII escaping.
     if len(json.dumps(data)) > _MAX_SETTINGS_BYTES:
         raise ValueError("HTTP listener settings are too large.")

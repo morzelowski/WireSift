@@ -192,8 +192,22 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
-    pub fn start(origin: Arc<Origin>, port: u16) -> io::Result<(Self, mpsc::Receiver<Exchange>)> {
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    pub fn start(
+        origin: Arc<Origin>,
+        bind_address: SocketAddr,
+    ) -> io::Result<(Self, mpsc::Receiver<Exchange>)> {
+        let host = bind_address.ip();
+        if host.is_unspecified()
+            || host.is_multicast()
+            || host == IpAddr::V4(Ipv4Addr::BROADCAST)
+            || matches!(bind_address, SocketAddr::V6(address) if address.scope_id() != 0 || address.ip().to_ipv4_mapped().is_some())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The HTTP listener needs a numeric unicast address",
+            ));
+        }
+        let listener = std::net::TcpListener::bind(bind_address)?;
         listener.set_nonblocking(true)?;
         let listener_endpoint = listener.local_addr()?;
         let port = listener_endpoint.port();

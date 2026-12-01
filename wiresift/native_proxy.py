@@ -7,19 +7,20 @@ from collections.abc import Callable
 from os import PathLike
 
 from .model import Exchange, HttpClientSocket, TlsMetadata
-from .proxy import TrustAnchorError, _parse_origin
+from .proxy import DEFAULT_HTTP_BIND_HOST, TrustAnchorError, _parse_origin, normalize_bind_host
 
 
 class NativeProxyUnavailable(OSError):
-    """The selected native listener could not be imported."""
+    """The selected native listener is missing or incompatible."""
 
 
 class NativeProxy:
     def __init__(
         self, origin: str, on_exchange: Callable[[Exchange], None], *, port: int = 0,
-        ca_file: str | PathLike[str] | None = None,
+        ca_file: str | PathLike[str] | None = None, bind_host: str = DEFAULT_HTTP_BIND_HOST,
     ):
         self._origin = _parse_origin(origin)
+        self._bind_host = normalize_bind_host(bind_host)
         if not isinstance(port, int) or not 0 <= port <= 65535:
             raise ValueError("Enter a port between 0 and 65535.")
         if ca_file is not None and self._origin.scheme != "https":
@@ -28,6 +29,8 @@ class NativeProxy:
             from ._native_capture import Listener
         except ImportError:
             raise NativeProxyUnavailable("The Rust HTTP capture engine is unavailable.") from None
+        if self._bind_host != DEFAULT_HTTP_BIND_HOST and not getattr(Listener, "SUPPORTS_BIND_HOST", False):
+            raise NativeProxyUnavailable("The installed Rust engine does not support a custom listener address.")
 
         self._listener_type = Listener
         self._record = on_exchange
@@ -47,9 +50,10 @@ class NativeProxy:
         with self._lock:
             if self._listener is not None:
                 return self._listener.port
+            options = {} if self._bind_host == DEFAULT_HTTP_BIND_HOST else {"bind_host": self._bind_host}
             try:
                 listener = self._listener_type(
-                    self._origin.scheme, self._origin.host, self._origin.port, self._port, self._ca_file,
+                    self._origin.scheme, self._origin.host, self._origin.port, self._port, self._ca_file, **options,
                 )
             except ValueError:
                 raise TrustAnchorError("Unable to load the PEM trust anchor.") from None
