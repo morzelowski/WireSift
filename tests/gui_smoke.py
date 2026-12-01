@@ -24,6 +24,7 @@ from wiresift.l10n import LANGUAGES, number
 from wiresift.model import Annotation, Exchange
 from wiresift.project import Project
 from wiresift.proxy import PREVIEW_LIMIT
+from wiresift.traffic_preview import RestoredPreviewFocus
 from wiresift.ui import WireSiftApp
 
 
@@ -651,6 +652,74 @@ def check_restored_previews(desktop: Desktop) -> dict[str, tk.Toplevel]:
     return windows
 
 
+def check_startup_preview_focus(desktop: Desktop) -> None:
+    root, app = desktop.root, desktop.app
+    if root.tk.call("tk", "windowingsystem") != "aqua":
+        return
+    workspace = app._search_entry
+    workspace.focus_force()
+    request, request_text = open_detached_preview(desktop, "request", app.request_text)
+    response, response_text = open_detached_preview(desktop, "response", app.response_text)
+    windows = (request, response)
+    seen = []
+
+    def observe(event: tk.Event) -> None:
+        if event.widget in windows:
+            seen.append(event.widget)
+
+    for window in windows:
+        window.bind("<FocusIn>", observe, add="+")
+
+    def arm_after_mapping() -> None:
+        workspace.focus_force()
+        desktop.until(lambda: root.focus_get() == workspace, "workspace focus before startup activation")
+        guard = app._startup_preview_focus = RestoredPreviewFocus(root)
+        for window in windows:
+            guard.watch(window)
+        for window in windows:
+            guard.mapped(window)
+        root.update_idletasks()
+        seen.clear()
+
+    def observation_ended() -> bool:
+        return RestoredPreviewFocus._tag not in root.bindtags()
+
+    # Drive real native FocusIn after both windows have mapped and the initial idle check has run.
+    arm_after_mapping()
+    for window, text in ((request, request_text), (response, response_text)):
+        text.focus_set()
+        desktop.until(lambda: window in seen and root.focus_get() == workspace,
+                      f"workspace regained focus after {window.winfo_name()} activated late")
+    desktop.until(observation_ended, "startup focus observation expires")
+    request_text.focus_set()
+    desktop.until(lambda: root.focus_get() == request_text, "native focus after startup is left in the preview")
+
+    # Input arrives after the native FocusIn handler has queued a correction and before its idle callback runs.
+    arm_after_mapping()
+
+    def click_preview(event: tk.Event) -> None:
+        if event.widget is response:
+            response_text.event_generate("<ButtonPress-1>", x=8, y=8)
+            response_text.event_generate("<ButtonRelease-1>", x=8, y=8)
+
+    click = response.bind("<FocusIn>", click_preview, add="+")
+    response_text.focus_set()
+    desktop.until(lambda: response in seen and observation_ended() and root.focus_get() == response_text,
+                  "explicit preview interaction cancels the queued focus return")
+    response.unbind("<FocusIn>", click)
+
+    arm_after_mapping()
+    app.request_text.master.nametowidget("action").invoke()
+    desktop.until(lambda: observation_ended() and root.focus_get() == request_text,
+                  "Show cancels startup focus observation")
+
+    arm_after_mapping()
+    for window, inline in ((request, app.request_text), (response, app.response_text)):
+        window.nametowidget("content.action").invoke()
+        check_preview_redocked(desktop, window, inline)
+    assert observation_ended()
+
+
 def dock_restored_previews(desktop: Desktop, path: Path, windows: dict[str, tk.Toplevel]) -> None:
     app = desktop.app
     assert detached_windows(desktop) == windows
@@ -1186,6 +1255,7 @@ def reopen_reset_layout(path: Path):
     with closing(Desktop()) as desktop:
         check_traffic_layout(desktop, ((580, 500), (580, 500)))
         assert not detached_windows(desktop) and not saved_detached_layout(path)
+        check_startup_preview_focus(desktop)
     print("Restored the default traffic layout after restarting.")
 
 

@@ -49,7 +49,7 @@ from .project_cipher import require_sqlcipher
 from .project_copy import ProjectCopyCancelled, ProjectCopyDurabilityError, create_encrypted_copy
 from .project_unlock_ui import request_passphrase
 from .proxy import TrustAnchorError
-from .traffic_preview import TrafficPreview
+from .traffic_preview import RestoredPreviewFocus, TrafficPreview
 
 PAGE_SIZE = 200
 PROJECT_SUFFIX = ".wiresift"
@@ -111,6 +111,7 @@ class WireSiftApp:
         self._next_page: int | None = None
         self._visible_rows: dict[bool, list[HistoryRow] | list[RelayRow]] = {}
         self._rendered_language: dict[bool, str] = {}
+        self._startup_preview_focus: RestoredPreviewFocus | None = None
         self.bound_port: int | None = None
         self.relay_bound_port: int | None = None
 
@@ -128,6 +129,8 @@ class WireSiftApp:
         if project_path is not None:
             self._open_path(project_path)
         if self._pending_previews:
+            if root.tk.call("tk", "windowingsystem") == "aqua":
+                self._startup_preview_focus = RestoredPreviewFocus(root)
             self.root.after_idle(self._restore_detached_previews)
         self.root.after(120, self._poll)
 
@@ -398,25 +401,34 @@ class WireSiftApp:
 
     def _restore_detached_previews(self) -> None:
         placements, self._pending_previews = self._pending_previews, {}
+        focus = self._startup_preview_focus
+        aqua = self.root.tk.call("tk", "windowingsystem") == "aqua"
         waiting = set(placements)
-        workspace_focus = self.root.focus_lastfor()
+        workspace_focus = None if aqua else self.root.focus_lastfor()
 
-        def mapped(key: str) -> None:
+        def mapped(key: str, window: tk.Toplevel) -> None:
+            if focus is not None:
+                focus.mapped(window)
             waiting.discard(key)
-            if waiting or workspace_focus is None or not workspace_focus.winfo_viewable():
-                return
-            focused = self.root.focus_get()
-            if focused is not None and any(self._traffic_previews[name].owns_focus(focused) for name in placements):
-                workspace_focus.focus_force()
+            if not waiting and workspace_focus is not None and workspace_focus.winfo_viewable():
+                focused = self.root.focus_get()
+                if focused is not None and any(self._traffic_previews[name].owns_focus(focused) for name in placements):
+                    workspace_focus.focus_force()
 
         for key, state in placements.items():
             preview = self._traffic_previews[key]
-            if preview.restore(state.placement, lambda key=key: mapped(key)):
+            if preview.restore(state.placement, partial(mapped, key), watch=focus.watch if focus is not None else None):
                 self._preview_revisions[key] = state.revision
             else:
-                mapped(key)
+                waiting.discard(key)
+
+    def _cancel_startup_preview_focus(self) -> None:
+        focus, self._startup_preview_focus = self._startup_preview_focus, None
+        if focus is not None:
+            focus.cancel()
 
     def _reset_traffic_layout(self) -> None:
+        self._cancel_startup_preview_focus()
         self._pending_previews.clear()
         self._preview_revisions.clear()
         focused = self.root.focus_get()
@@ -463,7 +475,7 @@ class WireSiftApp:
     def _message_panel(self, parent: ttk.Panedwindow, key: str, tab: int) -> tuple[ttk.Label, ttk.Label, tk.Text]:
         preview = TrafficPreview(
             parent, key, self.tr, lambda: self._activate_preview_tab(tab),
-            lambda placement: self._remember_detached_preview(key, placement),
+            lambda placement: self._remember_detached_preview(key, placement), self._cancel_startup_preview_focus,
         )
         self._traffic_previews[key] = preview
         self._preview_menu.add_command(command=preview.open)
@@ -571,6 +583,7 @@ class WireSiftApp:
         )
 
     def new_project(self, *, encrypted: bool = False) -> None:
+        self._cancel_startup_preview_focus()
         if self._project_change_blocked():
             return
         if encrypted:
@@ -594,6 +607,7 @@ class WireSiftApp:
             self._open_path(filename, create=True)
 
     def open_project(self) -> None:
+        self._cancel_startup_preview_focus()
         if self._project_change_blocked():
             return
         path = filedialog.askopenfilename(parent=self.root, title=self.tr("project_open"), filetypes=self._file_types())
@@ -1564,6 +1578,7 @@ class WireSiftApp:
         self.close()
 
     def close(self) -> None:
+        self._cancel_startup_preview_focus()
         if self._copy_results is not None:
             self._close_after_copy = True
             self._cancel_project_copy()
