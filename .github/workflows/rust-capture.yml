@@ -73,6 +73,7 @@ jobs:
         run: |
           ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_smoke
           ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_http_workspace_smoke
+          ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_http_resource_map_smoke
           ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_saved_history_filters_smoke
           ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_proxy_settings_smoke
           ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_https_smoke

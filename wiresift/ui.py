@@ -10,7 +10,7 @@ import threading
 import tkinter as tk
 from collections.abc import Callable
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
@@ -54,6 +54,8 @@ from .project_unlock_ui import request_passphrase
 from .proxy import DEFAULT_HTTP_BIND_HOST, TrustAnchorError
 from .proxy_preferences import load_http_listener_settings, save_http_listener_settings
 from .proxy_settings_ui import ProxySettingsPanel
+from .resource_map import HttpResourcePage
+from .resource_map_ui import ResourceMapPanel
 from .traffic_preview import RestoredPreviewFocus, TrafficPreview
 
 PAGE_SIZE = 200
@@ -71,6 +73,13 @@ class _HttpHistoryLocation:
     bookmarked_only: bool
     pages: tuple[int | None, ...]
     first_id: int
+
+
+@dataclass(slots=True)
+class _HistoryPagination:
+    pages: list[int | None] = field(default_factory=lambda: [None])
+    next_page: int | None = None
+    new_entries: bool = False
 
 
 class WireSiftApp:
@@ -106,6 +115,9 @@ class WireSiftApp:
         self._settings_return_focus: tk.Misc | None = None
         self._active_workspace = tk.IntVar(root, 0)
         self._show_http_details = tk.BooleanVar(root, True)
+        self._show_resources = tk.BooleanVar(root, False)
+        self._resources_loaded = False
+        self._history_return_focus: tk.Misc | None = None
         self._queries = {False: "", True: ""}
         self._status = CaptureStatus()
         self._ca_file: Path | None = None
@@ -121,8 +133,7 @@ class WireSiftApp:
         self._stopping = False
         self._notice: str | None = None
         self._search_job: str | None = None
-        self._pages: list[int | None] = [None]
-        self._next_page: int | None = None
+        self._pagination = {False: _HistoryPagination(), True: _HistoryPagination()}
         self._visible_rows: dict[bool, list[HistoryRow] | list[RelayRow]] = {}
         self._rendered_language: dict[bool, str] = {}
         self._startup_preview_focus: RestoredPreviewFocus | None = None
@@ -154,6 +165,18 @@ class WireSiftApp:
 
     def tr(self, key: str, **values: str) -> str:
         return translate(self.language, key, **values)
+
+    @property
+    def _history_page(self) -> _HistoryPagination:
+        return self._pagination[self._relay_active]
+
+    @property
+    def _next_page(self) -> int | None:
+        return self._history_page.next_page
+
+    @property
+    def _resources_active(self) -> bool:
+        return not (self._relay_active or self._settings_active) and self._show_resources.get()
 
     def _style(self) -> None:
         apply_desktop_theme(self.root, self._theme.get())
@@ -312,6 +335,10 @@ class WireSiftApp:
             search, variable=self._show_http_details, command=self._toggle_http_details,
         )
         self._details_toggle.grid(row=0, column=3, padx=(8, 0), sticky="e")
+        self._resources_toggle = ttk.Checkbutton(
+            search, variable=self._show_resources, command=self._toggle_resources,
+        )
+        self._resources_toggle.grid(row=0, column=4, padx=(8, 0), sticky="e")
 
         self._capture_tabs = ttk.Notebook(shell, style="Workspace.TNotebook", takefocus=False)
         self._capture_tabs.grid(row=5, column=0, sticky="nsew")
@@ -321,6 +348,13 @@ class WireSiftApp:
         http_panes, self.history = self._history_surface(
             self._http_workbench, COLUMNS, (144, 68, 335, 65, 77, 95),
         )
+        table_panel = self.history.master
+        self._history_table_widgets = tuple(table_panel.grid_slaves())
+        self._resource_map = ResourceMapPanel(
+            table_panel, self.tr, on_page=self._read_http_resources, on_select=self._inspect_resource,
+        )
+        self._resource_map.grid(row=0, column=0, rowspan=2, columnspan=2, sticky="nsew")
+        self._resource_map.grid_remove()
         self._http_workbench.add(http_panes, weight=1)
         self._http_details = HttpDetailsPanel(self._http_workbench, self.tr)
         self._http_workbench.add(self._http_details, weight=0)
@@ -459,6 +493,50 @@ class WireSiftApp:
             self._restore_http_details_split(None)
             self._details_toggle.focus_set()
 
+    def _toggle_resources(self, *, take_focus: bool = True) -> None:
+        if self._show_resources.get():
+            self._history_return_focus = self.root.focus_get()
+            if self._search_job is not None:
+                self._apply_search()
+            if window := self.root.children.get("saved_history_filters"):
+                window.destroy()
+            for widget in self._history_table_widgets:
+                widget.grid_remove()
+            self._resource_map.grid()
+            self._load_resources()
+        else:
+            self._resource_map.grid_remove()
+            for widget in self._history_table_widgets:
+                widget.grid()
+
+        self._sync_capture_controls()
+        self._inspect()
+        self.root.after_idle(self._traffic_splitters["http_history"], None)
+        if take_focus:
+            if self._resources_active:
+                self._resource_map.focus_tree()
+            else:
+                focus = self._history_return_focus
+                if focus not in (self.history, self._search_entry):
+                    focus = self.history if self.history.selection() else self._search_entry
+                focus.focus_set()
+        if not self._show_resources.get():
+            self._history_return_focus = None
+
+    def _load_resources(self) -> None:
+        if not self._resources_loaded:
+            self._resource_map.reset(has_project=self._project is not None)
+            self._resources_loaded = True
+
+    def _read_http_resources(self, before_id: int | None) -> HttpResourcePage:
+        if self._project is None:
+            return HttpResourcePage((), 0, None)
+        return self._project.http_resource_page(before_id=before_id)
+
+    def _inspect_resource(self, _exchange_id: int | None) -> None:
+        if self._show_resources.get():
+            self._inspect()
+
     def _history_surface(
         self, parent: tk.Misc, columns: tuple[str, ...], widths: tuple[int, ...], *, relay: bool = False,
     ) -> tuple[ttk.Panedwindow, ttk.Treeview]:
@@ -486,7 +564,8 @@ class WireSiftApp:
         def stack_minimums() -> tuple[int, int]:
             row_height = int(ttk.Style(history).lookup("Treeview", "rowheight"))
             # Keep the table heading and two rows, and room for both preview headings and text.
-            table = history.master.winfo_reqheight() - (int(history.cget("height")) - 2) * row_height
+            widget = self._resource_map.tree if protocol == "http" and self._show_resources.get() else history
+            table = history.master.winfo_reqheight() - (int(widget.cget("height")) - 2) * row_height
             preview = max(first.minimum_height(), second.minimum_height())
             return table, preview
 
@@ -622,6 +701,7 @@ class WireSiftApp:
         self._appearance_done.configure(text=self.tr("proxy_settings_done"))
         self._proxy_settings.translate()
         self._http_details.retranslate()
+        self._resource_map.retranslate()
         for widget, key in (
             (self._new_button, "new"), (self._open_button, "open"),
             (self._origin_label, "proxy_listener_route"),
@@ -630,6 +710,7 @@ class WireSiftApp:
             (self.annotation_button, "annotation"), (self._bookmark_filter, "bookmark_filter"),
             (self._status_label, "status"), (self._saved_filters_button, "saved_filters_button"),
             (self._details_toggle, "http_details"),
+            (self._resources_toggle, "http_resources"),
             (self._tls_ca_button, "tls_choose_ca"), (self._tls_reset_button, "tls_reset_ca"),
             (self.tls_details_button, "tls_details"),
             (self._client_button, "client_launch"),
@@ -648,7 +729,7 @@ class WireSiftApp:
         self._show_project_label()
         self._sync_capture_controls()
         self._render_status()
-        self._refresh_history()
+        self._refresh_history(incoming=self._history_page.new_entries)
         self._inspect()
         self._inspect(relay=True)
         self._show_notice(self._notice)
@@ -853,13 +934,16 @@ class WireSiftApp:
             self._status = CaptureStatus()
             self._show_project_label()
             self._show_notice(None)
-            self._pages = [None]
+            self._pagination = {False: _HistoryPagination(), True: _HistoryPagination()}
             self._queries = {False: "", True: ""}
             self.bookmarked_only.set(False)
             self._status_filter.current(0)
             self._visible_rows.clear()
             for tree in (self.history, self.relay_history):
                 tree.delete(*tree.get_children())
+            self._history_return_focus = None
+            self._resources_loaded = self._resources_active
+            self._resource_map.reset(has_project=self._resources_loaded)
             self.search.set("")
             self._refresh_history()
             self._inspect()
@@ -869,6 +953,8 @@ class WireSiftApp:
             if self._settings_active:
                 self._load_proxy_settings()
                 self._focus_settings()
+            elif self._resources_active:
+                self._resource_map.focus_tree()
             else:
                 control = self._relay_destination_entry if self._relay_active else self._proxy_settings_button
                 control.focus_set()
@@ -981,13 +1067,16 @@ class WireSiftApp:
         rows = self.history.get_children()
         return _HttpHistoryLocation(
             exchange_id, self.search.get(), self._status_filter.current(), self.bookmarked_only.get(),
-            tuple(self._pages), int(rows[0]) if rows else exchange_id,
+            tuple(self._history_page.pages), int(rows[0]) if rows else exchange_id,
         )
 
     def _return_from_http_tcp(self, project: Project, location: _HttpHistoryLocation) -> None:
         if self._project is not project:
             return
         self._activate_preview_tab(0)
+        if self._show_resources.get():
+            self._show_resources.set(False)
+            self._toggle_resources(take_focus=False)
         self.root.after_idle(self._restore_http_history, project, location)
 
     def _restore_http_history(self, project: Project, location: _HttpHistoryLocation) -> None:
@@ -1001,12 +1090,11 @@ class WireSiftApp:
                 self._search_job = None
             self._status_filter.current(location.status_index)
             self.bookmarked_only.set(location.bookmarked_only)
-            self._pages = list(location.pages)
-            refreshed = self._refresh_history()
+            refreshed = self._refresh_history(pages=list(location.pages))
             # New records can have moved the original latest page. Anchor it to the old first row.
-            if refreshed and not self.history.exists(row) and self._pages == [None] and location.first_id < (1 << 63) - 1:
-                self._pages.append(location.first_id + 1)
-                refreshed = self._refresh_history()
+            if (refreshed and not self.history.exists(row) and self._history_page.pages == [None]
+                    and location.first_id < (1 << 63) - 1):
+                refreshed = self._refresh_history(pages=[None, location.first_id + 1])
             if not refreshed or not self.history.exists(row):
                 self.history.selection_remove(*self.history.selection())
                 if refreshed:
@@ -1137,11 +1225,20 @@ class WireSiftApp:
     def _sync_capture_controls(self) -> None:
         importing = self._packet_results is not None
         copying = self._copy_results is not None
-        for frame in (self._capture_controls, self._history_controls, self._history_paging):
+        for frame in (self._capture_controls, self._history_controls):
             if self._settings_active:
                 frame.grid_remove()
             else:
                 frame.grid()
+        if self._settings_active or self._resources_active:
+            self._history_paging.grid_remove()
+        else:
+            self._history_paging.grid()
+        for widget in (self._search_label, self._search_entry):
+            if self._resources_active:
+                widget.grid_remove()
+            else:
+                widget.grid()
         controls = (
             (False, (self._origin_label, self._origin_summary, self._proxy_settings_button), self.start_button),
             (True, (self._relay_target_label, self._relay_destination_entry), self.relay_start_button),
@@ -1160,12 +1257,18 @@ class WireSiftApp:
             button.configure(text=self.tr("stop" if running else "start"), state="normal" if enabled else "disabled")
         self._relay_destination_entry.configure(state="normal" if self._session is None else "disabled")
         self._search_label.configure(text=self.tr("relay_search" if self._relay_active else "search"))
-        self._saved_filters_button.configure(state="normal" if self._project is not None else "disabled")
+        self._saved_filters_button.configure(
+            state="normal" if self._project is not None and not self._resources_active else "disabled",
+        )
         self._view_menu.entryconfigure(1, state="normal" if self._selected_http_exchange() is not None else "disabled")
         for widget in (
             self.annotation_button, self._bookmark_filter, self.tls_details_button, self._status_controls,
-            self._details_toggle,
         ):
+            if self._relay_active or self._resources_active:
+                widget.grid_remove()
+            else:
+                widget.grid()
+        for widget in (self._details_toggle, self._resources_toggle):
             if self._relay_active:
                 widget.grid_remove()
             else:
@@ -1320,7 +1423,7 @@ class WireSiftApp:
             if status != self._status or stopped:
                 self._report_capture_diagnostics(status, stopped)
             if (
-                status.saved != self._status.saved and len(self._pages) == 1
+                status.saved != self._status.saved and len(self._history_page.pages) == 1
                 and self._session_is_relay == self._relay_active and self._search_job is None
             ):
                 self._refresh_history(incoming=True)
@@ -1372,24 +1475,44 @@ class WireSiftApp:
         if not (switched_traffic or was_settings):
             return
         if switched_traffic:
+            if self._search_job is not None:
+                self._apply_search()
             self._queries[self._relay_active] = self.search.get()
             self._relay_active = relay
             if relay and (window := self.root.children.get("saved_history_filters")):
                 window.destroy()
             self.search.set(self._queries[relay])
-            self._pages = [None]
+            self._cancel_search()
         self._sync_capture_controls()
         if switched_traffic:
-            self._refresh_history()
-        self._update_exchange_actions()
+            newest_cached = len(self._history_page.pages) == 1 and relay in self._visible_rows
+            self._refresh_history(incoming=newest_cached)
+        if self._resources_active:
+            self._load_resources()
+        if self._relay_active:
+            self._update_exchange_actions()
+        else:
+            self._inspect()
         if was_settings:
             focus, self._settings_return_focus = self._settings_return_focus, None
-            if (not switched_traffic and focus is not None and focus not in (self.root, self._capture_tabs)
-                    and focus.winfo_exists() and focus.winfo_viewable() and focus.winfo_toplevel() is self.root):
-                focus.focus_set()
-            else:
-                history = self.relay_history if self._relay_active else self.history
-                (history if history.selection() else self._search_entry).focus_set()
+            self.root.after_idle(self._restore_workspace_focus, workspace, None if switched_traffic else focus)
+        elif switched_traffic and self._resources_active:
+            self._resource_map.focus_tree()
+
+    def _restore_workspace_focus(self, workspace: int, focus: tk.Misc | None) -> None:
+        # Packing the history toolbar can take a second idle layout pass.
+        if focus is not None and focus.winfo_exists() and not focus.winfo_viewable():
+            self.root.update_idletasks()
+        if self._capture_tabs.index("current") != workspace:
+            return
+        if (focus is not None and focus not in (self.root, self._capture_tabs) and focus.winfo_exists()
+                and focus.winfo_viewable() and focus.winfo_toplevel() is self.root):
+            focus.focus_set()
+        elif self._resources_active:
+            self._resource_map.focus_tree()
+        else:
+            history = self.relay_history if self._relay_active else self.history
+            (history if history.selection() else self._search_entry).focus_set()
 
     def _open_proxy_settings(self) -> None:
         if not self._settings_active:
@@ -1442,6 +1565,9 @@ class WireSiftApp:
         return True
 
     def _focus_search(self, _event: tk.Event | None = None) -> str:
+        if not self._relay_active and self._show_resources.get():
+            self._show_resources.set(False)
+            self._toggle_resources(take_focus=False)
         if self._settings_active:
             self._settings_return_focus = self._search_entry
             self._close_proxy_settings()
@@ -1470,7 +1596,7 @@ class WireSiftApp:
 
     def _open_saved_history_filters(self) -> None:
         project = self._project
-        if project is None or self._relay_active or self._settings_active:
+        if project is None or self._relay_active or self._settings_active or self._resources_active:
             return
         if window := self.root.children.get("saved_history_filters"):
             window.lift()
@@ -1478,25 +1604,25 @@ class WireSiftApp:
         current = (self.search.get(), max(0, self._status_filter.current()) or None, self.bookmarked_only.get())
 
         def closed(applied: bool) -> None:
-            if self._project is project and not self._relay_active:
+            if self._project is project and not (self._relay_active or self._settings_active or self._resources_active):
                 if applied:
                     self._focus_history_results()
                 else:
                     self._saved_filters_button.focus_set()
 
         def apply(preset: SavedHistoryFilter) -> bool:
-            return self._project is project and not self._relay_active and self._apply_saved_history_filter(preset)
+            return (self._project is project and not (self._relay_active or self._settings_active or self._resources_active)
+                    and self._apply_saved_history_filter(preset))
 
         SavedHistoryFiltersDialog(self.root, partial(translate, self.language), project, current, apply, closed)
 
     def _apply_saved_history_filter(self, preset: SavedHistoryFilter) -> bool:
         previous = (self.search.get(), self._status_filter.current(), self.bookmarked_only.get())
-        pages = self._pages
         pending_search = self._search_job is not None
         self.search.set(preset.query)
         self._status_filter.current(preset.status_class or 0)
         self.bookmarked_only.set(preset.bookmarked_only)
-        if self._apply_search(keep_pending_on_error=True):
+        if self._apply_search():
             if self._notice == "history_error":
                 self._show_notice(None)
             return True
@@ -1504,7 +1630,6 @@ class WireSiftApp:
         self.search.set(query)
         self._status_filter.current(max(0, status))
         self.bookmarked_only.set(bookmarked)
-        self._pages = pages
         if not pending_search:
             self._cancel_search()
         return False
@@ -1518,24 +1643,21 @@ class WireSiftApp:
             self.root.after_cancel(self._search_job)
             self._search_job = None
 
-    def _apply_search(self, *, keep_pending_on_error: bool = False) -> bool:
+    def _apply_search(self) -> bool:
         self._cancel_search()
-        self._pages = [None]
-        return self._refresh_history(keep_pending_on_error=keep_pending_on_error)
+        return self._refresh_history(pages=[None])
 
     def _older(self) -> None:
         if self._next_page is not None:
-            self._pages.append(self._next_page)
-            self._refresh_history()
+            self._refresh_history(pages=[*self._history_page.pages, self._next_page])
 
     def _newer(self) -> None:
-        if len(self._pages) > 1:
-            self._pages.pop()
-            self._refresh_history()
+        if len(self._history_page.pages) > 1:
+            self._refresh_history(pages=self._history_page.pages[:-1])
 
     def _show_new_entries(self) -> None:
         had_focus = self.root.focus_get() == self._show_new_button
-        if self._apply_search(keep_pending_on_error=self._search_job is None):
+        if self._apply_search():
             tree = self.relay_history if self._relay_active else self.history
             tree.yview_moveto(0)
             if had_focus:
@@ -1544,9 +1666,11 @@ class WireSiftApp:
                     tree.focus(rows[0])
                     tree.selection_set(rows[0])
 
-    def _refresh_history(self, *, incoming: bool = False, keep_pending_on_error: bool = False) -> bool:
-        if not (incoming or keep_pending_on_error):
-            self._show_new_button.grid_remove()
+    def _refresh_history(
+        self, *, incoming: bool = False, pages: list[int | None] | None = None,
+    ) -> bool:
+        pagination = self._history_page
+        requested = pagination.pages if pages is None else pages
         relay = self._relay_active
         tree = self.relay_history if relay else self.history
         query = self.search.get().strip()
@@ -1559,7 +1683,7 @@ class WireSiftApp:
         try:
             rows = []
             if self._project is not None:
-                filters = {"limit": PAGE_SIZE + 1, "before_id": self._pages[-1]}
+                filters = {"limit": PAGE_SIZE + 1, "before_id": requested[-1]}
                 if relay:
                     rows = self._project.relay_history(query, **filters)
                 else:
@@ -1568,16 +1692,18 @@ class WireSiftApp:
                     )
         except PROJECT_ERRORS:
             self._show_notice("history_error")
+            self._sync_history_paging()
             return False
+        pagination.pages = requested
         page = rows[:PAGE_SIZE]
         previous = tree.selection()
         if incoming and previous and page != self._visible_rows.get(relay):
-            self._show_new_button.grid()
+            pagination.new_entries = True
+            self._sync_history_paging()
             return True
-        self._show_new_button.grid_remove()
-        self._next_page = page[-1].id if len(rows) > PAGE_SIZE else None
-        self._older_button.configure(state="normal" if self._next_page else "disabled")
-        self._newer_button.configure(state="normal" if len(self._pages) > 1 else "disabled")
+        pagination.new_entries = False
+        pagination.next_page = page[-1].id if len(rows) > PAGE_SIZE else None
+        self._sync_history_paging()
         empty_key = "history_no_match" if query or status_class else ("relay_empty" if relay else "history_empty")
         if not query and not status_class and not relay and self.bookmarked_only.get():
             empty_key = "bookmarks_empty"
@@ -1608,28 +1734,41 @@ class WireSiftApp:
             self._inspect(relay=relay)
         return True
 
+    def _sync_history_paging(self) -> None:
+        page = self._history_page
+        if page.new_entries:
+            self._show_new_button.grid()
+        else:
+            self._show_new_button.grid_remove()
+        self._older_button.configure(state="normal" if page.next_page is not None else "disabled")
+        self._newer_button.configure(state="normal" if len(page.pages) > 1 else "disabled")
+
     def _inspect(self, *, relay: bool = False) -> None:
         tree = self.relay_history if relay else self.history
         selected = tree.selection()
+        exchange_id = int(selected[0]) if selected else None
+        if not relay and self._show_resources.get():
+            exchange_id = self._resource_map.selected_exchange
         record = None
         try:
-            if self._project is not None and selected:
+            if self._project is not None and exchange_id is not None:
                 load = self._project.get_relay if relay else self._project.get_exchange_preview
-                record = load(int(selected[0]))
+                record = load(exchange_id)
         except PROJECT_ERRORS:
             self._show_notice("history_error")
         if not relay:
             self._update_exchange_actions()
             has_exchange = isinstance(record, HttpExchangePreview)
             if has_exchange:
-                self._http_details.render(selected[0], record)
+                self._http_details.render(str(exchange_id), record)
             else:
                 self._http_details.render(None, None)
+            can_inspect_history = has_exchange and self._selected_http_exchange() is not None
             self._view_menu.entryconfigure(
-                1, state="normal" if has_exchange and not (self._relay_active or self._settings_active) else "disabled",
+                1, state="normal" if can_inspect_history else "disabled",
             )
-            self.annotation_button.configure(state="normal" if has_exchange else "disabled")
-            has_tls = isinstance(record, HttpExchangePreview) and record.has_tls
+            self.annotation_button.configure(state="normal" if can_inspect_history else "disabled")
+            has_tls = can_inspect_history and record.has_tls
             self.tls_details_button.configure(state="normal" if has_tls else "disabled")
         if isinstance(record, HttpExchangePreview):
             self._render_exchange(record)
@@ -1648,13 +1787,13 @@ class WireSiftApp:
             self._traffic_previews[key].render(empty, "")
 
     def _open_message_inspector(self, _event: tk.Event | None = None) -> str:
-        selection = self.history.selection()
+        exchange_id = self._selected_http_exchange()
         project, path = self._project, self._path
-        if self._relay_active or self._settings_active or project is None or path is None or not selection:
+        if exchange_id is None or project is None or path is None:
             return "break"
-        row_id = selection[0]
+        row_id = str(exchange_id)
         try:
-            exchange = project.get_exchange_preview(int(row_id))
+            exchange = project.get_exchange_preview(exchange_id)
         except PROJECT_ERRORS:
             self._show_notice("history_error")
             return "break"
@@ -1672,6 +1811,8 @@ class WireSiftApp:
         return "break"
 
     def _return_to_history_selection(self, project: Project, row_id: str) -> None:
+        if self._resources_active or self._settings_active:
+            return
         table = self.relay_history if self._relay_active else self.history
         if self._project is project and not self._relay_active and table.exists(row_id):
             table.selection_set(row_id)
@@ -1684,13 +1825,14 @@ class WireSiftApp:
 
     def _selected_http_exchange(self) -> int | None:
         selected = self.history.selection()
-        if self._project is not None and not (self._relay_active or self._settings_active) and selected:
+        if self._project is not None and not (self._relay_active or self._settings_active or self._resources_active) and selected:
             return int(selected[0])
         return None
 
     def _show_history_actions_at_pointer(self, event: tk.Event) -> str:
         history = self.history
-        if self._project is not None and not self._relay_active and history.identify_region(event.x, event.y) == "cell":
+        if (self._project is not None and not (self._relay_active or self._settings_active or self._resources_active)
+                and history.identify_region(event.x, event.y) == "cell"):
             if row := history.identify_row(event.y):
                 history.selection_set(row)
                 history.focus(row)
@@ -1805,14 +1947,14 @@ class WireSiftApp:
         return "break"
 
     def _show_tls_details(self) -> None:
-        selected = self.history.selection()
-        if self._project is None or not selected:
+        exchange_id = self._selected_http_exchange()
+        if self._project is None or exchange_id is None:
             return
         existing = self.root.children.get("tls_details")
         if existing is not None:
             existing.destroy()
         try:
-            exchange = self._project.get(int(selected[0]))
+            exchange = self._project.get(exchange_id)
         except PROJECT_ERRORS:
             self._show_notice("history_error")
             return
@@ -1842,11 +1984,10 @@ class WireSiftApp:
         window.bind("<Escape>", lambda _event: window.destroy())
 
     def _edit_annotation(self) -> None:
-        selection = self.history.selection()
-        if self._project is None or not selection:
+        exchange_id = self._selected_http_exchange()
+        if self._project is None or exchange_id is None:
             return
         project = self._project
-        exchange_id = int(selection[0])
         try:
             annotation = project.annotation(exchange_id)
         except PROJECT_ERRORS:

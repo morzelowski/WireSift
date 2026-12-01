@@ -16,6 +16,7 @@ from .packet_archive import (
     HTTP_SYN_AFTER_ACCEPT_NS, HTTP_SYN_BEFORE_ACCEPT_NS, SQLITE_INT_MAX, PacketArchive, is_http_opening_timestamp,
 )
 from .project_cipher import ENCRYPTED_PROJECT_SUFFIX, ProjectEncryptionUnavailable, ProjectUnlockError
+from .resource_map import HTTP_RESOURCE_PAGE_SIZE, HttpResourcePage, resource_observation
 
 APPLICATION_ID = 0x57534946  # WSIF
 SCHEMA_VERSION = 9
@@ -441,6 +442,64 @@ class Project:
             )
             for row in rows
         ]
+
+    def http_resource_page(self, *, before_id: int | None = None) -> HttpResourcePage:
+        """Read one page of recorded HTTP URLs without loading message content."""
+        if before_id is not None and (type(before_id) is not int or not 1 <= before_id <= SQLITE_INT_MAX):
+            raise ValueError("Invalid HTTP resource cursor")
+        last_id = SQLITE_INT_MAX if before_id is None else before_id - 1
+        # Validate the rowid alias and read its bounded range in the same schema snapshot.
+        self._db.execute("SAVEPOINT http_resource_page")
+        try:
+            self._validate_resource_table()
+            rows = self._db.execute(
+                """
+                SELECT id,
+                       CASE WHEN typeof(url) = 'text' AND length(CAST(url AS BLOB)) <= :url_bytes
+                            THEN CAST(url AS BLOB) END,
+                       CASE WHEN typeof(method) = 'text' AND length(CAST(method AS BLOB)) <= :method_bytes
+                            THEN CAST(method AS BLOB) END,
+                       CASE WHEN typeof(status) = 'integer' AND status BETWEEN 100 AND 599 THEN status END
+                FROM main.exchanges WHERE id BETWEEN 1 AND :last_id ORDER BY id DESC LIMIT :limit
+                """,
+                {
+                    "url_bytes": 4 * _PREVIEW_URL_CHARS,
+                    "method_bytes": 4 * _PREVIEW_METHOD_CHARS,
+                    "last_id": last_id,
+                    "limit": HTTP_RESOURCE_PAGE_SIZE + 1,
+                },
+            ).fetchall()
+        finally:
+            self._db.execute("RELEASE http_resource_page")
+        observations = []
+        omitted = 0
+        for exchange_id, raw_url, raw_method, status in rows[:HTTP_RESOURCE_PAGE_SIZE]:
+            observation = None
+            if raw_url is not None and raw_method is not None and status is not None:
+                try:
+                    url, method = raw_url.decode(self._text_encoding), raw_method.decode(self._text_encoding)
+                except UnicodeDecodeError:
+                    pass
+                else:
+                    if len(url) <= _PREVIEW_URL_CHARS and len(method) <= _PREVIEW_METHOD_CHARS:
+                        observation = resource_observation(exchange_id, url, method, status)
+            if observation is None:
+                omitted += 1
+            else:
+                observations.append(observation)
+        next_before_id = rows[HTTP_RESOURCE_PAGE_SIZE - 1][0] if len(rows) > HTTP_RESOURCE_PAGE_SIZE else None
+        return HttpResourcePage(tuple(observations), omitted, next_before_id)
+
+    def _validate_resource_table(self) -> None:
+        table = self._db.execute("PRAGMA main.table_list('exchanges')").fetchone()
+        columns = self._db.execute("PRAGMA main.table_xinfo('exchanges')").fetchall()
+        key = [(column["name"], column["type"], column["hidden"]) for column in columns if column["pk"]]
+        stored = {column["name"] for column in columns if column["hidden"] == 0}
+        indexes = self._db.execute("PRAGMA main.index_list('exchanges')")
+        if (table is None or table["type"] != "table" or table["wr"] != 0 or key != [("id", "INTEGER", 0)]
+                or not {"url", "method", "status"}.issubset(stored)
+                or any(index["origin"] == "pk" for index in indexes)):
+            raise ProjectFormatError("The project does not have a supported HTTP resource table")
 
     def get(self, exchange_id: int) -> Exchange | None:
         row = self._db.execute(
