@@ -45,6 +45,7 @@ try {
         $checks = @(
             if ($RequireEncryptedProjects) { '--check-project-encryption' }
             if ($RequireNativeCapture) { '--check-native-capture' }
+            if ($RequireEncryptedProjects -and $RequireNativeCapture) { '--check-native-encrypted-capture' }
         )
         foreach ($check in $checks) {
             $runtimeCheck = Start-Process -FilePath $launcher -ArgumentList $check -WorkingDirectory $testRoot -PassThru

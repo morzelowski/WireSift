@@ -32,28 +32,34 @@ def verify_project_encryption() -> None:
         with closing(Project(path, create=False, password=password)) as project:
             if project.get(exchange_id) != exchange:
                 raise RuntimeError("The installed encrypted runtime could not recover a synthetic exchange")
-        try:
-            with closing(Project(path, create=False, password=secrets.token_urlsafe(32))):
-                pass
-        except ProjectUnlockError:
+        _verify_encrypted_file(path, marker)
+
+
+def _verify_encrypted_file(path: Path, marker: bytes) -> None:
+    try:
+        with closing(Project(path, create=False, password=secrets.token_urlsafe(32))):
             pass
-        else:
-            raise RuntimeError("The installed encrypted runtime accepted an unrelated passphrase")
-        if marker in path.read_bytes():
-            raise RuntimeError("The installed encrypted runtime wrote synthetic content in plaintext")
-        try:
-            with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True)) as reader:
-                reader.execute("SELECT name FROM sqlite_schema").fetchall()
-        except sqlite3.DatabaseError as error:
-            if error.sqlite_errorcode != sqlite3.SQLITE_NOTADB:
-                raise
-        else:
-            raise RuntimeError("Ordinary SQLite could read the encrypted runtime's project")
+    except ProjectUnlockError:
+        pass
+    else:
+        raise RuntimeError("The installed encrypted runtime accepted an unrelated passphrase")
+    if marker in path.read_bytes():
+        raise RuntimeError("The installed encrypted runtime wrote synthetic content in plaintext")
+    try:
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True)) as reader:
+            reader.execute("SELECT name FROM sqlite_schema").fetchall()
+    except sqlite3.DatabaseError as error:
+        if error.sqlite_errorcode != sqlite3.SQLITE_NOTADB:
+            raise
+    else:
+        raise RuntimeError("Ordinary SQLite could read the encrypted runtime's project")
 
 
-def verify_native_capture() -> None:
+def verify_native_capture(*, encrypted: bool = False) -> None:
     marker = b"WireSift synthetic native capture check"
     probe_path = "/native-capture-check"
+    password = secrets.token_urlsafe(32) if encrypted else None
+    suffix = ENCRYPTED_PROJECT_SUFFIX if encrypted else ".wiresift"
 
     class Origin(BaseHTTPRequestHandler):
         timeout = 3
@@ -74,10 +80,11 @@ def verify_native_capture() -> None:
         tempfile.TemporaryDirectory(prefix="wiresift-native-capture-check-") as temporary,
         TCPServer(("127.0.0.1", 0), Origin) as origin,
     ):
-        path = Path(temporary) / "fixture.wiresift"
-        Project(path).close()
+        path = Path(temporary) / f"fixture{suffix}"
+        Project(path, password=password).close()
         authority = f"127.0.0.1:{origin.server_address[1]}"
-        session = CaptureSession(path, f"http://{authority}", http_engine="rust")
+        target = f"http://{authority}"
+        session = CaptureSession(path, target, password=password, http_engine="rust")
         origin.timeout = 3
         service = threading.Thread(target=origin.handle_request, name="WireSift capture check origin", daemon=True)
         service.start()
@@ -97,12 +104,17 @@ def verify_native_capture() -> None:
                 deadline = time.monotonic() + 5
                 while not session.stopped and time.monotonic() < deadline:
                     time.sleep(0.01)
-            if not session.stopped or session.status.saved != 1:
+            status = session.status
+            if not session.stopped or status.saved != 1 or status.skipped or status.failed or status.writer_failed:
                 raise RuntimeError("Native capture did not save the synthetic exchange")
-            with closing(Project(path, create=False)) as reopened:
+            with closing(Project(path, create=False, password=password)) as reopened:
                 rows = reopened.history("native-capture-check")
                 record = reopened.get(rows[0].id) if len(rows) == 1 else None
-                if record is None or record.response_preview != marker:
+                if record is None or (record.method, record.url, record.status, record.response_preview) != (
+                    "GET", target + probe_path, 200, marker,
+                ):
                     raise RuntimeError("Native capture history could not be reopened")
+            if encrypted:
+                _verify_encrypted_file(path, marker)
         finally:
             service.join()
