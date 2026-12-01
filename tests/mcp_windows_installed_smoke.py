@@ -208,18 +208,10 @@ async def verify_installed(launcher: Path, directory: Path) -> None:
                     desktop.select_project(dialog, fixture)
                     await wait_for(lambda: desktop.window(title, "#32770") is None, "the picker to close")
                     assert not pending.done(), "Selecting a project granted consent without approval"
-                    await wait_for(lambda: desktop.focus(approval) == browse, "Browse focus to return")
-                    desktop.key(browse, VK_TAB)
-                    deny = await wait_for(
-                        lambda: (focus := desktop.focus(approval)) and focus != browse and focus,
-                        "the consent window's Deny focus",
-                    )
-                    desktop.key(deny, VK_TAB)
-                    allow = await wait_for(
-                        lambda: (focus := desktop.focus(approval)) and focus not in (browse, deny) and focus,
-                        "the consent window's Approve focus",
-                    )
-                    desktop.key(allow, VK_SPACE)
+                    focus = await wait_for(lambda: desktop.focus(approval), "consent window focus to return")
+                    # Tk routes keys to its logical widget focus inside the same native window.
+                    for key in (VK_TAB, VK_TAB, VK_SPACE):
+                        desktop.key(focus, key)
 
                 first = result_page(pending.result())
                 (latest,) = first["rows"]
