@@ -38,7 +38,7 @@ def open_message_inspector(
     window = tk.Toplevel(parent, name="message_inspector")
     window.title(tr("inspect_exchange"))
     window.transient(parent)
-    window.minsize(480, 360)
+    window.minsize(480, 460)
     window.columnconfigure(0, weight=1)
     window.rowconfigure(0, weight=1)
     content = ttk.Frame(window, name="content", padding=12)
@@ -89,7 +89,7 @@ def _build_message(
 
     header_section = ttk.LabelFrame(page, name="headers", padding=6, text=tr("message_headers"))
     header_section.grid(row=2, column=0, sticky="ew", pady=(8, 0))
-    header_text = _text_panel(header_section, tabs, row=0, height=5)
+    header_text = _text_panel(header_section, tabs, row=0, height=4)
     recorded = recorded_header_text(message.headers, tr)
     set_preview_text(header_text, recorded or tr("message_no_headers"))
 

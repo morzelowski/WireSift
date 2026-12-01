@@ -353,10 +353,17 @@ def check_binary_inspector(desktop: Desktop, source: str, path: Path):
 
     app.history.selection_set(other)
     window, _, request, _ = open_inspector(desktop, lambda: app._view_menu.invoke(1))
+    width, height = window.minsize()
+    window.geometry(f"{width}x{height}")
+    desktop.until(
+        lambda: (window.winfo_width(), window.winfo_height()) == (width, height), "minimum inspector geometry",
+    )
     assert request.nametowidget("summary_notice").cget("text") == app.tr("message_summary_truncated")
     assert request.nametowidget("headers.content").get("1.0", "end-1c") == app.tr("message_headers_omitted")
     missing = app.tr("message_preview_missing", total=number(app.language, oversized.request_bytes))
-    assert request.nametowidget("body.content").get("1.0", "end-1c") == missing
+    body = request.nametowidget("body.content")
+    assert body.get("1.0", "end-1c") == missing
+    assert body.winfo_viewable() and body.winfo_height() >= 45, "Body preview clipped at minimum window size"
     assert request.nametowidget("body.mode").instate(("disabled",))
     with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
         app._open_button.invoke()
