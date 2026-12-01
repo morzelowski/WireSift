@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)]
     [string] $Installer,
     [switch] $RequireEncryptedProjects,
-    [switch] $RequireNativeCapture
+    [switch] $RequireNativeCapture,
+    [string] $McpSdkPython
 )
 
 $ErrorActionPreference = 'Stop'
@@ -76,6 +77,7 @@ $nativeModule = Join-Path $destination '_internal\wiresift\_native_capture.pyd'
 $nativeNotices = Join-Path $destination 'licenses\RustCapture'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\morzelowski.WireSift_is1'
 if (Test-Path -LiteralPath $uninstallKey) { throw 'Use an isolated Windows account for installer smoke tests.' }
+if ($McpSdkPython) { $McpSdkPython = (Resolve-Path -LiteralPath $McpSdkPython).Path }
 $flags = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
 $process = $null
 $runtimeCheck = $null
@@ -102,6 +104,10 @@ try {
         $env:PYTHONHOME = $null
         $env:PYTHONPATH = $null
         Test-McpDiscovery $mcpLauncher $testRoot
+        if ($McpSdkPython) {
+            & $McpSdkPython -m tests.mcp_windows_installed_smoke --launcher $mcpLauncher
+            if ($LASTEXITCODE -ne 0) { throw 'The installed Windows MCP consent smoke failed.' }
+        }
         $checks = @(
             if ($RequireEncryptedProjects) { '--check-project-encryption' }
             if ($RequireNativeCapture) { '--check-native-capture' }
