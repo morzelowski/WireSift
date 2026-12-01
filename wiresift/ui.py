@@ -686,7 +686,7 @@ class WireSiftApp:
             current.window.lift()
             return
         self._packet_window = PacketWindow(
-            self.root, self._project.packet_archive, self._start_packet_import, self.tr,
+            self.root, self._project.packet_archive, self._start_packet_import, lambda: self.language,
             number=lambda value: number(self.language, value), database_errors=PROJECT_ERRORS,
         )
         importing = self._packet_results is not None

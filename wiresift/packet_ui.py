@@ -5,13 +5,17 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 import sqlite3
 import sys
 import tkinter as tk
 from tkinter import filedialog, ttk
 
+from .l10n import translate
 from .packet_archive import ImportSummary, PacketArchive, PacketRow, TcpEndpointPair, _QUERY_LENGTH
+from .tcp_reconstruction import reconstruction_available
+from .tcp_stream_ui import TcpStreamWindow
 
 
 _SOURCE_PAGE = 40
@@ -39,16 +43,17 @@ class PacketWindow:
 
     def __init__(
         self, parent: tk.Misc, archive: PacketArchive,
-        start_import: Callable[[Path], None], tr: Callable[..., str],
+        start_import: Callable[[Path], None], language: Callable[[], str],
         *, number: Callable[[int], str] = str,
         database_errors: tuple[type[Exception], ...] = (sqlite3.Error,),
     ) -> None:
         self.window = tk.Toplevel(parent)
+        self._parent = parent
         self.window.geometry("1120x665")
-        self.window.minsize(775, 420)
+        self.window.minsize(775, 460)
         self._archive = archive
         self._start_import = start_import
-        self._tr = tr
+        self._language = language
         self._number = number
         self._database_errors = database_errors
         self.search = tk.StringVar(self.window)
@@ -56,6 +61,8 @@ class PacketWindow:
         self._notice: tuple[str, dict[str, str]] | None = None
         self._source_cursors: list[int | None] = [None]
         self._packet_cursors: list[int | None] = [None]
+        self._packet_jump: int | None = None
+        self._packet_visibility_task: str | None = None
         self._older_source: int | None = None
         self._older_packet: int | None = None
         self._source_rows: dict[str, ImportSummary] = {}
@@ -66,23 +73,32 @@ class PacketWindow:
         self.retranslate()
         self.refresh()
 
+    def _tr(self, key: str, **values: str) -> str:
+        return translate(self._language(), key, **values)
+
     def _build(self) -> None:
         root = ttk.Frame(self.window, padding=12)
         root.pack(fill=tk.BOTH, expand=True)
         root.grid_columnconfigure(0, weight=1)
-        root.grid_rowconfigure(1, weight=1)
+        root.grid_rowconfigure(2, weight=1)
 
         actions = ttk.Frame(root)
         actions.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         self.import_button = ttk.Button(actions, command=self._choose_capture)
         self.import_button.pack(side=tk.LEFT)
-        self._notice_label = ttk.Label(actions, wraplength=584)
-        self._notice_label.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8)
+        self._stream_button = ttk.Button(actions, name="reconstruct", command=self._open_tcp_stream)
         self._close_button = ttk.Button(actions, command=self.window.destroy)
         self._close_button.pack(side=tk.RIGHT)
+        self._stream_button.pack(side=tk.RIGHT, padx=(0, 6))
+        self._notice_label = ttk.Label(root)
+        self._notice_label.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        self._notice_label.grid_remove()
+        root.bind(
+            "<Configure>", lambda event: self._notice_label.configure(wraplength=max(1, event.width - 28)),
+        )
 
         panes = ttk.Panedwindow(root, orient=tk.HORIZONTAL)
-        panes.grid(row=1, column=0, sticky="nsew")
+        panes.grid(row=2, column=0, sticky="nsew")
         self._source_panel = ttk.LabelFrame(panes, padding=(6, 4))
         self._packet_panel = ttk.LabelFrame(panes, padding=(8, 4))
         panes.add(self._source_panel, weight=0)
@@ -118,6 +134,10 @@ class PacketWindow:
 
         self.packet_tree = self._tree(self._packet_panel, _PACKET_COLUMNS, (62, 190, 149, 149, 98, 102), 2)
         self.packet_tree.bind("<<TreeviewSelect>>", lambda _event: self._packet_selected())
+        self.packet_tree.bind("<Configure>", self._schedule_frame_visibility)
+        self.packet_tree.bind("<Destroy>", self._cancel_frame_visibility)
+        self.packet_tree.bind("<Return>", self._open_tcp_stream)
+        self.packet_tree.bind("<KP_Enter>", self._open_tcp_stream)
         self._packet_newer, self._packet_older = self._pager(
             self._packet_panel, 3, self._newer_packets, self._older_packets,
         )
@@ -146,7 +166,7 @@ class PacketWindow:
         frame.grid(row=row, column=0, sticky="nsew")
         frame.rowconfigure(0, weight=1)
         frame.columnconfigure(0, weight=1)
-        tree = ttk.Treeview(frame, columns=columns, show="headings", selectmode="browse", height=11)
+        tree = ttk.Treeview(frame, columns=columns, show="headings", selectmode="browse", height=6)
         tree.grid(row=0, column=0, sticky="nsew")
         vertical = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=tree.yview)
         vertical.grid(row=0, column=1, sticky="ns")
@@ -185,6 +205,7 @@ class PacketWindow:
             (self._packet_newer, "newer"),
             (self._packet_older, "older"),
             (self._endpoint_button, "packets_find_source"),
+            (self._stream_button, "tcp_stream_open"),
         ):
             widget.configure(text=self._tr(key))
         for tree, columns in ((self.source_tree, _SOURCE_COLUMNS), (self.packet_tree, _PACKET_COLUMNS)):
@@ -198,11 +219,16 @@ class PacketWindow:
             self.packet_tree.item(iid, values=self._packet_values(packet))
         self._refresh_summary()
         self._packet_selected()
+        self._label_newer_packet()
 
     def show_notice(self, key: str | None = None, **values: str) -> None:
         if self.window.winfo_exists():
             self._notice = None if key is None else (key, values)
-            self._notice_label.configure(text="" if key is None else self._tr(key, **values))
+            if key is None:
+                self._notice_label.grid_remove()
+            else:
+                self._notice_label.configure(text=self._tr(key, **values))
+                self._notice_label.grid()
 
     def set_importing(self, active: bool) -> None:
         if self.window.winfo_exists():
@@ -253,6 +279,8 @@ class PacketWindow:
             self._restore_search(self._pair_view)
         self._active_source = summary
         self._packet_cursors[:] = [None]
+        self._packet_jump = None
+        self._label_newer_packet()
         self._packet_rows.clear()
         self.packet_tree.delete(*self.packet_tree.get_children())
         self._packet_newer.configure(state=tk.DISABLED)
@@ -367,6 +395,8 @@ class PacketWindow:
             return
         self._query = query
         self._packet_cursors[:] = cursors
+        if len(cursors) == 1:
+            self._packet_jump = None
         selection = self.packet_tree.selection() if preserve_selection else ()
         self._render_packet_page(rows, selection[0] if selection else None)
 
@@ -378,6 +408,7 @@ class PacketWindow:
         for iid, packet in self._packet_rows.items():
             self.packet_tree.insert("", tk.END, iid=iid, values=self._packet_values(packet))
         self._packet_newer.configure(state=tk.NORMAL if len(self._packet_cursors) > 1 else tk.DISABLED)
+        self._label_newer_packet()
         self._packet_older.configure(state=tk.NORMAL if self._older_packet else tk.DISABLED)
         if rows:
             iid = selected if selected in self._packet_rows else str(rows[0].id)
@@ -387,6 +418,11 @@ class PacketWindow:
         self._packet_selected()
         if self._pair_view is not None:
             self._refresh_summary()
+
+    def _label_newer_packet(self) -> None:
+        cursors = self._packet_cursors
+        key = "tcp_stream_latest" if len(cursors) == 2 and cursors[-1] == self._packet_jump else "newer"
+        self._packet_newer.configure(text=self._tr(key))
 
     def _selected_packet(self) -> PacketRow | None:
         selection = self.packet_tree.selection()
@@ -402,6 +438,7 @@ class PacketWindow:
             text=self._tr("packets_clear_pair" if pair_active else "packets_show_pair"),
             state=tk.NORMAL if pair_active or can_show_pair else tk.DISABLED,
         )
+        self._stream_button.configure(state=tk.NORMAL if can_show_pair else tk.DISABLED)
         if packet is None:
             keys = "packets_select_source" if self._active_source is None else "packets_no_packets"
             lines = [self._tr(keys)]
@@ -456,6 +493,20 @@ class PacketWindow:
         self.search_entry.selection_range(0, tk.END)
         return "break"
 
+    def _schedule_frame_visibility(self, _event) -> None:
+        if self._packet_visibility_task is None:
+            self._packet_visibility_task = self.packet_tree.after_idle(self._keep_selected_frame_visible)
+
+    def _keep_selected_frame_visible(self) -> None:
+        self._packet_visibility_task = None
+        if selected := self.packet_tree.selection():
+            self.packet_tree.see(selected[0])
+
+    def _cancel_frame_visibility(self, _event) -> None:
+        if self._packet_visibility_task is not None:
+            self.packet_tree.after_cancel(self._packet_visibility_task)
+            self._packet_visibility_task = None
+
     def _focus_before_details(self, _event) -> str:
         self.details.tk_focusPrev().focus_set()
         return "break"
@@ -466,6 +517,63 @@ class PacketWindow:
             self.search.set(packet.source_endpoint)
             self.apply_search()
             self.search_entry.focus_set()
+
+    def _open_tcp_stream(self, _event=None) -> str:
+        source, packet = self._active_source, self._selected_packet()
+        if source is None or packet is None or packet.source_endpoint is None or packet.destination_endpoint is None:
+            return "break"
+        if stream := self.window.children.get("tcp_stream"):
+            stream.lift()
+            return "break"
+        if not reconstruction_available():
+            self.show_notice("tcp_stream_engine_required")
+            return "break"
+        name = self.window.winfo_name()
+        filename = filedialog.askopenfilename(
+            parent=self.window, title=self._tr("tcp_stream_choose"),
+            filetypes=((self._tr("packets_capture_file_type"), ("*.pcap", "*.pcapng")),
+                       (self._tr("all_files"), "*")),
+        )
+        if not filename or self._parent.children.get(name) is not self.window or "tcp_stream" in self.window.children:
+            return "break"
+        self.show_notice()
+        pair = TcpEndpointPair(packet.section, packet.interface_id, packet.source_endpoint, packet.destination_endpoint)
+        TcpStreamWindow(
+            self.window, Path(filename), source, pair, packet.id, partial(translate, self._language()),
+            jump=lambda frame: self._jump_tcp_frame(source, pair, frame),
+            restore_focus=self.packet_tree.focus_set,
+        )
+        return "break"
+
+    def _jump_tcp_frame(self, source: ImportSummary, pair: TcpEndpointPair, frame: int) -> bool:
+        if self._active_source != source:
+            return False
+        selected = str(frame)
+        if selected not in self._packet_rows:
+            rows = self._read_packet_page("", frame + 1, pair)
+            if not rows or rows[0].id != frame:
+                return False
+            previous = self._pair_view
+            if previous is None:
+                selection = self.packet_tree.selection()
+                previous = _PairView(
+                    pair, self._query, self.search.get(), tuple(self._packet_cursors),
+                    selection[0] if selection else selected,
+                )
+            self._pair_view = _PairView(
+                pair, previous.previous_query, previous.previous_search, previous.previous_cursors,
+                previous.previous_frame,
+            )
+            self._query = ""
+            self.search.set("")
+            self._packet_cursors[:] = [None, frame + 1]
+            self._packet_jump = frame + 1
+            self._render_packet_page(rows, selected)
+        self.packet_tree.selection_set(selected)
+        self.packet_tree.focus(selected)
+        self.packet_tree.see(selected)
+        self.packet_tree.focus_set()
+        return True
 
     def _toggle_pair_view(self) -> None:
         if self._pair_view is not None:
@@ -483,6 +591,7 @@ class PacketWindow:
         self._query = ""
         self.search.set("")
         self._packet_cursors[:] = [None]
+        self._packet_jump = None
         self._render_packet_page(rows, selected)
         self.packet_tree.focus_set()
 
@@ -499,6 +608,7 @@ class PacketWindow:
         if rows is not None:
             self._restore_search(view)
             self._packet_cursors[:] = view.previous_cursors
+            self._packet_jump = None
             self._render_packet_page(rows, view.previous_frame)
             self._refresh_summary()
             self.packet_tree.focus_set()

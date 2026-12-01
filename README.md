@@ -128,4 +128,6 @@ Open **Project → Packet captures**, select **Import capture**, and choose a PC
 
 Use **Show TCP pair** on a decoded TCP row to filter both exact endpoints, including ports, within its import, section and interface. The view shows observations for the displayed page. Use **Clear TCP pair** or press Escape to return to the previous packet view. [Packet metadata and observation scope](docs/packets.md)
 
+With the current Rust capture module available, select a decoded TCP row and choose **Reconstruct stream…** or press Return. Select the original PCAP or PCAPNG file. WireSift verifies the source, then shows ranges for each direction and lets you open a frame that supplied observed evidence. [Archived TCP reconstruction](docs/packets.md#archived-tcp-reconstruction)
+
 Packet metadata is saved in the project. WireSift retains the source basename and file hash, along with packet and interface metadata. The original file is needed for payload analysis. The importer accepts files up to 1 GiB along with bounded interface, block and packet counts. Stop any running capture before importing. [Packet formats and limits](docs/packets.md)

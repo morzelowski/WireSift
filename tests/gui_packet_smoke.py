@@ -157,9 +157,30 @@ def _check_pair_layouts(desktop: Desktop, browser: PacketWindow) -> None:
             assert desktop.app.tr("packets_pair_limit") in browser._summary.cget("text")
             assert button.winfo_viewable() and button.winfo_width() >= button.winfo_reqwidth(), language
             tree = browser.packet_tree
-            assert tree.bbox(tree.selection()[0]), language
+            assert tree.bbox(tree.selection()[0]), (
+                language, tree.selection(), tree.yview(), tree.winfo_height(), browser._notice_label.winfo_height(),
+                browser._summary.winfo_height(), browser.details.winfo_height(),
+            )
             assert (browser.details.winfo_rooty() + browser.details.winfo_height()
                     <= browser.window.winfo_rooty() + height), language
+            reconstruct = browser._stream_button
+            assert reconstruct.cget("text") == desktop.app.tr("tcp_stream_open")
+            assert reconstruct.winfo_viewable() and reconstruct.winfo_width() >= reconstruct.winfo_reqwidth(), (
+                language, reconstruct.winfo_width(), reconstruct.winfo_reqwidth(),
+                reconstruct.winfo_height(), reconstruct.winfo_reqheight(), browser.details.winfo_height(),
+            )
+            assert reconstruct.winfo_rootx() + reconstruct.winfo_width() <= browser.window.winfo_rootx() + width, language
+            notice = browser._notice
+            for key in ("packets_import_error", "tcp_stream_engine_required"):
+                browser.show_notice(key)
+                desktop.root.update_idletasks()
+                label = browser._notice_label
+                assert label.winfo_viewable() and label.winfo_width() >= label.winfo_reqwidth(), (language, key)
+                assert label.winfo_height() >= label.winfo_reqheight(), (language, key)
+            if notice is None:
+                browser.show_notice()
+            else:
+                browser.show_notice(notice[0], **notice[1])
     finally:
         desktop.app._language.set(original_language)
         desktop.app._translate()

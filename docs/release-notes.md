@@ -8,4 +8,6 @@ HTTP capture and the relay each display bounded body or stream previews. The rel
 
 The HTTP workspace can preview and save a redacted JSON report for one selected exchange. The report includes selected metadata and an optional separate note. Original URLs, headers, bodies and project annotations remain in the project. Open the preview with `Ctrl+Shift+E` or `⌘⇧E` on macOS. [Report verification](verification.md#workflow-exercises)
 
+An archived TCP frame can open a bounded reconstruction after the original capture has been verified. The native module shows each direction separately with observed bytes, missing observations, truncation and conflicting copies. Source frames link back to the packet browser. [Archived TCP reconstruction](packets.md#archived-tcp-reconstruction)
+
 The [verification report](verification.md) links the app and packaging checks. The [distribution guide](distribution.md) links the Debian, macOS arm64 and Windows x64 prototype installers. Commercial signing and updates have separate acceptance criteria. The [license inventory](licenses.md) lists runtime and build dependencies. The [benchmark report](benchmark-results.md) tracks normal-load latency, short memory sampling and the sustained throughput targets.

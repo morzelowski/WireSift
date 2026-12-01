@@ -64,8 +64,10 @@ jobs:
           ${{ matrix.python }} -c "from wiresift import _native_capture"
           ${{ matrix.python }} -m wiresift --check-native-capture
           ${{ matrix.python }} -c "from tests.tls_fixture import openssl_path; assert openssl_path(), 'OpenSSL is required for TLS fixtures'"
-          ${{ matrix.python }} -m unittest tests.test_native_capture -v
+          ${{ matrix.python }} -m unittest tests.test_native_capture tests.test_native_tcp_stream tests.test_tcp_reconstruction -v
       - name: Verify native HTTP and HTTPS capture and reopen in Tk
         run: |
           ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_smoke
           ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_https_smoke
+      - name: Verify native reconstruction from an archived TCP capture
+        run: ${{ matrix.display }} ${{ matrix.python }} -m tests.gui_tcp_stream_smoke
