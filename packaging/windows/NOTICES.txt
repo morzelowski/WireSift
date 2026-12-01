@@ -1,7 +1,7 @@
 WireSift Windows prototype
 
-The WireSift repository has no declared source license. Refer to the
-project owner for distribution terms.
+The WireSift Free Use License 1.0 governs WireSift's own code.
+https://github.com/morzelowski/WireSift/blob/main/LICENSE
 
 The runtime contains CPython and its bundled components. PYTHON-LICENSE.txt
 is copied from the build's official Windows Python installation.

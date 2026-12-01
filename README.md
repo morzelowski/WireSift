@@ -83,6 +83,10 @@ The relay forwards byte streams from one configured loopback destination. It ret
 
 The branch CI publishes Debian-format Linux, macOS Apple Silicon, and Windows x64 prototypes. See the [downloads and package guide](docs/distribution.md) for commands, dependencies, and verification.
 
+## License
+
+WireSift is free for private, noncommercial use and for business use by businesses with up to 10 people, including B2B workers. For business use above that threshold or other permissions, email [dev.orzelowski@gmail.com](mailto:dev.orzelowski@gmail.com). [WireSift Free Use License 1.0](LICENSE)
+
 ## Mark an exchange for follow-up
 
 Select an HTTP exchange, open **Note and Bookmark**, enter context, check **Bookmark**, and save. Use **Bookmarks only** after reopening the project to go directly to bookmarked exchanges. The file contains captured message previews and notes. Inspect what is in the project before sharing it under your organization's data handling rules.
