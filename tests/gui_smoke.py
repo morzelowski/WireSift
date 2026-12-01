@@ -28,6 +28,7 @@ from wiresift.ui import WireSiftApp
 
 
 DETACHED_SIZES = {"request": (520, 330), "relay_upstream": (580, 374)}
+DETACHED_POSITIONS = {"request": (96, 100), "relay_upstream": (130, 100)}
 
 
 class Desktop:
@@ -142,7 +143,8 @@ def record_project(path: Path):
             check_live_history(desktop, capture)
             record_traffic_layout(desktop, path)
             record_detached_layout(desktop)
-        if desktop.root.tk.call("tk", "windowingsystem") == "aqua":
+        backend = desktop.root.tk.call("tk", "windowingsystem")
+        if backend == "aqua":
             desktop.root.tk.call("::tk::mac::Quit")
             desktop.until(lambda: not desktop.root.tk.call("info", "commands", "."), "application Quit saved the layout")
     assert path.is_file(), "The project file was not created"
@@ -150,6 +152,8 @@ def record_project(path: Path):
     assert set(saved) == set(DETACHED_SIZES)
     for direction, (width, height) in DETACHED_SIZES.items():
         assert (saved[direction]["width"], saved[direction]["height"]) == (width, height)
+        if backend in ("aqua", "win32"):
+            assert (saved[direction]["x"], saved[direction]["y"]) == DETACHED_POSITIONS[direction], saved[direction]
     print("Captured HTTP traffic, kept the inspector selection during live review, and showed new entries by keyboard.")
 
 
@@ -610,9 +614,16 @@ def record_detached_layout(desktop: Desktop) -> None:
         window = detached_windows(desktop)[direction]
         desktop.until(window.winfo_viewable, f"visible detached {direction} before changing its size")
         width, height = DETACHED_SIZES[direction]
-        window.geometry(f"{width}x{height}")
+        geometry = f"{width}x{height}"
+        native_position = desktop.root.tk.call("tk", "windowingsystem") in ("aqua", "win32")
+        if native_position:
+            x, y = DETACHED_POSITIONS[direction]
+            geometry += f"+{x}+{y}"
+        window.geometry(geometry)
         desktop.until(lambda: (window.winfo_width(), window.winfo_height()) == (width, height),
                       f"detached {direction} at its new size")
+        if native_position:
+            desktop.until(lambda: window.wm_geometry() == geometry, f"detached {direction} moved to a verified screen point")
     window.withdraw()
     desktop.until(lambda: not window.winfo_viewable(), "one detached preview hidden before app close")
     assert set(detached_windows(desktop)) == set(DETACHED_SIZES)
@@ -621,14 +632,20 @@ def record_detached_layout(desktop: Desktop) -> None:
 def check_restored_previews(desktop: Desktop) -> dict[str, tk.Toplevel]:
     desktop.until(lambda: set(detached_windows(desktop)) == set(DETACHED_SIZES), "automatic restoration of detached previews")
     windows = detached_windows(desktop)
+    backend = desktop.root.tk.call("tk", "windowingsystem")
     for direction, size in DETACHED_SIZES.items():
         window = windows[direction]
         desktop.until(lambda: window.winfo_viewable() and (window.winfo_width(), window.winfo_height()) == size,
                       f"restored {direction} at its saved size")
+        if backend in ("aqua", "win32"):
+            width, height = size
+            x, y = DETACHED_POSITIONS[direction]
+            desktop.until(lambda: window.wm_geometry() == f"{width}x{height}+{x}+{y}",
+                          f"restored {direction} to its saved screen position")
         empty_key = "inspector_empty" if direction == "request" else "relay_inspector_empty"
         assert window.nametowidget("content.text").get("1.0", "end-1c") == desktop.app.tr(empty_key)
     assert not desktop.app.request_text.winfo_viewable()
-    if desktop.root.tk.call("tk", "windowingsystem") == "aqua":
+    if backend == "aqua":
         desktop.until(lambda: (focused := desktop.root.focus_get()) is None or focused.winfo_toplevel() is desktop.root,
                       "restored previews leave startup keyboard focus in the workspace")
     return windows
