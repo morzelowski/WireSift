@@ -7,8 +7,12 @@ on:
       - 'work/**'
     paths:
       - '.github/workflows/encrypted-linux-runtime.yml'
+      - 'engine/**'
       - 'packaging/encryption/**'
       - 'packaging/linux/**'
+      - 'wiresift/__main__.py'
+      - 'wiresift/capture.py'
+      - 'wiresift/native_proxy.py'
       - 'wiresift/project*.py'
       - 'wiresift/runtime_check.py'
       - 'tests/gui_encryption_smoke.py'
@@ -40,6 +44,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential binutils ca-certificates curl perl \
             python3-dev python3-tk python3-venv xvfb xauth xfonts-base
+      - name: Install the pinned Rust toolchain
+        working-directory: engine
+        run: rustup toolchain install --profile minimal --no-self-update --no-update
       - name: Build and verify the source-pinned runtime
         run: |
           /usr/bin/python3 -m venv "$RUNNER_TEMP/wiresift-encrypted"
@@ -52,10 +59,11 @@ jobs:
       - name: Run desktop capture and reopen test
         if: github.event_name == 'push' || inputs.desktop_smoke
         run: xvfb-run -a "$RUNNER_TEMP/wiresift-encrypted/bin/python" -m tests.gui_encryption_smoke
-      - name: Install, upgrade and remove the Ubuntu packages
+      - name: Install, upgrade, verify encrypted Rust capture, and remove the Ubuntu packages
         run: |
           artifact_dir="$RUNNER_TEMP/wiresift-cipher/debs"
           baseline_dir="$RUNNER_TEMP/wiresift-cipher/upgrade-baseline"
+          native_notices="$RUNNER_TEMP/wiresift-native-capture-notices"
           runtime_version="$WIRESIFT_DEB_VERSION+ubuntu2404+py312"
           bash packaging/linux/build-deb.sh "$WIRESIFT_DEB_VERSION" "$artifact_dir"
           bash packaging/encryption/build-encryption-deb.sh "$RUNNER_TEMP/wiresift-encrypted/bin/python" \
@@ -65,9 +73,15 @@ jobs:
           bash packaging/encryption/build-encryption-deb.sh "$RUNNER_TEMP/wiresift-encrypted/bin/python" \
             "$RUNNER_TEMP/wiresift-cipher/release" "$runtime_version~smoke" \
             "$WIRESIFT_DEB_VERSION" "$baseline_dir"
+          /usr/bin/python3 engine/build_extension.py
+          /usr/bin/python3 engine/collect_notices.py "$native_notices"
+          bash packaging/linux/build-native-deb.sh wiresift/_native_capture.abi3.so "$native_notices" \
+            "$WIRESIFT_DEB_VERSION+ubuntu2404+abi3" "$WIRESIFT_DEB_VERSION" "$artifact_dir"
           bash packaging/encryption/smoke-installed-linux.sh "$artifact_dir"/wiresift_*_all.deb \
             "$artifact_dir"/wiresift-encryption-runtime_*_amd64.deb \
-            "$baseline_dir"/wiresift-encryption-runtime_*_amd64.deb
+            "$baseline_dir"/wiresift-encryption-runtime_*_amd64.deb \
+            "$artifact_dir"/wiresift-native-capture_*_amd64.deb
+          (cd "$artifact_dir" && sha256sum -- *.deb > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: wiresift-sqlcipher-linux-cp312
@@ -79,7 +93,7 @@ jobs:
   python313-debian:
     name: Debian Trixie CPython 3.13
     runs-on: ubuntu-24.04
-    container: debian:13-slim
+    container: docker.io/library/rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578
     timeout-minutes: 30
     steps:
       - name: Install Debian runtime and toolchain
@@ -88,6 +102,9 @@ jobs:
           apt-get install -y --no-install-recommends build-essential binutils ca-certificates curl git perl \
             python3-dev python3-tk python3-venv xvfb xauth xfonts-base
       - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        working-directory: engine
+        run: rustup toolchain install --profile minimal --no-self-update --no-update
       - name: Build and verify the Debian Python ABI
         run: |
           /usr/bin/python3 -m venv "$RUNNER_TEMP/wiresift-encrypted"
@@ -100,10 +117,11 @@ jobs:
       - name: Run desktop capture and reopen test under the Debian interpreter
         if: github.event_name == 'push' || inputs.desktop_smoke
         run: xvfb-run -a "$RUNNER_TEMP/wiresift-encrypted/bin/python" -m tests.gui_encryption_smoke
-      - name: Install, upgrade and remove the Debian packages
+      - name: Install, upgrade, verify encrypted Rust capture, and remove the Debian packages
         run: |
           artifact_dir="$RUNNER_TEMP/wiresift-cipher/debs"
           baseline_dir="$RUNNER_TEMP/wiresift-cipher/upgrade-baseline"
+          native_notices="$RUNNER_TEMP/wiresift-native-capture-notices"
           runtime_version="$WIRESIFT_DEB_VERSION+debian13+py313"
           GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE" \
             bash packaging/linux/build-deb.sh "$WIRESIFT_DEB_VERSION" "$artifact_dir"
@@ -114,16 +132,21 @@ jobs:
           bash packaging/encryption/build-encryption-deb.sh "$RUNNER_TEMP/wiresift-encrypted/bin/python" \
             "$RUNNER_TEMP/wiresift-cipher/release" "$runtime_version~smoke" \
             "$WIRESIFT_DEB_VERSION" "$baseline_dir"
+          /usr/bin/python3 engine/build_extension.py
+          /usr/bin/python3 engine/collect_notices.py "$native_notices"
+          bash packaging/linux/build-native-deb.sh wiresift/_native_capture.abi3.so "$native_notices" \
+            "$WIRESIFT_DEB_VERSION+debian13+abi3" "$WIRESIFT_DEB_VERSION" "$artifact_dir"
           bash packaging/encryption/smoke-installed-linux.sh "$artifact_dir"/wiresift_*_all.deb \
             "$artifact_dir"/wiresift-encryption-runtime_*_amd64.deb \
-            "$baseline_dir"/wiresift-encryption-runtime_*_amd64.deb
+            "$baseline_dir"/wiresift-encryption-runtime_*_amd64.deb \
+            "$artifact_dir"/wiresift-native-capture_*_amd64.deb
       - name: Stage Debian packages and runtime evidence for upload
         run: |
           artifact_dir="$RUNNER_TEMP/wiresift-cipher/debs"
           # A workspace-relative path is shared by the shell and the upload action in this container job.
           publish_dir=dist/encrypted-linux
           mkdir -p "$publish_dir/debs"
-          cp -- "$artifact_dir"/wiresift_*_all.deb "$artifact_dir"/wiresift-encryption-runtime_*_amd64.deb "$publish_dir/debs/"
+          cp -- "$artifact_dir"/*.deb "$publish_dir/debs/"
           cp -a -- "$RUNNER_TEMP/wiresift-cipher/release" "$publish_dir/"
           (cd "$publish_dir/debs" && sha256sum -- *.deb > SHA256SUMS)
       - uses: actions/upload-artifact@v4

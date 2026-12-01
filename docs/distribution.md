@@ -13,6 +13,14 @@ These artifacts come from [`a14d5fd`](https://github.com/morzelowski/WireSift/co
 
 The Linux links above include the Rust add-on. The encrypted Linux runtime is a separate package listed below. The macOS and Windows builds verify encryption and Rust capture with two independent probes. The packaged Rust probe uses a temporary plaintext project. The hosted portability job reopened a macOS encrypted copy on Windows using the verified SQLCipher runtime. [Portability job](https://github.com/morzelowski/WireSift/actions/runs/46618229638/job/142548795158)
 
+## Installed encrypted Rust capture
+
+Run the installed launcher with `--check-native-encrypted-capture` when both native runtimes are installed. The probe forwards a synthetic response through Rust, writes it using the normal project writer, and reopens the encrypted project. Both standalone probes are also available. [Runtime checks](../engine/README.md#installed-development-builds)
+
+- Apple Silicon macOS with CPython 3.12.10 built and verified the development image at `d627140`. The mounted and copied apps passed all three probes, displayed their own Tk window, and closed. The DMG checksum passed.
+- Ubuntu 24.04 with CPython 3.12.3 and Debian 13 with CPython 3.13.5 passed the installed package script at `4f1659e` in disposable emulated amd64 containers. Each ran the app package from that source tree with previously published, checksum-verified Rust and SQLCipher add-ons. The script reopened a project after upgrading the encryption add-on, ran the combined probe as `nobody`, and purged the three packages.
+- The updated hosted workflows build the Linux add-ons alongside the matching base and publish a three-package archive with checksums for each distribution. The Windows installer smoke invokes the combined probe when both runtimes are present. Hosted builds and a Windows run of the combined probe remain pending.
+
 ## Encrypted development builds
 
 The builds below come from `b7eccaa`. Linux uses an ABI-specific add-on alongside the base package. The Debian archive contains both verified packages and their SHA-256 checksums. All four builds are development artifacts.

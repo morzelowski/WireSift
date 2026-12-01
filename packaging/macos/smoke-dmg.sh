@@ -38,6 +38,9 @@ check_installed_runtimes() {
     if [[ ${WIRESIFT_VERIFY_NATIVE_CAPTURE:-0} == 1 ]]; then
         set -- "$@" --check-native-capture
     fi
+    if [[ ${WIRESIFT_VERIFY_SQLCIPHER:-0} == 1 && ${WIRESIFT_VERIFY_NATIVE_CAPTURE:-0} == 1 ]]; then
+        set -- "$@" --check-native-encrypted-capture
+    fi
     if [[ $# == 0 ]]; then
         return
     fi
