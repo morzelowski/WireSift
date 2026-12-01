@@ -34,17 +34,21 @@ A cryptography-library archive would encrypt a portable snapshot while leaving l
 
 Own the dependency pipeline. Pin and hash the binding source, upstream SQLCipher or its verified amalgamation, build tooling, and maintained patched OpenSSL 3.5 LTS or another supported provider. Package a compatible system-linked build for applicable Linux distributions and audited bundled builds for Windows and macOS. Verify the provider, compiled options, binary libraries, supported CPU architecture, installer signing, and upgrade compatibility on each OS. LTS status does not replace checking current patches. Preserve the binding license, SQLCipher Community's full license and application-visible notice, SQLite attribution, and OpenSSL licenses and notices as applicable. Maintain update cadence and reproducible artifact hashes. [Binding license](https://github.com/coleifer/sqlcipher3/blob/master/LICENSE), [SQLCipher license](https://www.zetetic.net/sqlcipher/license/), [OpenSSL license](https://openssl-library.org/source/license/)
 
-## Linux evidence
+## Linux evidence and reproduction
 
-`sqlcipher_probe.py` runs with Python 3.12.14 and the current WireSift repo on `PYTHONPATH`. It uses disposable synthetic data only. It verified conversion of a suite-created WireSift project including a Unicode annotation, a simultaneous reader snapshot and writer commit, encrypted content in database and WAL files, and backup of committed frames before checkpoint. It also checked that stock SQLite, a wrong passphrase, and modified ciphertext fail to open, and tested direct encrypted creation and process interruption between writes. Neither the old reader snapshot nor a recoverable committed record was lost. The probe does not establish OS or installer readiness.
+An early source probe on Linux with Python 3.12.14 exercised conversion and backup of synthetic projects, including a Unicode annotation and a commit still in the WAL. Those were isolated experiments. The checked-in suite covers shipped encrypted project creation, concurrent access, wrong passphrases, corruption, and interrupted writes. The [Linux runtime workflow](../.github/workflows/encrypted-linux-runtime.yml) records the package checks for Ubuntu 24.04 and Debian 13.
 
-From the shared workspace, run the private Linux build against the current system OpenSSL. Setuptools, wheel, GCC, Python development headers, and OpenSSL development headers must be available. The tested host resolved `libcrypto.so.3` to OpenSSL 3.5.9. The source archive is the PyPI release asset with SHA-256 `368a77f1bc8f6a5b88a7b0774bcf681dc8127511948727a359223629efd9d634`. The prototype used existing host dependencies and installed only into its scratch directory.
+Run the source-pinned release build on one of those systems with `build-essential`, binutils, Perl, curl, the development headers for its system Python, and the Python venv package. The desktop smoke also needs Tk, Xvfb, xauth, and fonts. From the repository root, use a temporary directory for the wheel and test environment.
 
 ```bash
-CC=gcc CFLAGS=-O2 python3 -m pip wheel --no-build-isolation --no-deps \
-  --wheel-dir encryption-draft/built-wheels encryption-draft/sqlcipher3-0.6.5
-python3 -m pip install --no-deps --no-index --no-compile \
-  --target encryption-draft/runtime-lts \
-  encryption-draft/built-wheels/sqlcipher3-0.6.5-cp312-cp312-linux_x86_64.whl
-PYTHONPATH=encryption-draft/runtime-lts:WireSift python3 encryption-draft/sqlcipher_probe.py -v
+work=$(mktemp -d)
+/usr/bin/python3 -m venv "$work/venv"
+python="$work/venv/bin/python"
+"$python" -m pip install --only-binary=:all: --require-hashes -r packaging/encryption/build-requirements.txt
+CC=gcc bash packaging/encryption/build-linux-runtime.sh "$python" "$work/cipher"
+"$python" -m pip install --no-deps --no-index "$work"/cipher/release/sqlcipher3-*.whl
+"$python" -m unittest tests.test_project_encryption -v
+xvfb-run -a "$python" -m tests.gui_encryption_smoke
 ```
+
+The build produces wheel hashes, notices, the runtime probe, and dynamic-linkage evidence in `cipher/release`. The workflow also builds the base and ABI-specific add-on `.deb` files and checks them through the installed launcher on disposable systems.

@@ -6,10 +6,15 @@ From the checkout root in a graphical macOS session, run the following commands.
 
 ```bash
 notices=$(mktemp -d "${TMPDIR:-/tmp}/wiresift-notices.XXXXXXXX")
+wheel_dir=$(mktemp -d "${TMPDIR:-/tmp}/wiresift-wheel.XXXXXXXX")
 python3 packaging/macos/prepare-notices.py "$notices"
-bash packaging/macos/build-dmg.sh . 0.1.0 dist "$notices"
-bash packaging/macos/smoke-dmg.sh dist/WireSift-0.1.0-prototype-macos-arm64.dmg
+bash packaging/macos/build-sqlcipher-wheel.sh "$wheel_dir" "$notices"
+wheel=$(find "$wheel_dir" -type f -name 'sqlcipher3-*.whl')
+test -f "$wheel" && WIRESIFT_SQLCIPHER_WHEEL="$wheel" bash packaging/macos/build-dmg.sh . 0.1.0 dist "$notices"
+WIRESIFT_VERIFY_SQLCIPHER=1 bash packaging/macos/smoke-dmg.sh dist/WireSift-0.1.0-prototype-macos-arm64.dmg
 ```
+
+The wheel build uses the macOS SDK selected by `xcrun`, verifies the standard headers before building, and checks the wrapper, OpenSSL, and SQLCipher notice against pinned SHA-256 digests. The mounted and copied bundle probes create, inspect, and reopen disposable encrypted projects.
 
 The build produces a read-only DMG with `WireSift.app` and a Finder shortcut to Applications. The app has an ad-hoc signature, a numeric bundle version and an arm64 executable. It uses the PyInstaller placeholder icon. The smoke checks the disk image, verifies the mounted app signature and finds a normal on-screen window owned by the launched bundle. It copies the app to a temporary user-writable `Applications` directory, detaches the disk image, and repeats signature and window verification on the installed copy. Launches have a 15-second deadline. Cleanup removes only the isolated test copy. [PyInstaller Mac app bundle guide](https://pyinstaller.org/en/stable/usage.html#building-macos-app-bundles) · [PyInstaller macOS signing notes](https://pyinstaller.org/en/stable/feature-notes.html#macos-binary-code-signing) · [Apple window metadata API](https://developer.apple.com/documentation/coregraphics/cgwindowlistcopywindowinfo(_:_:))
 
