@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -ne 2 ]]; then
-    echo "Usage: $0 WIRESIFT_DEB ENCRYPTION_RUNTIME_DEB" >&2
+if [[ $# -lt 2 || $# -gt 3 ]]; then
+    echo "Usage: $0 WIRESIFT_DEB ENCRYPTION_RUNTIME_DEB [PREVIOUS_ENCRYPTION_RUNTIME_DEB]" >&2
     exit 2
 fi
 
@@ -10,6 +10,19 @@ base_package=$(realpath "$1")
 runtime_package=$(realpath "$2")
 [[ $(dpkg-deb --field "$base_package" Package) == wiresift ]]
 [[ $(dpkg-deb --field "$runtime_package" Package) == wiresift-encryption-runtime ]]
+base_version=$(dpkg-deb --field "$base_package" Version)
+runtime_version=$(dpkg-deb --field "$runtime_package" Version)
+initial_package=$runtime_package
+initial_version=$runtime_version
+if [[ $# -eq 3 ]]; then
+    initial_package=$(realpath "$3")
+    [[ $(dpkg-deb --field "$initial_package" Package) == wiresift-encryption-runtime ]]
+    initial_version=$(dpkg-deb --field "$initial_package" Version)
+    if ! dpkg --compare-versions "$initial_version" lt "$runtime_version"; then
+        echo "The previous encryption runtime must have a lower Debian package version" >&2
+        exit 2
+    fi
+fi
 for package in wiresift wiresift-encryption-runtime; do
     installed_status=$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true)
     if [[ -n $installed_status && $installed_status != not-installed ]]; then
@@ -22,16 +35,68 @@ root_command=()
 if [[ $(id -u) != 0 ]]; then
     root_command=(sudo --)
 fi
-cleanup() {
-    "${root_command[@]}" apt-get purge -y wiresift-encryption-runtime wiresift
+project_dir=
+run_as_nobody() {
+    "${root_command[@]}" runuser -u nobody -- "$@"
 }
+cleanup() {
+    local status=0
+    "${root_command[@]}" apt-get purge -y wiresift-encryption-runtime wiresift || status=$?
+    if [[ -n $project_dir ]]; then
+        run_as_nobody rm -rf -- "$project_dir" || status=$?
+    fi
+    return "$status"
+}
+verify_installed_runtime() {
+    [[ $(dpkg-query -W -f='${Version}' wiresift) == "$base_version" ]]
+    [[ $(dpkg-query -W -f='${Version}' wiresift-encryption-runtime) == "$1" ]]
+    run_as_nobody env -u PYTHONPATH -u PYTHONHOME /usr/bin/wiresift --check-project-encryption
+}
+probe_upgrade_project() {
+    run_as_nobody /usr/bin/python3 -I -S - "$project_dir/upgrade.wiresiftx" "$1" <<'PY'
+from contextlib import closing
+from pathlib import Path
+import sys
+
+installed = Path("/usr/lib/wiresift").resolve()
+sys.path.insert(0, str(installed))
+
+from sqlcipher3 import _sqlite3
+from wiresift.model import Exchange
+from wiresift import project
+
+assert Path(project.__file__).resolve().is_relative_to(installed / "wiresift")
+assert Path(_sqlite3.__file__).resolve().is_relative_to(installed / "sqlcipher3")
+
+path = Path(sys.argv[1])
+create = sys.argv[2] == "create"
+password = "WireSift disposable upgrade fixture \u017c"
+marker = b"WireSift synthetic pre-upgrade exchange"
+exchange = Exchange(0, 0, "GET", "http://127.0.0.1/upgrade-smoke", 200, (), (), b"", marker, 0, len(marker))
+with closing(project.Project(path, create=create, password=password)) as opened:
+    if create:
+        opened.append(exchange)
+    else:
+        (row,) = opened.history()
+        assert opened.get(row.id) == exchange, "The upgraded runtime could not recover the existing exchange"
+PY
+}
+
+cd /tmp
 trap cleanup EXIT
-"${root_command[@]}" apt-get install -y --no-install-recommends "$base_package" "$runtime_package"
-(
-    cd /tmp
-    "${root_command[@]}" runuser -u nobody -- env -u PYTHONPATH -u PYTHONHOME \
-        /usr/bin/wiresift --check-project-encryption
-)
+"${root_command[@]}" apt-get install -y --no-install-recommends "$base_package" "$initial_package"
+verify_installed_runtime "$initial_version"
+if [[ $# -eq 3 ]]; then
+    project_dir=$(run_as_nobody mktemp -d /tmp/wiresift-encryption-upgrade.XXXXXXXX)
+    probe_upgrade_project create
+    "${root_command[@]}" apt-get install -y --only-upgrade --no-install-recommends "$runtime_package"
+    verify_installed_runtime "$runtime_version"
+    probe_upgrade_project reopen
+    printf 'Reopened the synthetic encrypted project after upgrading the runtime from %s to %s\n' \
+        "$initial_version" "$runtime_version"
+    run_as_nobody rm -rf -- "$project_dir"
+    project_dir=
+fi
 "${root_command[@]}" apt-get purge -y wiresift-encryption-runtime
 [[ -x /usr/bin/wiresift && ! -d /usr/lib/wiresift/sqlcipher3 ]]
 "${root_command[@]}" apt-get purge -y wiresift
