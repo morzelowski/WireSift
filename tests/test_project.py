@@ -14,7 +14,9 @@ from textwrap import dedent
 from threading import Barrier
 from unittest.mock import patch
 
+from tests.test_pcap import ipv4, pcap_header, pcap_record
 from wiresift.model import Annotation, Exchange, HttpExchangePreview, HttpMessagePreview, RelayConnection, TlsMetadata
+from wiresift.packet_archive import PacketArchive, TcpEndpointPair
 from wiresift.project import APPLICATION_ID, NOTE_LIMIT, SCHEMA_VERSION, Project, ProjectFormatError
 
 
@@ -305,6 +307,42 @@ class ProjectTest(unittest.TestCase):
             self.assertEqual(reopened.get(row_id), captured)
             self.assertEqual(reopened.history(bookmarked_only=True)[0].id, 42)
             self.assertEqual(reopened._db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+
+    def test_v5_migration_adds_endpoint_pair_index_and_preserves_packet_metadata(self) -> None:
+        capture = self.path.with_suffix(".pcap")
+        capture.write_bytes(
+            pcap_header("<", linktype=101) + pcap_record("<", ipv4()) + pcap_record("<", ipv4(reverse=True)),
+        )
+        with closing(Project(self.path)) as project:
+            exchange_id = project.append(EXCHANGE)
+            source = project.packet_archive.import_capture(capture)
+            packets = project.packet_archive.packets(source.source_id)
+        with closing(sqlite3.connect(self.path)) as legacy, legacy:
+            legacy.execute("DROP INDEX offline_packets_tcp_pair")
+            legacy.execute("PRAGMA user_version = 5")
+
+        add_index = PacketArchive.add_tcp_pair_index
+
+        def fail_after_index(archive: PacketArchive) -> None:
+            add_index(archive)
+            raise sqlite3.OperationalError("synthetic migration failure")
+
+        with patch.object(PacketArchive, "add_tcp_pair_index", fail_after_index):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "synthetic migration failure"):
+                Project(self.path, create=False)
+        with closing(sqlite3.connect(self.path)) as legacy:
+            self.assertEqual(legacy.execute("PRAGMA user_version").fetchone()[0], 5)
+            indexes = legacy.execute("PRAGMA index_list(offline_packets)").fetchall()
+            self.assertNotIn("offline_packets_tcp_pair", [index[1] for index in indexes])
+
+        with closing(Project(self.path, create=False)) as reopened:
+            self.assertEqual(reopened._db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+            self.assertEqual(reopened.get(exchange_id), EXCHANGE)
+            self.assertEqual(reopened.packet_archive.sources(), [source])
+            pair = TcpEndpointPair(0, 0, "192.0.2.10:32170", "192.0.2.20:4000")
+            self.assertEqual(reopened.packet_archive.packets(source.source_id, pair=pair), packets)
+            indexes = reopened._db.execute("PRAGMA index_list(offline_packets)").fetchall()
+            self.assertIn("offline_packets_tcp_pair", [index["name"] for index in indexes])
 
     def test_bookmark_filter_combines_with_search_and_paginates_matching_rows(self) -> None:
         with closing(Project(self.path)) as project:

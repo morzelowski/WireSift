@@ -13,7 +13,7 @@ from .packet_archive import PacketArchive
 from .project_cipher import ENCRYPTED_PROJECT_SUFFIX, ProjectEncryptionUnavailable, ProjectUnlockError
 
 APPLICATION_ID = 0x57534946  # WSIF
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 HISTORY_PAGE_SIZE = 500
 NOTE_LIMIT = 4096
 PROJECT_ERRORS = (OSError, sqlite3.Error, ValueError, *project_cipher.SQLCIPHER_ERRORS)
@@ -211,7 +211,11 @@ class Project:
                 self._add_tls_columns()
             else:
                 self._db.execute(f"SELECT id, {_EXCHANGE_COLUMNS} FROM exchanges LIMIT 0")
-            self.packet_archive.initialize()
+            if version < 5:
+                self.packet_archive.initialize()
+            else:
+                self.packet_archive.validate()
+                self.packet_archive.add_tcp_pair_index()
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def append(self, exchange: Exchange) -> int:

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from tests.test_pcap import block, enhanced_packet, interface, ipv4, ipv6, option, section_header, tcp_segment
-from wiresift.packet_archive import PAGE_SIZE, PacketArchive
+from wiresift.packet_archive import PAGE_SIZE, PacketArchive, TcpEndpointPair
 from wiresift.pcap import CaptureError, CaptureLimitError, ImportLimits
 
 
@@ -120,6 +120,67 @@ class PacketArchiveTest(unittest.TestCase):
             self.archive.packets(second.source_id, before_id=0)
         with self.assertRaises(ValueError):
             self.archive.sources(limit=0)
+
+    def test_exact_tcp_pair_pages_both_directions_in_one_section_and_interface(self):
+        other_source = self.archive.import_capture(self.write(self.fixture()))
+        forward = ipv4()
+        reverse = ipv4(reverse=True)
+        other_port = ipv4(segment=pack("!H", 3217) + tcp_segment()[2:])
+        target = (
+            section_header("<") + interface("<", 101) + interface("<", 101)
+            + enhanced_packet("<", 0, 100, forward)
+            + enhanced_packet("<", 0, 101, reverse, options=option("<", 2, pack("<I", 2)))
+            + enhanced_packet("<", 0, 102, other_port)
+            + enhanced_packet("<", 1, 103, forward)
+            + section_header(">") + interface(">", 101)
+            + enhanced_packet(">", 0, 100, reverse)
+        )
+        source = self.archive.import_capture(self.write(target))
+        pair = TcpEndpointPair(0, 0, "192.0.2.10:32170", "192.0.2.20:4000")
+        reverse_pair = replace(pair, first=pair.second, second=pair.first)
+        page = self.archive.packets(source.source_id, pair=pair, limit=1)
+        self.assertEqual([(row.id, row.source_endpoint, row.destination_endpoint) for row in page], [
+            (2, pair.second, pair.first),
+        ])
+        older = self.archive.packets(source.source_id, pair=pair, limit=1, before_id=page[0].id)
+        self.assertEqual([(row.id, row.source_endpoint, row.destination_endpoint) for row in older], [
+            (1, pair.first, pair.second),
+        ])
+        self.assertEqual(self.archive.packets(source.source_id, pair=reverse_pair), page + older)
+        self.assertEqual(self.archive.packets(source.source_id, "outbound", pair=pair), page)
+        self.assertEqual(self.archive.packets(source.source_id, "3217", pair=pair), page + older)
+        self.assertEqual(self.archive.packets(source.source_id + 1, pair=pair), [])
+        ipv6_pair = TcpEndpointPair(2, 0, "[2001:db8::1]:32170", "[2001:db8::2]:4000")
+        self.assertEqual([row.id for row in self.archive.packets(other_source.source_id, pair=ipv6_pair)], [3])
+        self.assertEqual([row.id for row in self.archive.packets(
+            source.source_id, pair=replace(pair, first="192.0.2.10:3217"),
+        )], [3])
+        self.assertEqual([row.id for row in self.archive.packets(
+            source.source_id, pair=replace(pair, interface_id=1),
+        )], [4])
+        self.assertEqual([row.id for row in self.archive.packets(
+            source.source_id, pair=replace(pair, section=1),
+        )], [5])
+
+        statements = []
+        self.db.set_trace_callback(statements.append)
+        try:
+            self.archive.packets(source.source_id, "outbound", pair=pair, before_id=2)
+        finally:
+            self.db.set_trace_callback(None)
+        (query,) = statements
+        plan = self.db.execute("EXPLAIN QUERY PLAN " + query).fetchall()
+        self.assertTrue(any("offline_packets_tcp_pair" in row[3] for row in plan), plan)
+
+    def test_equal_tcp_endpoints_return_each_packet_once(self):
+        same_endpoint = "192.0.2.10:32170"
+        # Set the destination address and port to the recorded source of this packet.
+        original = ipv4()
+        frame = original[:16] + original[12:16] + original[20:22] * 2 + original[24:]
+        capture = section_header("<") + interface("<", 101) + enhanced_packet("<", 0, 100, frame)
+        source = self.archive.import_capture(self.write(capture))
+        pair = TcpEndpointPair(0, 0, same_endpoint, same_endpoint)
+        self.assertEqual([row.id for row in self.archive.packets(source.source_id, pair=pair)], [1])
 
     def test_corrupted_final_block_rolls_back_after_database_flush(self):
         source_before = self.archive.import_capture(self.write(self.fixture()))

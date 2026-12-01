@@ -120,4 +120,6 @@ Open **Support → Diagnostics**. The report preview shows the local operational
 
 Open **Project → Packet captures**, select **Import capture**, and choose a PCAP or PCAPNG file. Inspect saved packet metadata by frame and timestamp. Select a TCP row and use **Find source endpoint** to see either direction for that endpoint within the same source. The details show TCP flags, sequence and acknowledgment numbers, and captured body length when it can be decoded. Capture-reported loss and truncation are shown separately.
 
+Use **Show TCP pair** on a decoded TCP row to filter both exact endpoints, including ports, within its import, section and interface. The view shows observations for the displayed page. Use **Clear TCP pair** or press Escape to return to the previous packet view. [Packet metadata and observation scope](docs/packets.md)
+
 Packet metadata is saved in the project. WireSift retains the source basename and file hash, along with packet and interface metadata. The original file is needed for payload analysis. The importer accepts files up to 1 GiB along with bounded interface, block and packet counts. Stop any running capture before importing. [Packet formats and limits](docs/packets.md)

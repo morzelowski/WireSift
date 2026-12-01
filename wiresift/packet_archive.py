@@ -24,6 +24,9 @@ PAGE_SIZE = 500
 _WRITE_BATCH = 256
 _QUERY_LENGTH = 256
 _DISPLAY_NAME_LENGTH = 180
+_TCP_PAIR_FIRST = "min(source_endpoint, destination_endpoint)"
+_TCP_PAIR_SECOND = "max(source_endpoint, destination_endpoint)"
+_TCP_PAIR_ROWS = "source_endpoint IS NOT NULL AND destination_endpoint IS NOT NULL"
 _SOURCE_COUNTERS = """
     interface_count, packet_count, tcp_packet_count, truncated_packets, inconsistent_length_packets,
     inbound_packets, outbound_packets, packet_drop_reports, reported_packet_drops, statistics_count,
@@ -58,6 +61,16 @@ class ImportSummary:
     reported_packet_drops: int | None
     statistics_count: int
     unsupported_sections: int
+
+
+@dataclass(frozen=True, slots=True)
+class TcpEndpointPair:
+    """Two recorded endpoints in one section and interface of the selected capture."""
+
+    section: int
+    interface_id: int
+    first: str
+    second: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,6 +306,14 @@ class PacketArchive:
             )
         """)
         self._db.execute("CREATE INDEX offline_statistics_source ON offline_statistics(source_id, id)")
+        self.add_tcp_pair_index()
+
+    def add_tcp_pair_index(self) -> None:
+        self._db.execute(f"""
+            CREATE INDEX offline_packets_tcp_pair ON offline_packets (
+                source_id, section, interface_id, {_TCP_PAIR_FIRST}, {_TCP_PAIR_SECOND}, number
+            ) WHERE {_TCP_PAIR_ROWS}
+        """)
 
     def validate(self) -> None:
         """Check archive table columns during project open without reading stored data."""
@@ -433,7 +454,8 @@ class PacketArchive:
         return results
 
     def packets(
-        self, source_id: int, query: str = "", *, limit: int = PAGE_SIZE, before_id: int | None = None,
+        self, source_id: int, query: str = "", *, pair: TcpEndpointPair | None = None,
+        limit: int = PAGE_SIZE, before_id: int | None = None,
     ) -> list[PacketRow]:
         _check_page(limit, before_id)
         if len(query) > _QUERY_LENGTH:
@@ -441,6 +463,12 @@ class PacketArchive:
         query = query.strip().lower()
         where = ["p.source_id = ?"]
         parameters = [source_id]
+        if pair is not None:
+            where.append(f"""
+                p.section = ? AND p.interface_id = ? AND {_TCP_PAIR_ROWS}
+                AND {_TCP_PAIR_FIRST} = ? AND {_TCP_PAIR_SECOND} = ?
+            """)
+            parameters.extend((pair.section, pair.interface_id, *sorted((pair.first, pair.second))))
         if before_id is not None:
             where.append("p.number < ?")
             parameters.append(before_id)
