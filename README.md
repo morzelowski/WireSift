@@ -29,6 +29,8 @@ Open an existing project directly with `python3 -m wiresift path/to/project.wire
 
 Use **View → Find in History**, `⌘F` on macOS, or `Ctrl+F` on Windows and Linux to focus search in the active HTTP or TCP view. Press `Enter` to inspect a matching row, then use the arrow keys to browse. `Esc` clears the query while the search field has focus.
 
+In HTTP history, combine the status class with your search and bookmarks. Select **5xx** to show server error responses for the current search.
+
 The listener forwards to exactly one configured loopback origin. The HTTP view records forwarded headers and bounded body previews. A project may contain sensitive local traffic. Store it in a private location and copy it only after closing the application.
 
 ## Store an encrypted project

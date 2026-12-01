@@ -222,13 +222,23 @@ class Project:
         limit: int = HISTORY_PAGE_SIZE,
         before_id: int | None = None,
         bookmarked_only: bool = False,
+        status_class: int | None = None,
     ) -> list[HistoryRow]:
+        required = ["a.bookmarked = 1"] if bookmarked_only else []
+        bounds: tuple[int, ...] = ()
+        if status_class is not None:
+            if type(status_class) is not int or not 1 <= status_class <= 5:
+                raise ValueError("HTTP status class must be between 1 and 5")
+            required.append("e.status BETWEEN ? AND ?")
+            minimum = status_class * 100
+            bounds = (minimum, minimum + 99)
         where, parameters = _history_filter(
             query,
             ("casefold(method)", "casefold(url)", "CAST(status AS TEXT)"),
             limit,
             before_id,
-            required="a.bookmarked = 1" if bookmarked_only else "",
+            required=required,
+            required_parameters=bounds,
         )
         rows = self._db.execute(
             f"""
@@ -387,12 +397,13 @@ def _relay_fields(row: sqlite3.Row) -> dict:
 
 
 def _history_filter(
-    query: str, searchable: tuple[str, ...], limit: int, before_id: int | None, *, required: str = ""
+    query: str, searchable: tuple[str, ...], limit: int, before_id: int | None,
+    *, required: Sequence[str] = (), required_parameters: Sequence[int] = (),
 ) -> tuple[str, list[int | str]]:
     if not 1 <= limit <= HISTORY_PAGE_SIZE:
         raise ValueError(f"History limit must be between 1 and {HISTORY_PAGE_SIZE}")
-    conditions = [required] if required else []
-    parameters: list[int | str] = []
+    conditions = list(required)
+    parameters: list[int | str] = list(required_parameters)
     if before_id is not None:
         conditions.append("id < ?")
         parameters.append(before_id)

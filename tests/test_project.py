@@ -255,6 +255,28 @@ class ProjectTest(unittest.TestCase):
                 [first],
             )
 
+    def test_status_class_matches_response_codes_and_combines_with_history_filters(self) -> None:
+        jobs = replace(EXCHANGE, url="http://127.0.0.1:8000/jobs/500")
+        with closing(Project(self.path)) as project:
+            first = project.append(replace(jobs, status=500))
+            project.append(replace(jobs, status=503))
+            last = project.append(replace(jobs, status=599))
+            success = project.append(replace(jobs, status=200))
+            other = project.append(replace(EXCHANGE, status=503))
+            for record_id in (first, last, success, other):
+                project.save_annotation(record_id, Annotation(bookmarked=True))
+
+            self.assertEqual(project.history("500", limit=1)[0].id, success)
+            filters = {"query": "500", "status_class": 5, "bookmarked_only": True, "limit": 1}
+            (newest,) = project.history(**filters)
+            self.assertEqual(newest.id, last)
+            self.assertEqual([row.id for row in project.history(**filters, before_id=newest.id)], [first])
+            self.assertEqual(project.history(**filters, before_id=first), [])
+            self.assertEqual([row.id for row in project.history(status_class=2, query="500")], [success])
+            for invalid in (0, 6, True, 5.0):
+                with self.subTest(status_class=invalid), self.assertRaises(ValueError):
+                    project.history(status_class=invalid)
+
     def test_annotation_update_limits_and_clear(self) -> None:
         with closing(Project(self.path)) as project:
             record_id = project.append(EXCHANGE)

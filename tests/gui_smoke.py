@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 import faulthandler
@@ -15,6 +16,7 @@ import tkinter as tk
 
 from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
 from tests.http_fixture import SyntheticOrigin as SyntheticOrigin
+from wiresift.model import Annotation
 from wiresift.ui import WireSiftApp
 
 
@@ -112,6 +114,66 @@ def record_project(path: Path):
     print("Created project, captured POST 201, displayed both bodies, and closed the desktop.")
 
 
+def filter_status_with_keyboard(desktop: Desktop, path: Path, exchange_id: str):
+    app = desktop.app
+    selector = app._status_filter
+    assert selector.current() == 0 and selector.get() == app.tr("status_all")
+    original = app._project.get(int(exchange_id))
+    jobs = replace(original, url="http://127.0.0.1:8000/jobs/500")
+    bookmarked = str(app._project.append(replace(jobs, status=500)))
+    server_error = str(app._project.append(replace(jobs, status=503)))
+    success = str(app._project.append(replace(jobs, status=200)))
+    app._project.save_annotation(int(bookmarked), Annotation(bookmarked=True))
+    app._project.save_annotation(int(success), Annotation(bookmarked=True))
+
+    with patch("wiresift.ui.PAGE_SIZE", 1):
+        desktop.search_with_keyboard("jobs/500", app.history, matches=True)
+        assert app.history.get_children() == (success,)
+        app._older_button.invoke()
+        app._older_button.invoke()
+        assert app.history.get_children() == (bookmarked,)
+
+        app._view_menu.invoke(0)
+        app._search_entry.event_generate("<Tab>")
+        desktop.until(lambda: desktop.root.focus_get() == selector, "HTTP status filter keyboard focus")
+        selector.event_generate("<Down>")
+
+        def focused_listbox():
+            widget = desktop.root.tk.call("focus")
+            return widget if widget and desktop.root.tk.call("winfo", "class", widget) == "Listbox" else ""
+
+        desktop.until(focused_listbox, "status class list keyboard focus")
+        choices = focused_listbox()
+        for _ in range(5):
+            desktop.root.tk.call("event", "generate", choices, "<Down>")
+        desktop.root.tk.call("event", "generate", choices, "<Return>")
+        desktop.until(lambda: app.history.get_children() == (server_error,), "first page of 5xx exchanges")
+        assert selector.get() == "5xx"
+
+        app._bookmark_filter.invoke()
+        assert app.history.get_children() == (bookmarked,)
+        app._capture_tabs.select(1)
+        desktop.until(lambda: not selector.winfo_viewable(), "HTTP status filter hidden on TCP tab")
+        app._capture_tabs.select(0)
+        desktop.until(selector.winfo_viewable, "HTTP status filter restored on HTTP tab")
+        assert selector.get() == "5xx"
+        assert app.history.get_children() == (bookmarked,)
+
+        language = "de" if app.language != "de" else "pl"
+        menu = app._language_menu
+        entries = {str(menu.entrycget(index, "value")): index for index in range(menu.index("end") + 1)}
+        menu.invoke(entries[language])
+        assert app.language == language
+        assert selector.current() == 5 and selector.get() == "5xx"
+        assert selector.cget("values")[0] == app.tr("status_all")
+        assert app.history.get_children() == (bookmarked,)
+
+        with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
+            app._open_button.invoke()
+        assert selector.current() == 0 and selector.get() == app.tr("status_all")
+        assert app.history.get_children() == (success,)
+
+
 def reopen_project(path: Path):
     with closing(Desktop()) as desktop:
         with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
@@ -131,7 +193,8 @@ def reopen_project(path: Path):
         assert desktop.root.focus_get() == entry
         assert desktop.app._notice == "history_error"
         assert desktop.app.history.selection() == (selected,)
-    print("Reopened the project in a fresh process, searched history, and inspected both bodies.")
+        filter_status_with_keyboard(desktop, path, selected)
+    print("Reopened the project, inspected both bodies, and filtered HTTP history by status with the keyboard.")
 
 
 def run_phase(phase, path: Path):

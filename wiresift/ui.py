@@ -211,16 +211,23 @@ class WireSiftApp:
         search = ttk.Frame(shell)
         search.grid(row=3, column=0, sticky="ew", pady=(14, 8))
         search.columnconfigure(1, weight=1)
-        ttk.Separator(search).grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 11))
+        ttk.Separator(search).grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 11))
         self._history_title = ttk.Label(search, style="Section.TLabel")
         self._history_title.grid(row=1, column=0, sticky="w", padx=(0, 12))
         self._search_label = ttk.Label(search, style="Muted.TLabel")
         self._search_label.grid(row=1, column=1, sticky="e", padx=(0, 8))
-        self._search_entry = ttk.Entry(search, textvariable=self.search, width=25)
+        self._search_entry = ttk.Entry(search, textvariable=self.search, width=20)
         self._search_entry.grid(row=1, column=2, sticky="ew", ipady=3)
         self._search_entry.bind("<Escape>", lambda _event: self.search.set(""))
         self._search_entry.bind("<Return>", self._focus_search_results)
         self._search_entry.bind("<KP_Enter>", self._focus_search_results)
+        self._status_controls = ttk.Frame(search)
+        self._status_controls.grid(row=1, column=3, padx=(12, 0), sticky="e")
+        self._status_label = ttk.Label(self._status_controls, style="Muted.TLabel")
+        self._status_label.grid(row=0, column=0, padx=(0, 8))
+        self._status_filter = ttk.Combobox(self._status_controls, width=10, state="readonly", takefocus=True)
+        self._status_filter.grid(row=0, column=1)
+        self._status_filter.bind("<<ComboboxSelected>>", lambda _event: self._apply_search())
 
         self._capture_tabs = ttk.Notebook(shell)
         self._capture_tabs.grid(row=4, column=0, sticky="nsew")
@@ -357,6 +364,7 @@ class WireSiftApp:
             (self._request_label, "request"), (self._response_label, "response"),
             (self._relay_client_label, "relay_client"), (self._relay_upstream_label, "relay_upstream"),
             (self.annotation_button, "annotation"), (self._bookmark_filter, "bookmark_filter"),
+            (self._status_label, "status"),
             (self._tls_ca_button, "tls_choose_ca"), (self._tls_reset_button, "tls_reset_ca"),
             (self.tls_details_button, "tls_details"),
             (self._client_button, "client_launch"),
@@ -364,6 +372,9 @@ class WireSiftApp:
             (self._copy_cancel_button, "cancel"),
         ):
             widget.configure(text=self.tr(key))
+        status_class = max(0, self._status_filter.current())
+        self._status_filter.configure(values=(self.tr("status_all"), "1xx", "2xx", "3xx", "4xx", "5xx"))
+        self._status_filter.current(status_class)
         for column in COLUMNS:
             self.history.heading(column, text=self.tr(column))
         for column in RELAY_COLUMNS:
@@ -562,6 +573,7 @@ class WireSiftApp:
             self._pages = [None]
             self._queries = {False: "", True: ""}
             self.bookmarked_only.set(False)
+            self._status_filter.current(0)
             self._visible_rows.clear()
             for tree in (self.history, self.relay_history):
                 tree.delete(*tree.get_children())
@@ -775,7 +787,7 @@ class WireSiftApp:
             entry.configure(state="normal" if self._session is None else "disabled")
         self._history_title.configure(text=self.tr("relay_history" if self._relay_active else "history"))
         self._search_label.configure(text=self.tr("relay_search" if self._relay_active else "search"))
-        for widget in (self.annotation_button, self._bookmark_filter, self.tls_details_button):
+        for widget in (self.annotation_button, self._bookmark_filter, self.tls_details_button, self._status_controls):
             if self._relay_active:
                 widget.grid_remove()
             else:
@@ -1000,6 +1012,7 @@ class WireSiftApp:
         relay = self._relay_active
         tree = self.relay_history if relay else self.history
         query = self.search.get().strip()
+        status_class = 0 if relay else self._status_filter.current()
         if relay:
             query = next(
                 (outcome for outcome in RELAY_OUTCOMES if self.tr(f"relay_{outcome}").casefold() == query.casefold()),
@@ -1012,15 +1025,17 @@ class WireSiftApp:
                 if relay:
                     rows = self._project.relay_history(query, **filters)
                 else:
-                    rows = self._project.history(query, bookmarked_only=self.bookmarked_only.get(), **filters)
+                    rows = self._project.history(
+                        query, bookmarked_only=self.bookmarked_only.get(), status_class=status_class or None, **filters,
+                    )
         except PROJECT_ERRORS:
             self._show_notice("history_error")
             return False
         self._next_page = rows[PAGE_SIZE - 1].id if len(rows) > PAGE_SIZE else None
         self._older_button.configure(state="normal" if self._next_page else "disabled")
         self._newer_button.configure(state="normal" if len(self._pages) > 1 else "disabled")
-        empty_key = "history_no_match" if query else ("relay_empty" if relay else "history_empty")
-        if not query and not relay and self.bookmarked_only.get():
+        empty_key = "history_no_match" if query or status_class else ("relay_empty" if relay else "history_empty")
+        if not query and not status_class and not relay and self.bookmarked_only.get():
             empty_key = "bookmarks_empty"
         self._empty_label.configure(text="" if rows else self.tr(empty_key))
         rows = rows[:PAGE_SIZE]

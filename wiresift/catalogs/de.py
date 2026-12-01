@@ -66,6 +66,7 @@ MESSAGES = {
     "method": "Methode",
     "url": "URL",
     "status": "Status",
+    "status_all": "Alle",
     "duration": "Dauer",
     "duration_value": "{value} ms",
     "newer": "Neuere",
