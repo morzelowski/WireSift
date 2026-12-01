@@ -1,5 +1,18 @@
 # Prototype packages and distribution
 
+## Development builds with optional Rust capture
+
+These artifacts come from [`a14d5fd`](https://github.com/morzelowski/WireSift/commit/a14d5fd924a4eaae13eea08e2fd58beaed9ce329). The default launcher uses Python. The [engine guide](../engine/README.md#installed-development-builds) shows how to select Rust and run the installed capture check.
+
+| Platform | Download | What the job verified |
+| --- | --- | --- |
+| Ubuntu 24.04 x64 | [Base and Rust add-on](https://github.com/morzelowski/WireSift/actions/runs/46618229237/artifacts/15472160276) | Installed the base app, added the native engine, captured and reopened a synthetic exchange, removed the add-on, launched the default desktop, and purged the base. [Job](https://github.com/morzelowski/WireSift/actions/runs/46618229237/job/142540806909) |
+| Debian 13 x64 | [Base and Rust add-on](https://github.com/morzelowski/WireSift/actions/runs/46618229237/artifacts/15470974221) | Repeated the install, capture, reopen, launch and purge checks with the Debian runtime. Both Linux downloads include the base package, add-on, and SHA-256 checksums. [Job](https://github.com/morzelowski/WireSift/actions/runs/46618229237/job/142540807536) |
+| macOS 15 Apple Silicon | [Ad-hoc signed DMG](https://github.com/morzelowski/WireSift/actions/runs/46618229638/artifacts/15471502334) | Mounted the image, checked encryption and Rust capture, launched Tk, detached the image, and repeated both checks and launch from a temporary installed copy. [Job](https://github.com/morzelowski/WireSift/actions/runs/46618229638/job/142540807859) |
+| Windows Server 2025 x64 | [Unsigned Setup executable](https://github.com/morzelowski/WireSift/actions/runs/46618229638/artifacts/15471479123) | Installed per user, checked encryption and Rust capture, launched the normal desktop, and uninstalled the native engine with its notices. [Job](https://github.com/morzelowski/WireSift/actions/runs/46618229638/job/142540808729) |
+
+The Linux links above include the Rust add-on. The encrypted Linux runtime is a separate package listed below. The macOS and Windows builds verify encryption and Rust capture with two independent probes. The packaged Rust probe uses a temporary plaintext project. The hosted portability job reopened a macOS encrypted copy on Windows using the verified SQLCipher runtime. [Portability job](https://github.com/morzelowski/WireSift/actions/runs/46618229638/job/142548795158)
+
 ## Encrypted development builds
 
 The builds below come from `b7eccaa`. Linux uses an ABI-specific add-on alongside the base package. The Debian archive contains both verified packages and their SHA-256 checksums. All four builds are development artifacts.

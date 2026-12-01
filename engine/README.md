@@ -36,7 +36,7 @@ The focused tests exercise the normal project writer and compare a Rust capture 
 
 ## Installed development builds
 
-The macOS DMG and Windows setup workflows opt into the packaged Rust extension. The Debian-format base package stays architecture independent. Install the matching `wiresift-native-capture` add-on from the Ubuntu 24.04 or Debian 13 build to make the Rust engine available there. Python remains the default launcher path. Supply `--http-engine rust` to select the native engine from an installed app.
+The macOS DMG and Windows setup workflows opt into the packaged Rust extension. The Debian-format base package is architecture independent. Install the matching `wiresift-native-capture` add-on from the Ubuntu 24.04 or Debian 13 build to make the Rust engine available there. The launcher uses Python by default. Supply `--http-engine rust` to select the native engine from an installed app. [Downloads and verification](../docs/distribution.md#development-builds-with-optional-rust-capture)
 
 Use the installed executable with `--check-native-capture` to verify its Rust extension, HTTP forwarding on loopback, and project reopen. The check uses a temporary synthetic project and completes without starting the graphical interface. On macOS call `WireSift.app/Contents/MacOS/WireSift`, on Windows call `WireSift.exe`, and on Linux call `/usr/bin/wiresift`.
 
