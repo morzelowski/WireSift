@@ -120,12 +120,17 @@ def reopen_project(path: Path, *, passphrase: str = PASSPHRASE, wrong: str = WRO
             submit_passphrase(desktop, app._open_button.invoke, passphrase)
         desktop.until(lambda: app._project is not None, "unlocked encrypted project")
         desktop.until(app.history.get_children, "saved exchange in the unlocked project")
-        app.search.set("no-such-fixture")
-        desktop.until(lambda: not app.history.get_children(), "nonmatching search")
-        app.search.set("inventory-check")
-        desktop.inspect_exchange()
+        find_saved_exchange(desktop)
     assert_private_project(path)
     print("A fresh desktop rejected a wrong passphrase and reopened the same exchange with the Unicode passphrase.")
+
+
+def find_saved_exchange(desktop: Desktop):
+    app = desktop.app
+    app.search.set("no-such-fixture")
+    desktop.until(lambda: not app.history.get_children(), "nonmatching search")
+    app.search.set("inventory-check")
+    desktop.inspect_exchange()
 
 
 def copy_project(path: Path, *, source: str, encrypted: bool):
@@ -137,7 +142,9 @@ def copy_project(path: Path, *, source: str, encrypted: bool):
                 submit_passphrase(desktop, app._open_button.invoke, PASSPHRASE)
             else:
                 app._open_button.invoke()
-        desktop.inspect_exchange()
+        desktop.until(lambda: app._path == source_path, "open source project")
+        desktop.until(app.history.get_children, "saved exchange in the source project")
+        find_saved_exchange(desktop)
         selection = app.history.selection()
         with patch("wiresift.ui.filedialog.asksaveasfilename", return_value=str(path)):
             submit_passphrase(
