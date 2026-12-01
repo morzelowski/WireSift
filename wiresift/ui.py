@@ -1413,12 +1413,23 @@ class WireSiftApp:
         return "break"
 
     def _show_history_actions_at_selection(self, _event: tk.Event) -> str:
-        if (selected := self._selected_http_exchange()) is not None:
-            row = str(selected)
-            self.history.see(row)
-            if bounds := self.history.bbox(row):
+        history, project = self.history, self._project
+        selected = self._selected_http_exchange()
+        if selected is None:
+            return "break"
+        row = str(selected)
+        history.see(row)
+
+        def post_at_row(*, retry: bool = False) -> None:
+            if self._project is not project or self._selected_http_exchange() != selected or self.root.focus_get() != history:
+                return
+            if bounds := history.bbox(row):
                 x, y, _, height = bounds
-                self._show_history_actions(self.history.winfo_rootx() + x, self.history.winfo_rooty() + y + height)
+                self._show_history_actions(history.winfo_rootx() + x, history.winfo_rooty() + y + height)
+            elif retry:
+                history.after_idle(post_at_row)
+
+        post_at_row(retry=True)
         return "break"
 
     def _show_history_actions(self, x: int, y: int) -> None:

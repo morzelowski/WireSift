@@ -257,6 +257,20 @@ def check_history_actions(desktop: Desktop, first: str, second: str) -> None:
         popup.reset_mock()
         history.event_generate("<Menu>")
         popup.assert_called_once()
+        extra_rows = [history.insert("", "end") for _ in range(25)]
+        try:
+            history.yview_moveto(1)
+            root.update()
+            assert not history.bbox(second)
+            popup.reset_mock()
+            history.event_generate("<Shift-F10>")
+            desktop.until(lambda: popup.call_count == 1, "keyboard row menu after scrolling selection into view")
+            assert history.bbox(second) and history.selection() == (second,) and history.focus() == second
+        finally:
+            history.delete(*extra_rows)
+            history.yview_moveto(0)
+            root.update()
+
         language = app.language
         for tag in LANGUAGES:
             app._language.set(tag)
