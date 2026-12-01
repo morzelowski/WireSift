@@ -58,19 +58,37 @@ jobs:
   windows-package:
     name: Windows x64 prototype installer
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13.17'
           architecture: x64
-      - name: Build unsigned Windows installer
+      - name: Build and verify the native encrypted project runtime
         shell: pwsh
-        run: ./packaging/windows/build.ps1
-      - name: Install, open and remove Windows prototype
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Visual Studio x64 compiler was not found.' }
+          & (Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          python packaging/windows/sqlcipher/build_native.py --repo . --output dist/windows-sqlcipher
+      - name: Verify the native encrypted desktop flow from source
         shell: pwsh
-        run: ./packaging/windows/smoke.ps1 -Installer dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
+        run: |
+          $testRuntime = Join-Path $env:RUNNER_TEMP 'wiresift-sqlcipher-desktop'
+          python -m pip install --no-deps --no-index --target $testRuntime dist/windows-sqlcipher/sqlcipher3-0.6.5-cp313-cp313-win_amd64.whl
+          if ($LASTEXITCODE -ne 0) { throw 'Installing the verified wheel for desktop testing failed.' }
+          $env:PYTHONPATH = $testRuntime
+          python -m tests.gui_encryption_smoke
+      - name: Build unsigned Windows installer with the verified SQLCipher wheel
+        shell: pwsh
+        run: ./packaging/windows/build.ps1 -SqlcipherWheel dist/windows-sqlcipher/sqlcipher3-0.6.5-cp313-cp313-win_amd64.whl
+      - name: Install, check encryption, open and remove Windows prototype
+        shell: pwsh
+        run: |
+          ./packaging/windows/smoke.ps1 -RequireEncryptedProjects `
+            -Installer dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
       - uses: actions/upload-artifact@v4
         with:
           name: wiresift-windows-x64-prototype

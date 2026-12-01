@@ -1,0 +1,106 @@
+name: Encrypted project Linux runtime
+
+on:
+  push:
+    branches:
+      - work/http-capture
+    paths:
+      - '.github/workflows/encrypted-linux-runtime.yml'
+      - 'packaging/encryption/**'
+      - 'wiresift/project*.py'
+      - 'tests/test_project_encryption.py'
+  workflow_dispatch:
+    inputs:
+      desktop_smoke:
+        description: Run the native Tk capture and reopen smoke
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  WIRESIFT_DEB_MAINTAINER: 'WireSift prototype <maintainers@wiresift.invalid>'
+  WIRESIFT_DEB_VERSION: '0.1.0~prototype1+ci${{ github.run_number }}'
+
+jobs:
+  python312-linux:
+    name: Ubuntu Noble CPython 3.12
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system build and desktop prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential binutils ca-certificates curl perl \
+            python3-dev python3-tk python3-venv xvfb xauth xfonts-base
+      - name: Build and verify the source-pinned runtime
+        run: |
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/wiresift-encrypted"
+          python="$RUNNER_TEMP/wiresift-encrypted/bin/python"
+          "$python" -m pip install --only-binary=:all: --require-hashes -r packaging/encryption/build-requirements.txt
+          CC=gcc WIRESIFT_BUILD_JOBS=2 bash packaging/encryption/build-linux-runtime.sh "$python" "$RUNNER_TEMP/wiresift-cipher"
+          "$python" -m pip install --no-deps --no-index "$RUNNER_TEMP"/wiresift-cipher/release/sqlcipher3-*.whl
+          "$python" -c 'from wiresift.project_cipher import require_sqlcipher; require_sqlcipher()'
+          "$python" -m unittest tests.test_project_encryption -v
+      - name: Run desktop capture and reopen test
+        if: github.event_name == 'push' || inputs.desktop_smoke
+        run: xvfb-run -a "$RUNNER_TEMP/wiresift-encrypted/bin/python" -m tests.gui_encryption_smoke
+      - name: Install, probe and remove the Ubuntu packages
+        run: |
+          artifact_dir="$RUNNER_TEMP/wiresift-cipher/debs"
+          bash packaging/linux/build-deb.sh "$WIRESIFT_DEB_VERSION" "$artifact_dir"
+          bash packaging/encryption/build-encryption-deb.sh "$RUNNER_TEMP/wiresift-encrypted/bin/python" \
+            "$RUNNER_TEMP/wiresift-cipher/release" "$WIRESIFT_DEB_VERSION+ubuntu2404+py312" \
+            "$WIRESIFT_DEB_VERSION" "$artifact_dir"
+          bash packaging/encryption/smoke-installed-linux.sh "$artifact_dir"/wiresift_*_all.deb \
+            "$artifact_dir"/wiresift-encryption-runtime_*_amd64.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wiresift-sqlcipher-linux-cp312
+          path: |
+            ${{ runner.temp }}/wiresift-cipher/release/
+            ${{ runner.temp }}/wiresift-cipher/debs/
+          if-no-files-found: error
+
+  python313-debian:
+    name: Debian Trixie CPython 3.13
+    runs-on: ubuntu-24.04
+    container: debian:13-slim
+    timeout-minutes: 30
+    steps:
+      - name: Install Debian runtime and toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential binutils ca-certificates curl git perl \
+            python3-dev python3-tk python3-venv xvfb xauth xfonts-base
+      - uses: actions/checkout@v4
+      - name: Build and verify the Debian Python ABI
+        run: |
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/wiresift-encrypted"
+          python="$RUNNER_TEMP/wiresift-encrypted/bin/python"
+          "$python" -m pip install --only-binary=:all: --require-hashes -r packaging/encryption/build-requirements.txt
+          CC=gcc WIRESIFT_BUILD_JOBS=2 bash packaging/encryption/build-linux-runtime.sh "$python" "$RUNNER_TEMP/wiresift-cipher"
+          "$python" -m pip install --no-deps --no-index "$RUNNER_TEMP"/wiresift-cipher/release/sqlcipher3-*.whl
+          "$python" -c 'from wiresift.project_cipher import require_sqlcipher; require_sqlcipher()'
+          "$python" -m unittest tests.test_project_encryption -v
+      - name: Run desktop capture and reopen test under the Debian interpreter
+        if: github.event_name == 'push' || inputs.desktop_smoke
+        run: xvfb-run -a "$RUNNER_TEMP/wiresift-encrypted/bin/python" -m tests.gui_encryption_smoke
+      - name: Install, probe and remove the Debian packages
+        run: |
+          artifact_dir="$RUNNER_TEMP/wiresift-cipher/debs"
+          bash packaging/linux/build-deb.sh "$WIRESIFT_DEB_VERSION" "$artifact_dir"
+          bash packaging/encryption/build-encryption-deb.sh "$RUNNER_TEMP/wiresift-encrypted/bin/python" \
+            "$RUNNER_TEMP/wiresift-cipher/release" "$WIRESIFT_DEB_VERSION+debian13+py313" \
+            "$WIRESIFT_DEB_VERSION" "$artifact_dir"
+          bash packaging/encryption/smoke-installed-linux.sh "$artifact_dir"/wiresift_*_all.deb \
+            "$artifact_dir"/wiresift-encryption-runtime_*_amd64.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wiresift-sqlcipher-debian-cp313
+          path: |
+            ${{ runner.temp }}/wiresift-cipher/release/
+            ${{ runner.temp }}/wiresift-cipher/debs/
+          if-no-files-found: error

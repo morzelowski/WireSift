@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [string] $Installer
+    [string] $Installer,
+    [switch] $RequireEncryptedProjects
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,6 +17,7 @@ $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\morze
 if (Test-Path -LiteralPath $uninstallKey) { throw 'Use an isolated Windows account for installer smoke tests.' }
 $flags = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
 $process = $null
+$encryptionCheck = $null
 $localAppData = $env:LOCALAPPDATA
 
 try {
@@ -29,6 +31,15 @@ try {
 
     $env:LOCALAPPDATA = Join-Path $testRoot 'Profile'
     try {
+        if ($RequireEncryptedProjects) {
+            $encryptionCheck = Start-Process -FilePath $launcher -ArgumentList '--check-project-encryption' `
+                -WorkingDirectory $testRoot -PassThru
+            if (-not $encryptionCheck.WaitForExit(30000)) { throw 'The installed encrypted project check timed out.' }
+            if ($encryptionCheck.ExitCode -ne 0) {
+                throw "The installed encrypted project check failed with exit code $($encryptionCheck.ExitCode)."
+            }
+            Write-Host 'The installed WireSift.exe completed its encrypted project check.'
+        }
         $process = Start-Process -FilePath $launcher -WorkingDirectory $testRoot -PassThru
         $deadline = [DateTime]::UtcNow.AddSeconds(20)
         $visible = $false
@@ -55,6 +66,9 @@ try {
     if (Test-Path -LiteralPath $uninstallKey) { throw 'The per-user registration remains after uninstall.' }
     Write-Host 'Installed per user, launched and closed the installed WireSift.exe, and uninstalled it.'
 } finally {
+    if ($null -ne $encryptionCheck -and -not $encryptionCheck.HasExited) {
+        Stop-Process -Id $encryptionCheck.Id -Force -ErrorAction SilentlyContinue
+    }
     if ($null -ne $process -and -not $process.HasExited) {
         Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
     }
