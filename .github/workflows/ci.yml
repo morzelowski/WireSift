@@ -47,6 +47,7 @@ jobs:
           xvfb-run -a /usr/bin/python3 -m tests.gui_chromium_smoke
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_packet_smoke
       - run: xvfb-run -a /usr/bin/python3 -m tests.gui_http_tcp_smoke
+      - run: xvfb-run -a /usr/bin/python3 -m tests.gui_tcp_http_smoke
 
   native-desktop:
     name: Native Tk capture and reopen (${{ matrix.os }})
@@ -82,6 +83,7 @@ jobs:
         run: python -m tests.gui_chromium_smoke
       - run: python -m tests.gui_packet_smoke
       - run: python -m tests.gui_http_tcp_smoke
+      - run: python -m tests.gui_tcp_http_smoke
 
   debian-package:
     name: Linux prototype package

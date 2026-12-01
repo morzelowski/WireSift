@@ -12,10 +12,11 @@ from textwrap import dedent
 from unittest.mock import patch
 
 from wiresift import project_cipher
-from wiresift.model import Annotation, Exchange, HttpClientSocket, TlsMetadata
+from wiresift.model import Annotation, Exchange, HttpClientSocket, HttpOpeningCandidate, TlsMetadata
 from wiresift.project import (
     ENCRYPTED_PROJECT_SUFFIX,
     PROJECT_ERRORS,
+    SCHEMA_VERSION,
     Project,
     ProjectEncryptionUnavailable,
     ProjectFormatError,
@@ -77,6 +78,9 @@ class EncryptedProjectTest(unittest.TestCase):
             self.assertTrue(project.encrypted)
             record_id = project.append(sample)
             project.save_annotation(record_id, Annotation("Synthetic QA note 🐞", True))
+            with project._db:
+                project._db.execute("DROP INDEX exchanges_http_opening")
+                project._db.execute("PRAGMA user_version = 7")
 
         original = self.path.read_bytes()
         self.assertNotIn(sample.response_preview, original)
@@ -96,8 +100,13 @@ class EncryptedProjectTest(unittest.TestCase):
             Project(corrupted, create=False, password=self.password)
 
         with closing(Project(self.path, create=False, password=self.password)) as reopened:
+            self.assertEqual(reopened._db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
             self.assertEqual(reopened.get(record_id), sample)
             self.assertEqual(reopened.get_http_client_socket(record_id), sample.client_socket)
+            socket = sample.client_socket
+            self.assertEqual(reopened.http_opening_candidates(
+                socket.client_endpoint, socket.listener_endpoint, socket.accepted_ns,
+            ), [HttpOpeningCandidate(record_id, socket.accepted_ns)])
             self.assertEqual(reopened.history("synthetic", bookmarked_only=True)[0].id, record_id)
             self.assertEqual(reopened.annotation(record_id), Annotation("Synthetic QA note 🐞", True))
 

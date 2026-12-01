@@ -262,6 +262,14 @@ class PacketArchiveTest(unittest.TestCase):
         ])
         self.assertEqual([row.sequence for row in rows[1:4]], [912, 912, 912])
         self.assertEqual(rows[-1].payload_bytes, len(_SYNTHETIC_PAYLOAD))
+        metadata = self.archive.packets(source.source_id)
+        self.assertEqual(rows, sorted(
+            (row for row in metadata if row.is_tcp_opening and row.source_endpoint == client
+             and row.destination_endpoint == listener and row.timestamp_ns is not None
+             and first <= row.timestamp_ns <= last),
+            key=lambda row: (row.timestamp_ns, row.id),
+        ))
+        self.assertTrue(all(not row.is_tcp_opening for row in metadata if row.id in (9, 10, 11, 12)))
         self.assertEqual([row.id for row in self.archive.http_client_openings(
             source.source_id, listener, client, accepted,
         )], [6])

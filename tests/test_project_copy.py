@@ -8,6 +8,7 @@ import subprocess
 import sys
 import unittest
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import dedent
@@ -15,10 +16,10 @@ from threading import Event
 from unittest.mock import patch
 
 from tests.test_pcap import ipv4, pcap_header, pcap_record
-from tests.test_project import RELAY
+from tests.test_project import CLIENT_SOCKET, RELAY
 from tests.test_project_encryption import exchange
 from wiresift import project_cipher, project_copy
-from wiresift.model import Annotation
+from wiresift.model import Annotation, HttpOpeningCandidate
 from wiresift.project import SCHEMA_VERSION, Project, ProjectEncryptionUnavailable, ProjectFormatError, ProjectUnlockError
 from wiresift.project_copy import ProjectCopyCancelled, ProjectCopyDurabilityError, create_encrypted_copy
 
@@ -72,6 +73,7 @@ class ProjectCopyTests(unittest.TestCase):
         with closing(sqlite3.connect(self.source)) as source, source:
             for table in ("offline_packets", "offline_statistics", "offline_interfaces", "offline_captures"):
                 source.execute(f"DROP TABLE {table}")
+            source.execute("DROP INDEX exchanges_http_opening")
             for column in ("client_endpoint", "listener_endpoint", "accepted_ns"):
                 source.execute(f"ALTER TABLE exchanges DROP COLUMN {column}")
             source.execute("PRAGMA user_version = 4")
@@ -94,7 +96,7 @@ class ProjectCopyTests(unittest.TestCase):
         self.source = self.source.with_suffix(".wiresiftx")
         capture = self.work / "synthetic.pcap"
         capture.write_bytes(pcap_header("<", linktype=101) + pcap_record("<", ipv4()))
-        sample = exchange(b"recent committed captured response in WAL")
+        sample = replace(exchange(b"recent committed captured response in WAL"), client_socket=CLIENT_SOCKET)
         note = Annotation("Aktualny zapis 付", True)
         with closing(Project(self.source, password=self.source_password)) as writer:
             writer._db.execute("PRAGMA wal_autocheckpoint = 0")
@@ -118,6 +120,9 @@ class ProjectCopyTests(unittest.TestCase):
             Project(self.destination, create=False, password=self.source_password)
         with closing(Project(self.destination, create=False, password=self.destination_password)) as copied:
             self.assertEqual(copied.get(record_id), sample)
+            self.assertEqual(copied.http_opening_candidates(
+                CLIENT_SOCKET.client_endpoint, CLIENT_SOCKET.listener_endpoint, CLIENT_SOCKET.accepted_ns,
+            ), [HttpOpeningCandidate(record_id, CLIENT_SOCKET.accepted_ns)])
             self.assertEqual(copied.annotation(record_id), note)
             self.assertEqual(copied.packet_archive.sources(), [packet_import])
             self.assertEqual(len(copied.packet_archive.packets(packet_import.source_id)), 1)

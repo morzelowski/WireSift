@@ -9,14 +9,17 @@ from pathlib import Path
 from . import project_cipher
 from .model import (
     HTTP_METHODS, Annotation, Exchange, HistoryRow, HttpClientSocket, HttpExchangeMetrics,
-    HttpExchangePreview, HttpMessagePreview, RelayConnection, RelayRow, TlsMetadata,
+    HttpExchangePreview, HttpMessagePreview, HttpOpeningCandidate, RelayConnection, RelayRow, TlsMetadata,
 )
-from .packet_archive import PacketArchive
+from .packet_archive import (
+    HTTP_SYN_AFTER_ACCEPT_NS, HTTP_SYN_BEFORE_ACCEPT_NS, SQLITE_INT_MAX, PacketArchive, is_http_opening_timestamp,
+)
 from .project_cipher import ENCRYPTED_PROJECT_SUFFIX, ProjectEncryptionUnavailable, ProjectUnlockError
 
 APPLICATION_ID = 0x57534946  # WSIF
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 HISTORY_PAGE_SIZE = 500
+HTTP_OPENING_CANDIDATE_LIMIT = 9
 NOTE_LIMIT = 4096
 PROJECT_ERRORS = (OSError, sqlite3.Error, ValueError, *project_cipher.SQLCIPHER_ERRORS)
 _SQL_BATCH_LIMIT = 32
@@ -24,6 +27,7 @@ _PREVIEW_METHOD_CHARS = 256
 _PREVIEW_URL_CHARS = 8192
 _PREVIEW_HEADER_BYTES = 512 * 1024
 _PREVIEW_BODY_BYTES = 16 * 1024
+_HTTP_ENDPOINT_MAX_CHARS = 47  # A bracketed IPv6 address and port.
 
 _BASE_EXCHANGE_COLUMNS = (
     "started_ns", "duration_ns", "method", "url", "status", "request_headers", "response_headers",
@@ -46,14 +50,20 @@ _INSERT_EXCHANGE_GROUPS = tuple(
     _INSERT_EXCHANGE_PREFIX + ", ".join([_EXCHANGE_PLACEHOLDERS] * size)
     for size in range(1, _SQL_BATCH_LIMIT + 1)
 )
-# A bracketed IPv6 endpoint with a port is at most 47 ASCII characters, using up to 94 bytes in UTF-16.
-# Bound the raw bytes so malformed text can be rejected without a SQLite row decoding error.
-_HTTP_CLIENT_SOCKET_PROJECTION = """
-    CASE WHEN typeof(client_endpoint) = 'text' AND length(CAST(client_endpoint AS BLOB)) <= 94
-         THEN CAST(client_endpoint AS BLOB) END AS client_endpoint,
-    CASE WHEN typeof(listener_endpoint) = 'text' AND length(CAST(listener_endpoint AS BLOB)) <= 94
-         THEN CAST(listener_endpoint AS BLOB) END AS listener_endpoint,
-    CASE WHEN typeof(accepted_ns) = 'integer' AND accepted_ns > 0 THEN accepted_ns END AS accepted_ns
+# Use raw byte bounds for both reads and index entries, allowing two bytes per ASCII character in UTF-16.
+_HTTP_ENDPOINT_ELIGIBLE = (
+    f"typeof({{column}}) = 'text' AND length(CAST({{column}} AS BLOB)) <= {2 * _HTTP_ENDPOINT_MAX_CHARS}"
+)
+_CLIENT_ENDPOINT_ELIGIBLE = _HTTP_ENDPOINT_ELIGIBLE.format(column="client_endpoint")
+_LISTENER_ENDPOINT_ELIGIBLE = _HTTP_ENDPOINT_ELIGIBLE.format(column="listener_endpoint")
+_HTTP_ACCEPT_ELIGIBLE = "typeof(accepted_ns) = 'integer' AND accepted_ns > 0"
+_HTTP_CLIENT_SOCKET_PROJECTION = f"""
+    CASE WHEN {_CLIENT_ENDPOINT_ELIGIBLE} THEN CAST(client_endpoint AS BLOB) END AS client_endpoint,
+    CASE WHEN {_LISTENER_ENDPOINT_ELIGIBLE} THEN CAST(listener_endpoint AS BLOB) END AS listener_endpoint,
+    CASE WHEN {_HTTP_ACCEPT_ELIGIBLE} THEN accepted_ns END AS accepted_ns
+"""
+_HTTP_OPENING_CANDIDATE_ROWS = f"""
+    {_CLIENT_ENDPOINT_ELIGIBLE} AND {_LISTENER_ENDPOINT_ELIGIBLE} AND {_HTTP_ACCEPT_ELIGIBLE}
 """
 
 _RELAY_METADATA_COLUMNS = """
@@ -161,6 +171,7 @@ class Project:
             self._add_exchange_columns(_TLS_EXCHANGE_COLUMNS)
             self._add_exchange_columns(_HTTP_CLIENT_SOCKET_COLUMNS)
             self.packet_archive.initialize()
+            self._add_http_opening_candidates_index()
             self._db.execute(f"PRAGMA application_id = {APPLICATION_ID}")
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -198,6 +209,13 @@ class Project:
         for column, declared_type in columns.items():
             self._db.execute(f"ALTER TABLE exchanges ADD COLUMN {column} {declared_type}")
 
+    def _add_http_opening_candidates_index(self) -> None:
+        self._db.execute(f"""
+            CREATE INDEX exchanges_http_opening ON exchanges (
+                client_endpoint COLLATE BINARY, listener_endpoint COLLATE BINARY, accepted_ns
+            ) WHERE {_HTTP_OPENING_CANDIDATE_ROWS}
+        """)
+
     def _open_existing(self) -> None:
         if _project_version(self._db) < SCHEMA_VERSION:
             self._migrate()
@@ -226,14 +244,19 @@ class Project:
                 self._add_exchange_columns(_TLS_EXCHANGE_COLUMNS)
             else:
                 self._db.execute(f"SELECT id, {_EXCHANGE_CONTENT_COLUMNS} FROM exchanges LIMIT 0")
-            self._add_exchange_columns(_HTTP_CLIENT_SOCKET_COLUMNS)
+            if version < 7:
+                self._add_exchange_columns(_HTTP_CLIENT_SOCKET_COLUMNS)
+            else:
+                self._db.execute(f"SELECT id, {_EXCHANGE_COLUMNS} FROM exchanges LIMIT 0")
             if version < 5:
                 self.packet_archive.initialize()
             else:
                 self.packet_archive.validate()
                 if version < 6:
                     self.packet_archive.add_tcp_pair_index()
-                self.packet_archive.add_http_opening_index()
+                if version < 7:
+                    self.packet_archive.add_http_opening_index()
+            self._add_http_opening_candidates_index()
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def append(self, exchange: Exchange) -> int:
@@ -335,6 +358,27 @@ class Project:
             f"SELECT {_HTTP_CLIENT_SOCKET_PROJECTION} FROM exchanges WHERE id = ?", (exchange_id,),
         ).fetchone()
         return _http_client_socket(row, self._text_encoding) if row is not None else None
+
+    def http_opening_candidates(
+        self, client_endpoint: str, listener_endpoint: str, syn_ns: int,
+    ) -> list[HttpOpeningCandidate]:
+        """List HTTP accepts on the same host clock, from 100 ms before to 2 s after the SYN."""
+        if not is_http_opening_timestamp(syn_ns):
+            return []
+        first = max(syn_ns - HTTP_SYN_AFTER_ACCEPT_NS, 1)
+        last = min(syn_ns + HTTP_SYN_BEFORE_ACCEPT_NS, SQLITE_INT_MAX)
+        if first > last or not (_is_canonical_endpoint(client_endpoint) and _is_canonical_endpoint(listener_endpoint)):
+            return []
+        rows = self._db.execute(
+            f"""
+            SELECT id, accepted_ns FROM exchanges INDEXED BY exchanges_http_opening
+            WHERE client_endpoint COLLATE BINARY = ? AND listener_endpoint COLLATE BINARY = ?
+                AND {_HTTP_OPENING_CANDIDATE_ROWS} AND accepted_ns BETWEEN ? AND ?
+            ORDER BY accepted_ns, id LIMIT ?
+            """,
+            (client_endpoint, listener_endpoint, first, last, HTTP_OPENING_CANDIDATE_LIMIT),
+        )
+        return [HttpOpeningCandidate(row["id"], row["accepted_ns"]) for row in rows]
 
     def get_exchange_preview(self, exchange_id: int) -> HttpExchangePreview | None:
         """Fetch bounded inspector fields without loading the complete stored messages."""
@@ -515,6 +559,8 @@ def _http_client_socket(row: sqlite3.Row, encoding: str) -> HttpClientSocket | N
 
 
 def _is_canonical_endpoint(value: str) -> bool:
+    if not isinstance(value, str) or len(value) > _HTTP_ENDPOINT_MAX_CHARS:
+        return False
     host, _, digits = value.rpartition(":")
     if "%" in host or not (digits.isascii() and digits.isdecimal()):
         return False

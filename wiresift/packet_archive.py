@@ -12,6 +12,7 @@ import os
 import sqlite3
 import stat
 import time
+from typing import TypeGuard
 
 from .packet_metadata import Endpoint
 from .pcap import (
@@ -22,6 +23,9 @@ from .pcap import (
 
 PAGE_SIZE = 500
 HTTP_CLIENT_OPENING_LIMIT = 9
+HTTP_SYN_BEFORE_ACCEPT_NS = 2_000_000_000
+HTTP_SYN_AFTER_ACCEPT_NS = 100_000_000
+SQLITE_INT_MIN, SQLITE_INT_MAX = -(2**63), 2**63 - 1
 _WRITE_BATCH = 256
 _QUERY_LENGTH = 256
 _DISPLAY_NAME_LENGTH = 180
@@ -30,8 +34,12 @@ _TCP_PAIR_SECOND = "max(source_endpoint, destination_endpoint)"
 _TCP_PAIR_ROWS = "source_endpoint IS NOT NULL AND destination_endpoint IS NOT NULL"
 _HTTP_OPENING_TIMESTAMP = "CAST(timestamp_ns AS INTEGER)"
 # SYN without FIN, RST or ACK. Round-trip canonical timestamps to exclude overflow from the index.
-_HTTP_OPENING_ROWS = f"flags & 0x17 = 0x02 AND timestamp_ns = CAST({_HTTP_OPENING_TIMESTAMP} AS TEXT)"
-_SQLITE_INT_MIN, _SQLITE_INT_MAX = -(2**63), 2**63 - 1
+_TCP_OPENING_MASK = 0x17
+_TCP_OPENING_FLAGS = 0x02
+_HTTP_OPENING_ROWS = (
+    f"flags & 0x{_TCP_OPENING_MASK:02x} = 0x{_TCP_OPENING_FLAGS:02x}"
+    f" AND timestamp_ns = CAST({_HTTP_OPENING_TIMESTAMP} AS TEXT)"
+)
 _TCP_OBSERVATION_LIMIT = 8192
 _TCP_PAYLOAD_LIMIT = 16 * 1024**2
 _SOURCE_COUNTERS = """
@@ -48,6 +56,11 @@ _INSERT_PACKET = f"""
     INSERT INTO offline_packets (source_id, number, {_PACKET_COLUMNS})
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
+
+
+def is_http_opening_timestamp(value: object) -> TypeGuard[int]:
+    """Check whether an archive timestamp can participate in HTTP opening matching."""
+    return type(value) is int and value != 0 and SQLITE_INT_MIN <= value <= SQLITE_INT_MAX
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +129,10 @@ class PacketRow:
     @property
     def inconsistent_length(self) -> bool:
         return self.captured_bytes > self.wire_bytes
+
+    @property
+    def is_tcp_opening(self) -> bool:
+        return isinstance(self.flags, int) and self.flags & _TCP_OPENING_MASK == _TCP_OPENING_FLAGS
 
 
 @dataclass(frozen=True, slots=True)
@@ -572,9 +589,12 @@ class PacketArchive:
 
         This compares timestamps on the same host clock. A full result may have more candidates.
         """
-        if not _SQLITE_INT_MIN <= accepted_ns <= _SQLITE_INT_MAX:
+        if not SQLITE_INT_MIN <= accepted_ns <= SQLITE_INT_MAX:
             return []
-        bounds = (max(accepted_ns - 2_000_000_000, _SQLITE_INT_MIN), min(accepted_ns + 100_000_000, _SQLITE_INT_MAX))
+        bounds = (
+            max(accepted_ns - HTTP_SYN_BEFORE_ACCEPT_NS, SQLITE_INT_MIN),
+            min(accepted_ns + HTTP_SYN_AFTER_ACCEPT_NS, SQLITE_INT_MAX),
+        )
         cursor = self._db.execute(
             f"""
             SELECT p.number AS id, i.link_type, {_PACKET_COLUMNS}

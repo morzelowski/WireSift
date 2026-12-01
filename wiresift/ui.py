@@ -798,7 +798,8 @@ class WireSiftApp:
             self._render_status()
 
     def _open_packets(self) -> PacketWindow | None:
-        if self._project is None or self._close_after_copy:
+        project, path = self._project, self._path
+        if project is None or path is None or self._close_after_copy:
             return None
         current = self._packet_window
         if current is not None and current.window.winfo_exists():
@@ -807,8 +808,8 @@ class WireSiftApp:
             current.window.lift()
             return current
         self._packet_window = PacketWindow(
-            self.root, self._project.packet_archive, self._start_packet_import, lambda: self.language,
-            number=lambda value: number(self.language, value), database_errors=PROJECT_ERRORS,
+            self.root, project, self._start_packet_import, lambda: self.language,
+            project_name=path.name, number=lambda value: number(self.language, value),
         )
         importing = self._packet_results is not None
         self._packet_window.set_importing(importing or self._copy_results is not None)

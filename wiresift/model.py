@@ -19,6 +19,12 @@ class HttpClientSocket:
 
 
 @dataclass(frozen=True, slots=True)
+class HttpOpeningCandidate:
+    exchange_id: int
+    accepted_ns: int
+
+
+@dataclass(frozen=True, slots=True)
 class Exchange:
     started_ns: int
     duration_ns: int

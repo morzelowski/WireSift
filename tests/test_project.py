@@ -16,10 +16,13 @@ from unittest.mock import patch
 
 from tests.test_pcap import ipv4, pcap_header, pcap_record
 from wiresift.model import (
-    Annotation, Exchange, HttpClientSocket, HttpExchangePreview, HttpMessagePreview, RelayConnection, TlsMetadata,
+    Annotation, Exchange, HttpClientSocket, HttpExchangePreview, HttpMessagePreview, HttpOpeningCandidate,
+    RelayConnection, TlsMetadata,
 )
 from wiresift.packet_archive import PacketArchive, TcpEndpointPair
-from wiresift.project import APPLICATION_ID, NOTE_LIMIT, SCHEMA_VERSION, Project, ProjectFormatError
+from wiresift.project import (
+    APPLICATION_ID, HTTP_OPENING_CANDIDATE_LIMIT, NOTE_LIMIT, SCHEMA_VERSION, Project, ProjectFormatError,
+)
 
 
 EXCHANGE = Exchange(
@@ -61,6 +64,7 @@ CLIENT_SOCKET = HttpClientSocket("127.0.0.1:61000", "127.0.0.1:8000", EXCHANGE.s
 
 
 def drop_http_socket_schema(database: sqlite3.Connection) -> None:
+    database.execute("DROP INDEX exchanges_http_opening")
     for column in ("client_endpoint", "listener_endpoint", "accepted_ns"):
         database.execute(f"ALTER TABLE exchanges DROP COLUMN {column}")
     database.execute("DROP INDEX offline_packets_http_opening")
@@ -141,6 +145,81 @@ class ProjectTest(unittest.TestCase):
             )
             self.assertIsNone(project.get_http_client_socket(record_id))
             self.assertEqual(project.get(record_id), EXCHANGE)
+
+    def test_http_opening_candidates_use_exact_endpoints_and_inclusive_inverse_window(self) -> None:
+        client, listener = "[2001:db8::ab]:61000", "[2001:db8::cd]:8000"
+        syn = 3_000_000_000
+        first, last = syn - 100_000_000, syn + 2_000_000_000
+        opening = replace(EXCHANGE, client_socket=HttpClientSocket(client, listener, syn))
+        with closing(Project(self.path)) as project:
+            last_id = project.append(replace(opening, client_socket=HttpClientSocket(client, listener, last)))
+            first_id = project.append(replace(opening, client_socket=HttpClientSocket(client, listener, first)))
+            duplicate_id = project.append(replace(opening, client_socket=HttpClientSocket(client, listener, first)))
+            reversed_id = project.append(replace(opening, client_socket=HttpClientSocket(listener, client, syn)))
+            project.append(EXCHANGE)
+            for other_client, other_listener, accepted in (
+                (client, listener, first - 1), (client, listener, last + 1),
+                (client, "[2001:db8::cd]:800", syn), ("[2001:db8::ab]:61001", listener, syn),
+                (client.upper(), listener, syn),
+            ):
+                project.append(replace(opening, client_socket=HttpClientSocket(other_client, other_listener, accepted)))
+            invalid_id = project.append(opening)
+            project._db.execute("UPDATE exchanges SET accepted_ns = ? WHERE id = ?", (syn + 0.5, invalid_id))
+            self.assertEqual(project.http_opening_candidates(client, listener, syn), [
+                HttpOpeningCandidate(first_id, first), HttpOpeningCandidate(duplicate_id, first),
+                HttpOpeningCandidate(last_id, last),
+            ])
+            self.assertEqual(project.http_opening_candidates(listener, client, syn), [HttpOpeningCandidate(reversed_id, syn)])
+            self.assertEqual(project.http_opening_candidates(client.upper(), listener, syn), [])
+            self.assertEqual(project.http_opening_candidates(client, "localhost:8000", syn), [])
+
+    def test_http_opening_candidates_handle_zero_and_signed_timestamp_boundaries(self) -> None:
+        client, listener = CLIENT_SOCKET.client_endpoint, CLIENT_SOCKET.listener_endpoint
+        highest = 2**63 - 1
+        with closing(Project(self.path)) as project:
+            for accept in (0, 1, highest):
+                identifier = project.append(replace(EXCHANGE, client_socket=HttpClientSocket(client, listener, accept)))
+                if accept:
+                    self.assertEqual(project.http_opening_candidates(client, listener, accept), [
+                        HttpOpeningCandidate(identifier, accept),
+                    ])
+            self.assertEqual([row.accepted_ns for row in project.http_opening_candidates(
+                client, listener, 1 - 2_000_000_000,
+            )], [1])
+            for unsupported in (0, -2_000_000_000, -(2**63) - 1, highest + 1, 0.5, True):
+                with self.subTest(syn_ns=unsupported):
+                    self.assertEqual(project.http_opening_candidates(client, listener, unsupported), [])
+
+    def test_http_opening_candidates_run_a_bounded_covering_index_range(self) -> None:
+        opening = replace(EXCHANGE, client_socket=CLIENT_SOCKET)
+        query = (CLIENT_SOCKET.client_endpoint, CLIENT_SOCKET.listener_endpoint, CLIENT_SOCKET.accepted_ns)
+        with closing(Project(self.path)) as project:
+            project.append_http_batch([EXCHANGE] * 1_024)
+            start = project.append(opening)
+            project.append_http_batch([opening] * (HTTP_OPENING_CANDIDATE_LIMIT + 2))
+            statements = []
+            project._db.set_trace_callback(statements.append)
+            try:
+                rows = project.http_opening_candidates(*query)
+            finally:
+                project._db.set_trace_callback(None)
+            self.assertEqual([row.exchange_id for row in rows], list(range(start, start + HTTP_OPENING_CANDIDATE_LIMIT)))
+            self.assertTrue(all(row.accepted_ns == CLIENT_SOCKET.accepted_ns for row in rows))
+            (sql,) = statements
+            plan = [row[3] for row in project._db.execute("EXPLAIN QUERY PLAN " + sql)]
+            self.assertTrue(any(
+                "SEARCH" in item and "COVERING INDEX exchanges_http_opening" in item
+                and "accepted_ns>? AND accepted_ns<?" in item for item in plan
+            ), plan)
+            self.assertFalse(any("TEMP B-TREE" in item for item in plan), plan)
+
+    def test_http_opening_candidates_refuse_to_scan_a_project_missing_the_index(self) -> None:
+        client, listener = CLIENT_SOCKET.client_endpoint, CLIENT_SOCKET.listener_endpoint
+        with closing(Project(self.path)) as project:
+            project.append(replace(EXCHANGE, client_socket=CLIENT_SOCKET))
+            project._db.execute("DROP INDEX exchanges_http_opening")
+            with self.assertRaisesRegex(sqlite3.OperationalError, "no such index: exchanges_http_opening"):
+                project.http_opening_candidates(client, listener, CLIENT_SOCKET.accepted_ns)
 
     def test_exchange_preview_preserves_recorded_fields_and_existing_tls_presence(self) -> None:
         sample = replace(EXCHANGE, request_preview=b"", response_headers=(), tls=TLS)
@@ -441,6 +520,47 @@ class ProjectTest(unittest.TestCase):
             self.assertTrue({"offline_packets_tcp_pair", "offline_packets_http_opening"} <= indexes)
             new_id = migrated.append(replace(EXCHANGE, client_socket=CLIENT_SOCKET))
             self.assertEqual(migrated.get_http_client_socket(new_id), CLIENT_SOCKET)
+
+    def test_v7_migration_adds_http_index_atomically_and_preserves_packet_index(self) -> None:
+        sample = replace(EXCHANGE, client_socket=CLIENT_SOCKET)
+        oversized = "x" * (256 * 1024)
+        with closing(Project(self.path)) as project:
+            record_id = project.append(sample)
+            with project._db:
+                project._db.execute("DROP INDEX exchanges_http_opening")
+                project._db.execute("PRAGMA user_version = 7")
+            malformed = project.append(replace(sample, client_socket=replace(CLIENT_SOCKET, client_endpoint=oversized)))
+            page_size = project._db.execute("PRAGMA page_size").fetchone()[0]
+            page_count = project._db.execute("PRAGMA page_count").fetchone()[0]
+
+        add_index = Project._add_http_opening_candidates_index
+
+        def fail_after_index(project: Project) -> None:
+            add_index(project)
+            raise sqlite3.OperationalError("synthetic migration failure")
+
+        with patch.object(Project, "_add_http_opening_candidates_index", fail_after_index):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "synthetic migration failure"):
+                Project(self.path, create=False)
+        with closing(sqlite3.connect(self.path)) as legacy:
+            self.assertEqual(legacy.execute("PRAGMA user_version").fetchone()[0], 7)
+            indexes = {row[1] for row in legacy.execute("PRAGMA index_list(exchanges)")}
+            self.assertNotIn("exchanges_http_opening", indexes)
+            self.assertIn("offline_packets_http_opening", {row[1] for row in legacy.execute(
+                "PRAGMA index_list(offline_packets)",
+            )})
+
+        query = (CLIENT_SOCKET.client_endpoint, CLIENT_SOCKET.listener_endpoint, CLIENT_SOCKET.accepted_ns)
+        with patch.object(PacketArchive, "add_http_opening_index", side_effect=AssertionError("v7 index already present")):
+            with closing(Project(self.path, create=False)) as migrated:
+                self.assertEqual(migrated._db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+                self.assertEqual(migrated.get(record_id), sample)
+                self.assertEqual(migrated.get(malformed), EXCHANGE)
+                indexed_page_count = migrated._db.execute("PRAGMA page_count").fetchone()[0]
+                self.assertLess((indexed_page_count - page_count) * page_size, len(oversized) // 2)
+                self.assertEqual(migrated.http_opening_candidates(*query), [
+                    HttpOpeningCandidate(record_id, CLIENT_SOCKET.accepted_ns),
+                ])
 
     def test_bookmark_filter_combines_with_search_and_paginates_matching_rows(self) -> None:
         with closing(Project(self.path)) as project:

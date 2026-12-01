@@ -57,21 +57,27 @@ def _preview_bytes(data: bytes, *, as_hex: bool) -> str:
 
 
 def open_message_inspector(
-    parent: tk.Tk, exchange: HttpExchangePreview, *, project_name: str, exchange_id: str,
-    language: str, tr: Callable[..., str], on_close: Callable[[], None],
+    parent: tk.Misc, exchange: HttpExchangePreview, *, project_name: str, exchange_id: str,
+    language: str, tr: Callable[..., str], on_close: Callable[[], None], packet_context: str | None = None,
 ) -> None:
     window = tk.Toplevel(parent, name="message_inspector")
     window.title(tr("inspect_exchange"))
     window.transient(parent)
-    window.minsize(480, 460)
+    window.minsize(480, 490 if packet_context is not None else 460)
     window.columnconfigure(0, weight=1)
     window.rowconfigure(0, weight=1)
     content = ttk.Frame(window, name="content", padding=12)
     content.grid(sticky="nsew")
     content.columnconfigure(0, weight=1)
-    content.rowconfigure(0, weight=1)
+    message_row = 0
+    if packet_context is not None:
+        ttk.Label(content, name="packet_context", text=packet_context, wraplength=430, justify=tk.LEFT).grid(
+            row=0, column=0, sticky="ew", pady=(0, 8),
+        )
+        message_row = 1
+    content.rowconfigure(message_row, weight=1)
     messages = ttk.Notebook(content, name="messages", takefocus=True)
-    messages.grid(row=0, column=0, sticky="nsew")
+    messages.grid(row=message_row, column=0, sticky="nsew")
     messages.enable_traversal()
 
     for direction, summary, message, truncated in (
@@ -97,12 +103,15 @@ def open_message_inspector(
         return "break"
 
     base64_button = ttk.Button(content, name="base64", text=tr("base64_open"), command=open_base64)
-    base64_button.grid(row=1, column=0, sticky="w", pady=(8, 0))
-    ttk.Button(content, name="close", text=tr("close"), command=close).grid(
-        row=1, column=0, sticky="e", pady=(8, 0),
+    base64_button.grid(row=message_row + 1, column=0, sticky="w", pady=(8, 0))
+    close_key = "tcp_http_back" if packet_context is not None else "close"
+    ttk.Button(content, name="close", text=tr(close_key), command=close).grid(
+        row=message_row + 1, column=0, sticky="e", pady=(8, 0),
     )
     window.protocol("WM_DELETE_WINDOW", close)
     window.bind("<Escape>", close)
+    if packet_context is not None:
+        window.grab_set()
     messages.focus_set()
 
 

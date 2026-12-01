@@ -18,7 +18,13 @@ Select an HTTP exchange with saved client socket information and choose **View �
 
 A single observation opens its frame in the exact import, section and interface, with the two-direction pair filter applied. This is a candidate based on endpoints and time. Zero observations produce a missing-match message. For multiple observations, including repeated SYN packets, choose a candidate by frame, section, interface and time, then select **Open Frame**. The list shows up to nine candidates in timestamp and frame order. The result uses stored packet metadata. To reconstruct bytes, select **Reconstruct stream…** and supply the original capture or a byte-identical copy.
 
-Choose **Back to HTTP** to restore the originating HTTP search, filters and page. WireSift restores the selection and keyboard focus when the exchange is still in those results. This workflow covers the client-to-listener socket recorded by the Python or Rust HTTP capture engine. Earlier exchanges remain readable and show when socket data is unavailable. Schema 7 adds the optional socket fields and the opening lookup index to plaintext and encrypted projects in a single migration. Use a schema 7-capable build to reopen upgraded projects.
+Choose **Back to HTTP** to restore the originating HTTP search, filters and page. WireSift restores the selection and keyboard focus when the exchange is still in those results. This workflow covers the client-to-listener socket recorded by the Python or Rust HTTP capture engine. Earlier exchanges remain readable and show when socket data is unavailable. Schema 7 added the optional socket fields and the packet opening lookup index. Schema 8 adds the index for looking up HTTP candidates from an archived opening. Plaintext and encrypted projects migrate in a transaction. Use a schema 8-capable build to reopen upgraded projects.
+
+## Find HTTP from an archived TCP opening
+
+In **Packet Captures**, select a timestamped opening SYN from the client to the WireSift listener and choose **Find HTTP Exchanges…**. Use an archive that shares the WireSift host clock. WireSift looks in the open project for the exact directional endpoints, with accept times from 100 ms before to two seconds after the selected frame.
+
+A single candidate opens the saved HTTP request and response. For multiple candidates, the chooser shows up to nine exchange IDs and accept timestamps in time and ID order. Select a row and choose **Open Exchange** or press Enter. The inspector identifies the HTTP exchange and the TCP frame and labels their association as a candidate. If the search yields no candidate, the selected frame stays in place. Choose **Back to Packets**, press Escape or close the inspector to return to the same source, filters and frame. If an import finishes while the chooser or inspector is open, its source becomes available through **Newer** without moving the current frame.
 
 ## Archived TCP reconstruction
 
