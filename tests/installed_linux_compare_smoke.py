@@ -49,29 +49,32 @@ def menu_entry(send, menu, label: str) -> int:
     raise AssertionError(f"Menu entry {label!r} is missing")
 
 
-def verify_comparison(process, send, fixture: Path) -> None:
-    wait_for(process, lambda: int(send("winfo", "viewable", ".")), "the installed desktop window")
+def view_menu(send):
     menu = send(".", "cget", "-menu")
-    view = send(menu, "entrycget", menu_entry(send, menu, ENGLISH["view"]), "-menu")
+    return send(menu, "entrycget", menu_entry(send, menu, ENGLISH["view"]), "-menu")
+
+
+def select_exchange(send, view, query: str, expected_id: str):
     find = menu_entry(send, view, ENGLISH["find_history"])
+    send("focus", "-force", ".")
+    send(view, "invoke", find)
+    entry = send("focus")
+    assert send("winfo", "class", entry) == "TEntry"
+    send(entry, "delete", 0, "end")
+    send(entry, "insert", 0, query)
+    send("event", "generate", entry, "<Return>")
+    history = send("focus")
+    assert send("winfo", "class", history) == "Treeview"
+    assert str(send(history, "selection")) == expected_id
+    return history
 
-    def select_exchange(query: str, expected_id: str):
-        send("focus", "-force", ".")
-        send(view, "invoke", find)
-        entry = send("focus")
-        assert send("winfo", "class", entry) == "TEntry"
-        send(entry, "delete", 0, "end")
-        send(entry, "insert", 0, query)
-        send("event", "generate", entry, "<Return>")
-        history = send("focus")
-        assert send("winfo", "class", history) == "Treeview"
-        assert str(send(history, "selection")) == expected_id
-        return history
 
-    select_exchange("compare-before", "1")
+def verify_comparison(process, send, fixture: Path) -> None:
+    view = view_menu(send)
+    select_exchange(send, view, "compare-before", "1")
     baseline = menu_entry(send, view, ENGLISH["compare_set_baseline"])
     send(view, "invoke", baseline)
-    history = select_exchange("compare-after", "2")
+    history = select_exchange(send, view, "compare-after", "2")
     compare = menu_entry(send, view, ENGLISH["compare_with_id"].format(id="1"))
     assert send(view, "entrycget", compare, "-state") == "normal"
     send(view, "invoke", compare)
@@ -96,17 +99,14 @@ def verify_comparison(process, send, fixture: Path) -> None:
     send("event", "generate", tabs, "<Escape>")
     wait_for(process, lambda: not int(send("winfo", "exists", window)), "comparison to close")
     assert send("focus") == history and str(send(history, "selection")) == "2"
-    send("event", "generate", ".", "<Control-w>", "-when", "tail")
-    assert process.wait(timeout=TIMEOUT) == 0
 
-
-def main() -> None:
+def run_installed_smoke(fixture_name: str, make_project, check_desktop) -> None:
     if not os.environ.get("DISPLAY") or not os.environ.get("XAUTHORITY"):
         raise SystemExit("Run this smoke under a private xvfb-run -a display.")
-    with TemporaryDirectory(prefix="wiresift-compare-install-") as temporary:
+    with TemporaryDirectory(prefix="wiresift-desktop-install-") as temporary:
         directory = Path(temporary)
-        fixture = directory / "Synthetic comparison.wiresift"
-        write_fixture(fixture)
+        fixture = directory / fixture_name
+        make_project(fixture)
         original = fixture.read_bytes()
         config = directory / "config"
         preferences = config / "wiresift" / "preferences.json"
@@ -135,7 +135,14 @@ def main() -> None:
 
                 try:
                     receiver = wait_for(process, installed_application, "the installed X11 application")
-                    verify_comparison(process, lambda *command: call(receiver, *command), fixture)
+
+                    def send(*command):
+                        return call(receiver, *command)
+
+                    wait_for(process, lambda: int(send("winfo", "viewable", ".")), "the installed desktop window")
+                    check_desktop(process, send, fixture)
+                    send("event", "generate", ".", "<Control-w>", "-when", "tail")
+                    assert process.wait(timeout=TIMEOUT) == 0
                 finally:
                     if process.poll() is None:
                         process.terminate()
@@ -148,6 +155,10 @@ def main() -> None:
             probe.destroy()
 
         assert fixture.read_bytes() == original
+
+
+def main() -> None:
+    run_installed_smoke("Synthetic comparison.wiresift", write_fixture, verify_comparison)
     print("The installed WireSift compared both synthetic exchanges and closed without changing the project.")
 
 
