@@ -152,7 +152,9 @@ class WireSiftApp:
         self._view_menu.add_command(
             command=self._open_comparison, state="disabled", accelerator=comparison_modifier + "D",
         )
-        self._view_menu.add_command(command=self._preview_evidence, state="disabled")
+        self._view_menu.add_command(
+            command=self._preview_evidence, state="disabled", accelerator=comparison_modifier + "E",
+        )
         self._evidence_menu_index = self._view_menu.index(tk.END)
         for theme in ("light", "dark"):
             self._appearance_menu.add_radiobutton(value=theme, variable=self._theme, command=self._change_theme)
@@ -168,6 +170,7 @@ class WireSiftApp:
         self.root.bind(f"<{modifier}-f>", self._focus_search)
         self.root.bind(f"<{modifier}-Shift-B>", self._set_comparison_base)
         self.root.bind(f"<{modifier}-Shift-D>", self._open_comparison)
+        self.root.bind(f"<{modifier}-Shift-E>", self._preview_evidence)
         self._shortcut = "⌘" if sys.platform == "darwin" else "Ctrl+"
 
         shell = ttk.Frame(self.root, padding=(16, 12))
@@ -1239,24 +1242,25 @@ class WireSiftApp:
         )
         return "break"
 
-    def _preview_evidence(self) -> None:
+    def _preview_evidence(self, _event: tk.Event | None = None) -> str:
         project, selected = self._project, self._selected_http_exchange()
         if project is None or selected is None:
-            return
+            return "break"
         try:
             metrics = project.get_exchange_metrics(selected)
         except PROJECT_ERRORS:
             self._show_notice("history_error")
-            return
+            return "break"
         if metrics is None:
             self._show_notice("history_error")
-            return
+            return "break"
         if window := self.root.children.get("evidence_preview"):
             window.destroy()
         open_evidence_preview(
             self.root, selected, metrics, tr=partial(translate, self.language),
             on_close=lambda: self._return_to_history_selection(project, str(selected)),
         )
+        return "break"
 
     def _show_tls_details(self) -> None:
         selected = self.history.selection()

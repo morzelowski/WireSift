@@ -114,7 +114,7 @@ The **Language** menu offers English, Polish, German, French, and Brazilian Port
 
 ## Export reviewed exchange evidence
 
-Select a saved HTTP exchange and choose **View → Preview Exchange Evidence**. The preview shows the exact JSON for export. It includes a recognized method, status, duration in whole milliseconds, and recorded request and response body sizes. Missing or unsupported values appear as `null`. You can add a short note for this report, which starts blank and stays separate from the project annotation.
+Select a saved HTTP exchange and choose **View → Preview Exchange Evidence** or press `Ctrl+Shift+E` (`⌘⇧E` on macOS). The preview shows the exact JSON for export. It includes a recognized method, status, duration in whole milliseconds, and recorded request and response body sizes. Missing or unsupported values appear as `null`. You can add a short note for this report, which starts blank and stays separate from the project annotation.
 
 Choose **Save Evidence…** and enter a new JSON filename. The file is unencrypted and contains only the previewed fields. The original URL, headers, bodies and project notes stay in the project. WireSift preserves existing output files and returns focus to the selected exchange when you close the preview.
 

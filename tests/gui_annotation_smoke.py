@@ -108,7 +108,8 @@ def check_evidence_export(desktop: Desktop, path: Path, selected: str):
     desktop.root.focus_force()
     app.history.focus_set()
     desktop.until(lambda: desktop.root.focus_get() == app.history, "history owns focus before opening its View action")
-    menu.invoke(index)
+    modifier = "Command" if sys.platform == "darwin" else "Control"
+    app.history.event_generate(f"<{modifier}-Shift-E>")
     window = desktop.root.nametowidget("evidence_preview")
     desktop.until(window.winfo_viewable, "visible evidence preview")
     assert window.title() == app.tr("evidence_preview")

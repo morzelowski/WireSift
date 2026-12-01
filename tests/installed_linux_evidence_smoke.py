@@ -59,7 +59,8 @@ def verify_evidence(process, send, fixture: Path) -> None:
     history = select_exchange(send, view, "evidence-exchange", "1")
     evidence = menu_entry(send, view, ENGLISH["evidence_preview"])
     assert send(view, "entrycget", evidence, "-state") == "normal"
-    send(view, "invoke", evidence)
+    assert send(view, "entrycget", evidence, "-accelerator") == "Ctrl+Shift+E"
+    send("event", "generate", history, "<Control-Shift-E>")
 
     window = ".evidence_preview"
     wait_for(process, lambda: int(send("winfo", "viewable", window)), "the installed evidence preview")
