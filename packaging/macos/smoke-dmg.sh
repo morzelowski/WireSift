@@ -11,7 +11,7 @@ mkdir -p "$work/mounted" "$work/install/Applications"
 mounted=0
 detach_image() {
     local attempt
-    for attempt in 1 2 3 4 5; do
+    for ((attempt = 0; attempt < 5; attempt++)); do
         if hdiutil detach -quiet "$work/mounted"; then
             mounted=0
             return

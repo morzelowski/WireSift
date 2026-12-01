@@ -121,10 +121,12 @@ fi
 mkdir "$work/image"
 ditto "$app" "$work/image/WireSift.app"
 ln -s /Applications "$work/image/Applications"
-"$python" -VV > "$output_dir/macos-build-runtime.txt"
-"$python" -m pip freeze --all >> "$output_dir/macos-build-runtime.txt"
-sw_vers >> "$output_dir/macos-build-runtime.txt"
-git -C "$source_root" rev-parse HEAD >> "$output_dir/macos-build-runtime.txt"
+{
+    "$python" -VV
+    "$python" -m pip freeze --all
+    sw_vers
+    git -C "$source_root" rev-parse HEAD
+} > "$output_dir/macos-build-runtime.txt"
 (
     cd "$app/Contents"
     find Frameworks MacOS -type f -print | LC_ALL=C sort
