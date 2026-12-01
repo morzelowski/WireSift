@@ -1,6 +1,6 @@
 # HTTP loopback benchmark
 
-The Linux baseline measures the current capture-enabled HTTP/1.1 prototype against a direct connection to the same synthetic loopback origin. The [versioned harness](../benchmarks/run.py) records client errors and reconciles successful request IDs with the committed project rows. Burp Suite Professional was unavailable in this environment. A comparison against Burp and claims of a performance advantage remain unverified.
+The Linux baseline measures the current capture-enabled HTTP/1.1 prototype against a direct connection to the same synthetic loopback origin. The [versioned harness](../benchmarks/run.py) records client errors and reconciles successful request IDs with the committed project rows. A matched run against the licensed desktop comparator and evidence for a performance advantage remain pending.
 
 ## Reproduce
 
@@ -54,7 +54,7 @@ The separate 100 requests/s run used 2 seconds of warm-up and 20 measured second
 | Eight-hour soak at 100 transactions/s, p95 total RSS ≤ 384 MiB and ≤ 32 MiB growth between hours two and eight | Pending. The sample covers 20 seconds of engine RSS. |
 | Zero missing exchanges in the normal soak and accounted loss under overload | Pending. The baseline uses matched fixture IDs for loss measurement, with combined skip counters. |
 | Million-row search and timed UI workflows | Pending. |
-| Burp comparison, TCP throughput, macOS and Windows | Pending matched comparative and platform runs. |
+| External comparison, TCP throughput, macOS and Windows | Pending matched comparative and platform runs. |
 
 ## Recheck with batched HTTP persistence
 
@@ -90,7 +90,7 @@ Server counters include warm-up. The client failure and missing-ID counts cover 
 
 The batched engine completed 2,000/2,000 at 100 requests/s and persisted 2,000 measured rows. Across 20 samples in 20 seconds, engine RSS p95 was 22.75 MiB, compared with 22.56 MiB in the original short run. Peak batched engine RSS was 22.75 MiB.
 
-The runs compare two WireSift commits on a shared executor. Host scheduling, short windows and the schema change limit attribution to batching alone. The registered latency scenario requires connection reuse and longer timing. Eight-hour soak, full-app RSS, TCP throughput, macOS and Windows measurements, and a matched Burp Suite Professional comparison remain pending.
+The runs compare two WireSift commits on a shared executor. Host scheduling, short windows and the schema change limit attribution to batching alone. The registered latency scenario requires connection reuse and longer timing. Eight-hour soak, full-app RSS, TCP throughput, macOS and Windows measurements, and a matched external comparison remain pending.
 
 ## Bounded listener worker pool
 
@@ -104,7 +104,7 @@ The third run uses `9d0d1009a3c3e3d69d81df0d2f80c41909f654cc` in a clean checkou
 
 Compared with the batched-writer run, proxy throughput increased from 27.88–56.28 MiB/s to 76.30–82.53 MiB/s. Measured client errors fell from 22,420 to 837. All 11,988 successful responses in the previous run persisted. In the fixed-pool run, 8,230 of 19,307 successful measured responses missed persistence, with zero duplicates. Listener and queue counters include warm-up.
 
-At 250 requests/s all 6,000 exchanges persisted with zero errors and drops. Added median latency ranged from 0.288 to 0.427 ms, added p95 from 0.126 to 1.195 ms, and paired p99 differences from −11.912 to +2.197 ms. The short 20-second engine RSS p95 and peak were both 23.73 MiB. The comparison uses a shared executor and short windows. The recurring-load target, persistence under saturation, long-running memory and Burp comparison remain open.
+At 250 requests/s all 6,000 exchanges persisted with zero errors and drops. Added median latency ranged from 0.288 to 0.427 ms, added p95 from 0.126 to 1.195 ms, and paired p99 differences from −11.912 to +2.197 ms. The short 20-second engine RSS p95 and peak were both 23.73 MiB. The comparison uses a shared executor and short windows. The recurring-load target, persistence under saturation, long-running memory and the matched external comparison remain open.
 
 ## Coalesced HTTP writes
 
@@ -118,7 +118,7 @@ Run `865eaaf626ed97fcf9e9dc0464abbf371b7c8dd2` repeats the baseline for `9d0d100
 
 The measured share of successful responses missing from storage moved from 8,230/19,307 (42.6%) to 0/19,205 (0.0%). Client failures moved from 837 to 726. The coalesced run reported 0 duplicate measured rows and 0 writer failures. Drop counters include warm-up, and missing rows use only the measured interval.
 
-At 250 requests/s the coalesced run persisted 6,000 of 6,000 successful responses with 0 client errors. Added p50 ranged +0.417 to +0.488 ms, p95 +0.374 to +1.279 ms, and p99 -11.137 to +0.605 ms. The 20-second engine RSS p95/peak was 24.35/24.36 MiB. The shared executor, fresh connections, short durations and client failures leave the commercial throughput, latency, persistence and soak criteria open. No Burp Suite Professional comparison is available.
+At 250 requests/s the coalesced run persisted 6,000 of 6,000 successful responses with 0 client errors. Added p50 ranged +0.417 to +0.488 ms, p95 +0.374 to +1.279 ms, and p99 -11.137 to +0.605 ms. The 20-second engine RSS p95/peak was 24.35/24.36 MiB. The shared executor, fresh connections, short durations and client failures leave the commercial throughput, latency, persistence and soak criteria open. The matched external comparison is pending.
 
 ## Short macOS arm64 baseline
 
@@ -126,7 +126,7 @@ The same harness and `baseline` profile ran on an Apple Silicon workstation at `
 
 At 250 requests/s the app retained all 6,000 completed exchanges with zero client errors. Added paired p50 ranged from +0.101 to +0.365 ms, p95 from −2.250 to +0.490 ms and p99 from −9.801 to +0.547 ms. At 32 clients it retained all 18,321 completed exchanges, with 9,721 client errors and 4.2–52.7% of matched direct throughput. Generic `OSError` accounts for most proxy-path failures and 3,820 failures in two direct trials. The run cannot isolate the cause. The short 100 requests/s trial retained all 2,000 exchanges. The harness records no process RSS samples on this host.
 
-This is a WireSift development baseline. The large spread and error count leave the commercial throughput target open. The result made no comparison against Burp Suite Professional.
+This is a WireSift development baseline. The large spread and error count leave the commercial throughput target open. This run compared WireSift with the direct baseline.
 
 ## First Python and Rust comparison
 
@@ -140,4 +140,4 @@ The same Apple Silicon workstation ran the fresh-connection `baseline` profile o
 | Persisted successful exchanges at 250 requests/s | 6,000 / 6,000 | 6,000 / 6,000 |
 | Capture process RSS p95 over 20 seconds | 34.81 MiB | 34.66 MiB |
 
-At 32 clients, Python retained all 19,169 completed exchanges and Rust retained all 27,493. Both configurations had thousands of `EADDRNOTAVAIL` errors in direct and proxied trials. The unstable direct denominators make the saturated ratios unsuitable for ranking the engines. The short fixed-rate trials observed lower added latency for Rust under this fixture. Longer counterbalanced trials, connection reuse, the eight-hour soak, and the direct Burp Suite Professional comparison remain open.
+At 32 clients, Python retained all 19,169 completed exchanges and Rust retained all 27,493. Both configurations had thousands of `EADDRNOTAVAIL` errors in direct and proxied trials. The unstable direct denominators make the saturated ratios unsuitable for ranking the engines. The short fixed-rate trials observed lower added latency for Rust under this fixture. Longer counterbalanced trials, connection reuse, the eight-hour soak, and the matched external comparison remain open.
