@@ -60,6 +60,12 @@ The same desktop smokes exercise native detached previews. The HTTP trial keeps 
 The initial history pane filled most of the window, placing the body of a small response below the fold. The app now starts with more vertical space for the request and response panes and keeps the sash adjustable. Polish text rendered correctly in the distro Tk 8.6 window. Some glyphs displayed incorrectly in the available Tk 9.0.4 X11 runtime, so the Debian package and Linux GUI CI use distro Tk. The bookmark scenario verifies selection through language switches and restart. Search and transport selection of an identical application message await explicit connection links.
 
 
+### Installed detached HTTP previews
+
+The exact `b0d7595` base DEB ran `/usr/bin/wiresift` as an unprivileged user on private Xvfb in a network-disabled Ubuntu 24.04.5 amd64 container. The DEB SHA-256 `84b9c5e9101fe16f19b198f0592ea27ccec1f8c69d4058df919f1f15e4b7f32d` matched the published manifest. [Ubuntu artifact and manifest](https://github.com/morzelowski/WireSift/actions/runs/46701477936/artifacts/15516211975) · [Package job](https://github.com/morzelowski/WireSift/actions/runs/46701477936/job/142835899986)
+
+The request opened through **Detach**, followed two selected records and returned the current text and focus through **Dock Back**. The response opened through **View → Open Preview in Separate Window → Response** and followed the same records in reverse order. **Show** brought it back into focus, and Escape returned its current text and focus to the workspace. Redocking preserved the selected record. The installed process exited normally and the synthetic SQLite project bytes were identical after exit. This trial covered stored HTTP records. The live capture, TCP and reset checks ran in the source smokes.
+
 ## HTTPS and opaque TLS
 
 The [HTTPS origin checkpoint](https://github.com/morzelowski/WireSift/actions/runs/46538715424) passed verified local HTTPS capture, certificate failure feedback and reopen on all three hosted systems. The unit fixtures also checked wrong CA, DNS and IP identity, and suppression of inherited TLS key logging.
