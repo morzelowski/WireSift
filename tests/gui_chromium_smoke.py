@@ -175,7 +175,10 @@ def record_project(path: Path, origin: str, executable: Path):
                     process.kill()
                     process.wait(timeout=3)
             try:
-                desktop.until(lambda: not browser.profile.exists(), "isolated browser profile cleanup", timeout=20)
+                desktop.until(
+                    lambda: browser not in app._browser_processes and not browser.profile.exists(),
+                    "isolated browser profile cleanup", timeout=20,
+                )
             except AssertionError as error:
                 tracked = browser in app._browser_processes
                 error.add_note(f"Browser exit code: {process.returncode}. Cleanup still tracked: {tracked}.")

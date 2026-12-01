@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+from time import monotonic
 
 from .proxy import _parse_origin
 
 
 _PROXY_KEYS = frozenset({"http_proxy", "https_proxy", "all_proxy", "no_proxy"})
+_PROFILE_QUIET_SECONDS = 2.0
 
 
 def _proxy_address(port: int) -> str:
@@ -49,10 +51,11 @@ def launch_client(executable: Path, arguments: Sequence[str], proxy_port: int) -
     return subprocess.Popen([str(path), *arguments], env=_client_environment(address), shell=False, close_fds=True)
 
 
-@dataclass(frozen=True)
+@dataclass
 class BrowserLaunch:
     process: subprocess.Popen[bytes]
     _directory: tempfile.TemporaryDirectory[str]
+    _profile_absent_since: float | None = field(init=False, default=None)
 
     @property
     def profile(self) -> Path:
@@ -62,11 +65,19 @@ class BrowserLaunch:
         return self.process.poll()
 
     def clean_up(self) -> bool:
-        """Remove this launch's profile once its process has exited."""
+        """Remove the exited browser's profile and wait for helper writes to settle."""
         if self.poll() is None:
             return False
-        self._directory.cleanup()
-        return not self.profile.exists()
+        profile = self.profile
+        if profile.exists():
+            self._profile_absent_since = None
+            self._directory.cleanup()
+            if profile.exists():
+                return False
+        now = monotonic()
+        if self._profile_absent_since is None:
+            self._profile_absent_since = now
+        return now - self._profile_absent_since >= _PROFILE_QUIET_SECONDS
 
 
 def launch_chromium(executable: Path, origin: str, proxy_port: int) -> BrowserLaunch:

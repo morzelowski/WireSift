@@ -142,8 +142,10 @@ class ClientLaunchTests(TestCase):
                 self.assertTrue(browser.profile.is_dir())
             finally:
                 browser_process.poll.return_value = 0
-                self.assertTrue(browser.clean_up())
-                self.assertTrue(browser.clean_up())
+                with patch("wiresift.client_launch.monotonic", side_effect=[0, 3]):
+                    self.assertFalse(browser.clean_up())
+                    self.assertFalse(browser.profile.exists())
+                    self.assertTrue(browser.clean_up())
             self.assertFalse(browser.profile.exists())
             browser_process.terminate.assert_not_called()
             browser_process.kill.assert_not_called()
@@ -170,9 +172,24 @@ class ClientLaunchTests(TestCase):
                     raise FileNotFoundError("nested fixture")
 
             with patch("os.unlink", side_effect=remove_nested_file):
-                self.assertTrue(browser.clean_up())
-            self.assertTrue(browser.clean_up())
+                self.assertFalse(browser.clean_up())
             self.assertFalse(browser.profile.exists())
+
+    def test_browser_cleanup_restarts_when_a_helper_recreates_the_profile(self):
+        with (
+            patch("wiresift.client_launch.subprocess.Popen") as spawn,
+            patch("wiresift.client_launch.monotonic", side_effect=[0, 1, 2, 4]),
+        ):
+            spawn.return_value.poll.return_value = 0
+            browser = launch_chromium(Path(sys.executable), "http://localhost:8000", 43210)
+            self.assertFalse(browser.clean_up())
+            self.assertFalse(browser.profile.exists())
+            browser.profile.mkdir()
+            (browser.profile / "late-write").write_text("synthetic browser fixture")
+            self.assertFalse(browser.clean_up())
+            self.assertFalse(browser.profile.exists())
+            self.assertFalse(browser.clean_up())
+            self.assertTrue(browser.clean_up())
 
     def test_browser_removes_its_profile_on_spawn_failure(self):
         with tempfile.TemporaryDirectory(prefix="wiresift-browser-test-") as temporary:
