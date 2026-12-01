@@ -15,7 +15,6 @@ from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from tkinter import filedialog, font, ttk
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 from .capture import CaptureSession, CaptureStatus, HttpListenerConfig
@@ -55,13 +54,12 @@ from .project_unlock_ui import request_passphrase
 from .proxy import DEFAULT_HTTP_BIND_HOST, TrustAnchorError
 from .proxy_preferences import load_http_listener_settings, save_http_listener_settings
 from .proxy_settings_ui import ProxySettingsPanel
-from .resource_map import HttpResourcePage
+from .resource_map import HttpResourcePage, history_address
 from .resource_map_ui import ResourceMapPanel
 from .traffic_preview import RestoredPreviewFocus, TrafficPreview
 
 PAGE_SIZE = 200
 PROJECT_SUFFIX = ".wiresift"
-HISTORY_URL_CHARS = 8192
 HISTORY_METHOD_CHARS = 256
 COLUMNS = (
     "id", "history_host", "method", "history_path", "status", "history_size", "duration", "time", "bookmark", "url",
@@ -72,25 +70,6 @@ _TARGET_WORKSPACE = 3
 _HTTP_MESSAGES_MIN_WIDTH = 420
 _HTTP_DETAILS_MIN_WIDTH = 230
 _WORKSPACES = ((_TARGET_WORKSPACE, "target_workspace"), (0, "proxy_settings_section"), (1, "relay_tab"), (2, "settings"))
-
-
-def _history_address(url: object) -> tuple[str, str, str]:
-    if not isinstance(url, str):
-        return "", "—", ""
-    bounded = url[:HISTORY_URL_CHARS]
-    ellipsis = "…" if len(url) > len(bounded) else ""
-    display_url = visible_text(bounded, multiline=False) + ellipsis
-    try:
-        address = urlsplit(bounded)
-    except ValueError:
-        return "", display_url, display_url
-    if not address.netloc:
-        return "", display_url, display_url
-    host = address.netloc.rsplit("@", 1)[-1]
-    target = address.path or "/"
-    if "?" in bounded.partition("#")[0]:
-        target += "?" + address.query
-    return visible_text(host, multiline=False), visible_text(target, multiline=False) + ellipsis, display_url
 
 
 @dataclass(frozen=True, slots=True)
@@ -1848,7 +1827,7 @@ class WireSiftApp:
                 outcome = self.tr(f"relay_{row.outcome}") if row.outcome in RELAY_OUTCOMES else row.outcome
                 values = (timestamp, row.client_endpoint, row.upstream_endpoint, outcome, duration)
             else:
-                host, target, url = _history_address(row.url)
+                host, target, url = history_address(row.url)
                 method = "—"
                 if isinstance(row.method, str):
                     method = visible_text(row.method[:HISTORY_METHOD_CHARS], multiline=False)

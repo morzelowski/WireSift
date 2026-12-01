@@ -1,0 +1,170 @@
+"""Read a bounded view of a project explicitly chosen in the desktop file dialog."""
+
+from contextlib import closing
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sys
+
+from .message_preview import inline_http_message_text, visible_text
+from .model import HttpMessagePreview
+from .project import (
+    ENCRYPTED_PROJECT_SUFFIX, PROJECT_ERRORS, Project, ProjectBusyError, ProjectFormatError, closed_project_signature,
+)
+from .resource_map import history_address
+
+_PAGE_SIZE = 50
+_QUERY_LIMIT = 256
+_COMMAND_BYTES = 4096
+_REPLY_BYTES = 512 * 1024
+_SQLITE_ID_MAX = 2**63 - 1
+_JS_INTEGER_MAX = 2**53 - 1
+_HEADER_COUNT = 20
+_HEADER_VALUE_LENGTH = 512
+_BODY_BYTES = 4096
+_RENDERED_TEXT = 16000
+
+
+def _clip(text: object, limit: int) -> str:
+    if not isinstance(text, str):
+        return ""
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _id(value: object) -> int:
+    if not isinstance(value, str) or not 1 <= len(value) <= 19 or not value.isascii() or not value.isdecimal():
+        raise ValueError("Invalid exchange ID")
+    parsed = int(value)
+    if not 1 <= parsed <= _SQLITE_ID_MAX or str(parsed) != value:
+        raise ValueError("Invalid exchange ID")
+    return parsed
+
+
+def _count(value: object) -> int | None:
+    return value if type(value) is int and 0 <= value <= _JS_INTEGER_MAX else None
+
+
+def _history(project: Project, path: Path, query: str, before: int | None) -> dict:
+    rows = project.history(query, before_id=before, limit=_PAGE_SIZE + 1)
+    visible = []
+    for row in rows[:_PAGE_SIZE]:
+        if type(row.status) is not int or not 100 <= row.status <= 599:
+            continue
+        host, target, _ = history_address(row.url, limit=1024)
+        duration = _count(row.duration_ns)
+        started = ""
+        if type(row.started_ns) is int and 0 <= row.started_ns <= _SQLITE_ID_MAX:
+            started = datetime.fromtimestamp(row.started_ns / 1e9, timezone.utc).isoformat(timespec="milliseconds")
+        visible.append({
+            "id": str(row.id), "method": visible_text(_clip(row.method, 80), multiline=False),
+            "host": host, "path": target, "status": row.status,
+            "bodyBytes": _count(row.response_bytes), "durationMs": None if duration is None else duration / 1e6,
+            "startedAt": started, "bookmarked": row.bookmarked,
+        })
+    next_before = str(rows[_PAGE_SIZE - 1].id) if len(rows) > _PAGE_SIZE else None
+    return {"ok": True, "project": visible_text(path.name, multiline=False), "rows": visible, "nextBefore": next_before}
+
+
+def _message(first_line: str, preview: HttpMessagePreview) -> dict:
+    headers = tuple(
+        (_clip(name, 128), _clip(value, _HEADER_VALUE_LENGTH)) for name, value in (preview.headers or ())[:_HEADER_COUNT]
+    )
+    body = preview.body[:_BODY_BYTES]
+    display = HttpMessagePreview(headers, body, preview.body_bytes)
+    result = {}
+    clipped = False
+    for mode in ("pretty", "raw", "hex"):
+        text = visible_text(inline_http_message_text(first_line, display, mode, lambda _key: ""))
+        clipped |= len(text) > _RENDERED_TEXT
+        result[mode] = _clip(text, _RENDERED_TEXT)
+    return {
+        **result,
+        "headers": [{"name": visible_text(name, multiline=False), "value": visible_text(value, multiline=False)}
+                    for name, value in headers],
+        "headersOmitted": preview.headers is None,
+        "previewTruncated": clipped or preview.body_bytes > len(body) or headers != (preview.headers or ()),
+        "bodyBytes": _count(preview.body_bytes),
+        "bodyPreviewBytes": len(body),
+    }
+
+
+def _selected_exchange(project: Project, exchange_id: int) -> dict:
+    exchange = project.get_exchange_preview(exchange_id)
+    if exchange is None:
+        return {"ok": False, "error": "not_found"}
+    method = visible_text(_clip(exchange.method, 80), multiline=False)
+    url = visible_text(_clip(exchange.url, 1024), multiline=False)
+    if type(exchange.status) is not int or not 100 <= exchange.status <= 599:
+        return {"ok": False, "error": "project_read_failed"}
+    return {
+        "ok": True, "id": str(exchange_id), "method": method, "url": url, "status": exchange.status,
+        "request": _message(f"{method} {url}", exchange.request),
+        "response": _message(f"HTTP {exchange.status}", exchange.response),
+    }
+
+
+def read_project(path: Path, command: object, *, expected_stamp: str | None = None) -> dict:
+    if not isinstance(command, dict):
+        return {"ok": False, "error": "invalid_request"}
+    action = command.get("action")
+    query = command.get("query", "")
+    cursor = command.get("before")
+    if action not in ("open", "history", "message") or not isinstance(query, str) or len(query) > _QUERY_LIMIT:
+        return {"ok": False, "error": "invalid_request"}
+    try:
+        before = None if cursor is None else _id(cursor)
+        exchange_id = _id(command.get("id")) if action == "message" else None
+    except ValueError:
+        return {"ok": False, "error": "invalid_request"}
+    if path.suffix.casefold() == ENCRYPTED_PROJECT_SUFFIX:
+        return {"ok": False, "error": "encrypted_project"}
+    if not path.is_absolute() or path.suffix.casefold() != ".wiresift":
+        return {"ok": False, "error": "unsupported_project"}
+    try:
+        path = path.resolve(strict=True)
+        before_read = closed_project_signature(path)
+        stamp = ":".join(map(str, before_read))
+        if expected_stamp is not None and expected_stamp != stamp:
+            return {"ok": False, "error": "project_changed"}
+        with closing(Project(path, create=False, read_only=True)) as project:
+            if exchange_id is None:
+                result = _history(project, path, query, before)
+            else:
+                result = _selected_exchange(project, exchange_id)
+        if closed_project_signature(path) != before_read:
+            return {"ok": False, "error": "project_changed"}
+        if action == "open":
+            result["_projectStamp"] = stamp
+        return result
+    except FileNotFoundError:
+        return {"ok": False, "error": "project_changed" if expected_stamp else "unsupported_project"}
+    except ProjectBusyError:
+        return {"ok": False, "error": "project_busy"}
+    except ProjectFormatError:
+        return {"ok": False, "error": "unsupported_project"}
+    except (*PROJECT_ERRORS, TypeError, RecursionError, OverflowError):
+        return {"ok": False, "error": "project_read_failed"}
+
+
+def main() -> None:
+    reply = {"ok": False, "error": "invalid_request"}
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "--desktop-project-read":
+        input_bytes = sys.stdin.buffer.read(_COMMAND_BYTES + 1)
+        if len(input_bytes) <= _COMMAND_BYTES:
+            try:
+                command = json.loads(input_bytes)
+            except (ValueError, RecursionError):
+                pass
+            else:
+                is_open = isinstance(command, dict) and command.get("action") == "open"
+                if is_open == (len(sys.argv) == 3):
+                    stamp = sys.argv[3] if len(sys.argv) == 4 else None
+                    reply = read_project(Path(sys.argv[2]), command, expected_stamp=stamp)
+    data = json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(data) + 1 > _REPLY_BYTES:
+        data = b'{"ok":false,"error":"project_read_failed"}'
+    sys.stdout.buffer.write(data + b"\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+import stat
 from collections.abc import Sequence
 from ipaddress import ip_address
 from itertools import chain
@@ -83,6 +84,23 @@ class ProjectFormatError(ValueError):
     """The file does not use a supported WireSift project format."""
 
 
+class ProjectBusyError(OSError):
+    """The selected project needs its normal writer to finish and close."""
+
+
+def closed_project_signature(path: Path) -> tuple[int, int, int, int, int]:
+    metadata = path.stat()
+    if not stat.S_ISREG(metadata.st_mode):
+        raise ProjectFormatError("The project is not a regular file")
+    for suffix in ("-wal", "-shm", "-journal"):
+        try:
+            path.with_name(path.name + suffix).lstat()
+        except FileNotFoundError:
+            continue
+        raise ProjectBusyError("Close the selected project before opening the preview")
+    return metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns
+
+
 class HistoryFilterConflict(ValueError):
     """A saved filter already uses this name."""
 
@@ -124,8 +142,16 @@ def _project_version(db) -> int:
 class Project:
     """A thread-owned connection to a persistent capture project."""
 
-    def __init__(self, path: Path, *, create: bool = True, password: str | None = None) -> None:
-        path = Path(path).absolute()
+    def __init__(
+        self, path: Path, *, create: bool = True, password: str | None = None, read_only: bool = False,
+    ) -> None:
+        if create and read_only:
+            raise ValueError("A read-only project must already exist")
+        path = Path(path).resolve(strict=True) if read_only else Path(path).absolute()
+        if read_only and path.suffix.casefold() == ENCRYPTED_PROJECT_SUFFIX:
+            raise ProjectFormatError("Encrypted projects need the regular workspace")
+        if read_only:
+            closed_project_signature(path)
         backend, phrase = _project_backend(path, password)
         self.encrypted = phrase is not None
 
@@ -139,7 +165,9 @@ class Project:
                 os.close(descriptor)
                 created = True
 
-        self._db = backend.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=1.0)
+        # Immutable reads of a closed snapshot avoid creating WAL/SHM sidecars.
+        options = "mode=ro&immutable=1" if read_only else "mode=rw"
+        self._db = backend.connect(f"{path.as_uri()}?{options}", uri=True, timeout=1.0)
         self.packet_archive = PacketArchive(self._db)
         try:
             if phrase is not None:
@@ -147,14 +175,22 @@ class Project:
             self._db.row_factory = backend.Row
             self._db.execute("PRAGMA trusted_schema = OFF")
             self._db.execute("PRAGMA foreign_keys = ON")
-            self._db.execute("PRAGMA synchronous = FULL")
-            if created:
-                self._initialize()
-            else:
+            if read_only:
+                self._db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2 * 1024 * 1024)
+                self._db.execute("PRAGMA query_only = ON")
+                if _project_version(self._db) != SCHEMA_VERSION:
+                    raise ProjectFormatError("Open this project in the desktop workspace to update it")
                 self._open_existing()
-            journal_mode = self._db.execute("PRAGMA journal_mode = WAL").fetchone()[0]
-            if journal_mode != "wal":
-                raise sqlite3.OperationalError("Could not enable the project write-ahead log")
+                self._validate_resource_table()
+            else:
+                self._db.execute("PRAGMA synchronous = FULL")
+                if created:
+                    self._initialize()
+                else:
+                    self._open_existing()
+                journal_mode = self._db.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+                if journal_mode != "wal":
+                    raise sqlite3.OperationalError("Could not enable the project write-ahead log")
             self._text_encoding = self._db.execute("PRAGMA encoding").fetchone()[0]
             self._db.create_function("casefold", 1, str.casefold, deterministic=True)
         except BaseException:

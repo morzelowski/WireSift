@@ -24,3 +24,15 @@ The build produces a read-only DMG with `WireSift.app` and a Finder shortcut to 
 - The bundle contains the exact upstream CPython license and Tcl/Tk notices collected by `prepare-notices.py`. Tcl and Tk each publish `license.terms` for their tagged source release. The generator also records the SQLite dedication and includes the exact OpenSSL 3 license when the build runtime uses that library. The bundle preserves the copyright of WireSift's respective authors. [CPython license](https://docs.python.org/3.13/license.html) · [Tcl/Tk license](https://www.tcl-lang.org/software/tcltk/license.html) · [OpenSSL license](https://openssl-library.org/source/license/) · [SQLite public-domain dedication](https://sqlite.org/copyright.html)
 - Review `macos-library-links.txt`, `macos-bundle-contents.txt` and `macos-python-contents.txt` against the notices before commercial distribution. Review any redistributable libraries added by the runner's Python build and any packaged third-party Python modules. Capture the precise runner image and the digest from `macos-SHA256SUMS` with the test results.
 - Developer ID Application signing, hardened runtime, notarization and stapling require the owner's signing and Apple notary credentials. Exercise Gatekeeper on a separately downloaded artifact before a public release. The prototype smoke uses a locally built artifact and directly launches each bundle's executable. [Apple distribution packaging](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution) · [Apple notarization requirements](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+
+## HTML desktop preview
+
+Build the HTML preview on Apple Silicon with macOS 13 or later, Xcode Command Line Tools, CPython and the locked build wheels. The preview has a native file chooser and uses system WebKit to show the packaged interface. Its bridge reads closed, unencrypted `.wiresift` projects in the current format, including paged HTTP history and message views. Close any other WireSift window using the project before opening it in the preview. The app bundle contains a separate read-only project runtime. Keep the normal WireSift build for recording traffic, encrypted projects, older formats and MCP.
+
+```bash
+bash packaging/macos/build-html-app.sh . 0.1.0 dist/html "$notices"
+python3 packaging/macos/smoke-app.py 'dist/html/WireSift HTML.app'
+python3 packaging/macos/smoke-html-app.py 'dist/html/WireSift HTML.app'
+```
+
+The app bundles the same pinned Python build tools and comes with an ad-hoc signature. The build checks that its Python runtime archive excludes Tk and provides a separate DMG and SHA-256 manifest. The web view serves the fixed bundled assets under a private scheme and the renderer can call only the local history bridge.

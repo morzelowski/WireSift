@@ -4,25 +4,14 @@ from __future__ import annotations
 
 import base64
 import binascii
-import json
-import re
 import tkinter as tk
 from collections.abc import Callable
 from tkinter import ttk
 
 from .l10n import number
+from .message_preview import _preview_bytes, inline_http_message_text, recorded_header_text, visible_text
 from .model import HttpExchangePreview, HttpMessagePreview
 from .pane_layout import bind_splitter
-
-
-_JSON_TOKENS = re.compile(r'"(?:\\.|[^"\\])*"|[{}\[\],:]|[^\s{}\[\],:"]+')
-_PRETTY_DEPTH_LIMIT = 40
-_PRETTY_TEXT_LIMIT = 64 * 1024
-
-
-def visible_text(text: str, *, multiline: bool = True) -> str:
-    whitespace = "\n\t" if multiline else ""
-    return "".join(char if char.isprintable() or char in whitespace else f"\\u{ord(char):04x}" for char in text)
 
 
 def set_preview_text(widget: tk.Text, text: str) -> None:
@@ -30,15 +19,6 @@ def set_preview_text(widget: tk.Text, text: str) -> None:
     widget.delete("1.0", "end")
     widget.insert("1.0", visible_text(text))
     widget.configure(state="disabled")
-
-
-def recorded_header_text(headers: tuple[tuple[str, str], ...] | None, tr: Callable[..., str]) -> str:
-    if headers is None:
-        return tr("message_headers_omitted")
-    return "\n".join(
-        f"{visible_text(name, multiline=False)}: {visible_text(value, multiline=False)}"
-        for name, value in headers
-    )
 
 
 def body_size_text(message: HttpMessagePreview, language: str, tr: Callable[..., str]) -> str:
@@ -55,75 +35,6 @@ def body_preview_text(
     if not message.body:
         return tr("inspect_empty") if message.body_bytes == 0 else body_size_text(message, language, tr)
     return _preview_bytes(message.body, as_hex=as_hex)
-
-
-def _preview_bytes(data: bytes, *, as_hex: bool, annotate_hex: bool = False) -> str:
-    if not as_hex:
-        return data.decode("utf-8", errors="backslashreplace")
-    lines = []
-    for offset in range(0, len(data), 16):
-        chunk = data[offset:offset + 16]
-        pairs = chunk.hex(" ")
-        if annotate_hex:
-            ascii_text = "".join(chr(byte) if 32 <= byte < 127 else "." for byte in chunk)
-            pairs = f"{offset:06x}  {pairs:<47}  {ascii_text}"
-        lines.append(pairs)
-    return "\n".join(lines)
-
-
-def _pretty_json(text: str) -> str | None:
-    try:
-        json.loads(text, parse_int=str, parse_float=str)
-    except (ValueError, RecursionError):
-        return None
-
-    # Whitespace is the only change. Keep keys, escapes and number spellings as recorded.
-    openers, closers = ("{", "["), ("}", "]")
-    depth = size = 0
-    previous = ""
-    parts = []
-    for token in _JSON_TOKENS.findall(text):
-        if token in ("NaN", "Infinity", "-Infinity"):
-            return None
-        prefix = ""
-        if token in closers:
-            depth -= 1
-            if previous not in openers:
-                prefix = "\n" + "  " * depth
-        elif previous in (*openers, ","):
-            prefix = "\n" + "  " * depth
-        elif previous == ":":
-            prefix = " "
-        if token in openers:
-            depth += 1
-            if depth > _PRETTY_DEPTH_LIMIT:
-                return None
-        size += len(prefix) + len(token)
-        if size > _PRETTY_TEXT_LIMIT:
-            return None
-        parts.append(prefix + token)
-        previous = token
-    return "".join(parts)
-
-
-def inline_http_message_text(
-    first_line: str, message: HttpMessagePreview, mode: str, tr: Callable[..., str],
-) -> str:
-    headers = recorded_header_text(message.headers, tr)
-    summary = f"{first_line}\n{headers}" if headers else first_line
-    if not message.body:
-        return summary
-    if mode == "pretty" and len(message.body) == message.body_bytes:
-        try:
-            text = message.body.decode("utf-8")
-        except UnicodeDecodeError:
-            text = None
-        if text is not None and (formatted := _pretty_json(text)) is not None:
-            return f"{summary}\n\n{formatted}"
-    body = _preview_bytes(message.body, as_hex=mode == "hex", annotate_hex=mode == "hex")
-    if mode == "hex":
-        body = f"{tr('msg_hex_body')}\n{body}"
-    return f"{summary}\n\n{body}"
 
 
 def open_message_inspector(

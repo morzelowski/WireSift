@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>WireSift</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="locales.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body data-theme="dark">
+  <header class="top">
+    <div class="product"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>WireSift</strong></div>
+    <button id="open-project" type="button" class="project-button" data-i18n="open">Open project…</button>
+    <span id="project-name" class="project-name" data-i18n="noProject">No project open</span>
+    <span class="spacer"></span>
+    <label class="picker"><span data-i18n="theme">Theme</span>
+      <select id="theme" data-aria="theme" aria-label="Theme"><option value="dark" data-i18n="dark">Dark violet</option><option value="light" data-i18n="light">Light violet</option><option value="graphite" data-i18n="graphite">Graphite</option></select>
+    </label>
+    <label class="picker"><span class="sr-only" data-i18n="language">Language</span>
+      <select id="locale" data-aria="language" aria-label="Language"><option value="en">English</option><option value="pl">Polski</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="pt-BR">Português (Brasil)</option></select>
+    </label>
+  </header>
+  <nav class="tools" data-aria="workspace" aria-label="Workspace"><span class="tool current" aria-current="page" data-i18n="proxy">Proxy</span></nav>
+  <main class="workspace">
+    <header class="subbar"><h1 data-i18n="history">HTTP history</h1></header>
+    <div class="toolbar">
+      <label class="search"><span class="sr-only" data-i18n="search">Search HTTP history</span>
+        <input id="search" type="search" autocomplete="off" data-placeholder="searchPlaceholder" placeholder="Search method, host, or path" disabled>
+      </label>
+      <span class="spacer"></span>
+      <output id="page-count" class="muted"></output>
+      <button id="newer" type="button" data-i18n="newer" disabled>Newer</button>
+      <button id="older" type="button" data-i18n="older" disabled>Older</button>
+      <button id="details-toggle" type="button" data-i18n="details" aria-pressed="true" aria-controls="details">Details</button>
+    </div>
+    <div id="work-area" class="split stack" data-split="history">
+      <section id="history-panel" class="surface history" data-aria="history" aria-label="HTTP history">
+        <div class="table-scroll" id="history-scroll" tabindex="0" data-aria="history" aria-label="HTTP history">
+          <table id="history" class="history-table">
+            <thead><tr>
+              <th scope="col">#</th><th scope="col" data-i18n="host">Host</th><th scope="col" data-i18n="method">Method</th>
+              <th scope="col" data-i18n="path">Path</th><th scope="col" data-i18n="status">Status</th>
+              <th scope="col" data-i18n="length">Length</th><th scope="col" data-i18n="duration">Duration</th><th scope="col" data-i18n="time">Time</th>
+              <th scope="col" data-i18n="bookmark">Bookmark</th>
+            </tr></thead>
+            <tbody id="history-rows"></tbody>
+          </table>
+          <p id="history-empty" class="empty" data-i18n="openPrompt">Open a WireSift project to inspect recorded exchanges.</p>
+        </div>
+      </section>
+      <div class="splitter" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="history-panel" data-aria="resizeHistory" aria-label="Resize history and messages"></div>
+      <div id="message-area" class="split detail-split" data-split="details">
+        <div id="message-pair" class="split editors" data-split="messages">
+          <section id="request-panel" class="surface editor" aria-labelledby="request-title">
+            <div class="panel-header"><h2 id="request-title" data-i18n="request">Request</h2><span class="spacer"></span><span id="request-size" class="muted"></span></div>
+            <div class="message-modes" data-side="request" role="group" data-aria="requestMode" aria-label="Request display mode">
+              <button type="button" data-mode="pretty" data-i18n="pretty" aria-pressed="true" disabled>Pretty</button>
+              <button type="button" data-mode="raw" data-i18n="raw" aria-pressed="false" disabled>Raw</button>
+              <button type="button" data-mode="hex" data-i18n="hex" aria-pressed="false" disabled>Hex</button>
+            </div>
+            <p id="request-notice" class="message-notice" hidden></p>
+            <pre id="request-message" tabindex="0" data-aria="request" aria-label="Request"></pre>
+          </section>
+          <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" data-aria="resizePair" aria-label="Resize request and response"></div>
+          <section id="response-panel" class="surface editor" aria-labelledby="response-title">
+            <div class="panel-header"><h2 id="response-title" data-i18n="response">Response</h2><span class="spacer"></span><span id="response-size" class="muted"></span></div>
+            <div class="message-modes" data-side="response" role="group" data-aria="responseMode" aria-label="Response display mode">
+              <button type="button" data-mode="pretty" data-i18n="pretty" aria-pressed="true" disabled>Pretty</button>
+              <button type="button" data-mode="raw" data-i18n="raw" aria-pressed="false" disabled>Raw</button>
+              <button type="button" data-mode="hex" data-i18n="hex" aria-pressed="false" disabled>Hex</button>
+            </div>
+            <p id="response-notice" class="message-notice" hidden></p>
+            <pre id="response-message" tabindex="0" data-aria="response" aria-label="Response"></pre>
+          </section>
+        </div>
+        <div class="splitter details-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="details" data-aria="resizeDetails" aria-label="Resize message details"></div>
+        <aside id="details" class="surface details" aria-labelledby="details-title">
+          <div class="panel-header"><h2 id="details-title" data-i18n="details">Details</h2><span class="spacer"></span>
+            <button type="button" class="dismiss" id="close-details" data-aria="hideDetails" aria-label="Hide details">×</button>
+          </div>
+          <div id="details-content" class="details-content"></div>
+        </aside>
+      </div>
+    </div>
+  </main>
+  <footer class="status-bar" role="status" aria-live="polite"><span id="status-indicator" class="status-indicator" aria-hidden="true"></span><span id="status-text"></span></footer>
+</body>
+</html>

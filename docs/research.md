@@ -126,6 +126,12 @@ The owner approved the interactive WireSift desktop prototype on December 1, 202
 
 The prototype has an Overview, Target, Proxy, request workbench, variants, sessions, Decoder, Comparer, TCP Relay, Packets, Activity, Organizer, Integrations and Settings. The [feature matrix](feature-matrix.md) records which outcomes have evidence from the running app.
 
+### Bundled HTML desktop migration
+
+The owner selected the approved HTML design for the desktop frontend. Package the interface with WireSift and render it inside the operating system window. Keep capture, project storage and MCP outside the renderer. The desktop bridge grants access to specific operations on the project the user picked with the operating system dialog. The macOS development milestone uses WKWebView and reads closed, current unencrypted projects in place without creating SQLite sidecars. The Tk build continues to provide the established product workflows during migration. [Apple WKWebView](https://developer.apple.com/documentation/webkit/wkwebview) · [macOS HTML build](../packaging/macos/README.md#html-desktop-preview)
+
+Tauri is a candidate for one cross-platform host. Its supported renderers are WKWebView on macOS, WebView2 on Windows and WebKitGTK on Linux. Verify minimum versions, installer prerequisites, keyboard and accessibility behavior and large-project performance on the installed applications before replacing the current launchers. [Tauri process model](https://v2.tauri.app/concept/process-model/)
+
 ### Native docking trial
 
 An isolated PySide6 Essentials 6.12.1 trial on macOS loaded a synthetic WireSift project with 192 HTTP exchanges and eight TCP connections through the existing project read APIs. The trial paged history and displayed stored details with five dockable panels. A native interaction detached the request panel into a separate window. Automated checks exercised resizing, redocking and restoring a saved layout in a second window, and verified that the project bytes remained intact. Manual separator dragging in the native window still needs verification. [Qt dock widgets](https://doc.qt.io/qt-6/qdockwidget.html) · [Qt layout state](https://doc.qt.io/qt-6/qmainwindow.html#saveState)

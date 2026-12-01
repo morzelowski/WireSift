@@ -1,0 +1,399 @@
+import AppKit
+import Darwin
+import UniformTypeIdentifiers
+import WebKit
+
+private let pageURL = URL(string: "wiresift://desktop/index.html")!
+private let responseLimit = 512 * 1024
+private let backendErrors: Set<String> = [
+    "unsupported_project", "encrypted_project", "invalid_request", "project_read_failed", "not_found", "project_busy", "project_changed",
+]
+
+private func failure(_ code: String) -> [String: Any] {
+    ["ok": false, "error": code]
+}
+
+private struct Request: Encodable, Sendable {
+    enum Action: String, Encodable, Sendable { case open, history, message }
+
+    let action: Action
+    var query: String?
+    var before: String?
+    var id: String?
+
+    init?(_ body: Any) {
+        guard let fields = body as? [String: Any],
+              let name = fields["action"] as? String, let action = Action(rawValue: name) else { return nil }
+        self.action = action
+        let keys = Set(fields.keys)
+        switch action {
+        case .open:
+            guard keys == ["action"] else { return nil }
+        case .history:
+            guard keys.isSubset(of: ["action", "query", "before"]) else { return nil }
+            if let value = fields["query"] {
+                guard let query = value as? String, query.unicodeScalars.count <= 256, !query.contains("\0") else { return nil }
+                self.query = query
+            }
+            if let value = fields["before"], !(value is NSNull) {
+                guard let before = Self.identifier(value) else { return nil }
+                self.before = before
+            }
+        case .message:
+            guard keys == ["action", "id"], let id = Self.identifier(fields["id"]) else { return nil }
+            self.id = id
+        }
+    }
+
+    private static func identifier(_ value: Any?) -> String? {
+        guard let value = value as? String, value.utf8.count <= 19,
+              let number = Int64(value), number > 0, String(number) == value else { return nil }
+        return value
+    }
+}
+
+private final class ProjectRead: @unchecked Sendable {
+    private let process = Process()
+    private let lock = NSLock()
+    private var cancelled = false
+    private let input = Pipe()
+    private let output = Pipe()
+    private let request: Request
+
+    init(runtime: URL, project: URL, stamp: String?, request: Request) {
+        self.request = request
+        process.executableURL = runtime
+        process.arguments = ["--desktop-project-read", project.path] + (stamp.map { [$0] } ?? [])
+        process.currentDirectoryURL = runtime.deletingLastPathComponent()
+        process.environment = ProcessInfo.processInfo.environment.filter { key, _ in
+            !key.hasPrefix("PYTHON") && !key.hasPrefix("DYLD_") && !key.hasPrefix("_PYI_")
+        }
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+    }
+
+    func cancel() {
+        lock.withLock {
+            cancelled = true
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        }
+    }
+
+    func run() -> Data? {
+        let deadline = DispatchTime.now() + .seconds(8)
+        let writer = input.fileHandleForWriting
+        let reader = output.fileHandleForReading
+        defer {
+            try? writer.close()
+            try? reader.close()
+        }
+        do {
+            let started = try lock.withLock {
+                guard !cancelled else { return false }
+                try process.run()
+                return true
+            }
+            guard started else { return nil }
+            defer {
+                if process.isRunning { cancel() }
+                process.waitUntilExit()
+            }
+            try writer.write(contentsOf: JSONEncoder().encode(request))
+            try writer.close()
+            guard let data = readResponse(reader, deadline: deadline) else { return nil }
+            while process.isRunning {
+                guard DispatchTime.now() < deadline else { return nil }
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            return process.terminationReason == .exit && process.terminationStatus == 0 ? data : nil
+        } catch {
+            return nil
+        }
+    }
+
+    private func readResponse(_ reader: FileHandle, deadline: DispatchTime) -> Data? {
+        var result = Data()
+        var descriptor = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        while true {
+            let now = DispatchTime.now().uptimeNanoseconds
+            let end = deadline.uptimeNanoseconds
+            guard now < end else { return nil }
+            let milliseconds = Int32((end - now + 999_999) / 1_000_000)
+            let ready = poll(&descriptor, 1, milliseconds)
+            if ready < 0 && errno == EINTR { continue }
+            guard ready > 0 else { return nil }
+            let count = read(descriptor.fd, &buffer, min(buffer.count, responseLimit + 1 - result.count))
+            if count == 0 { return result }
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0, result.count + count <= responseLimit else { return nil }
+            result.append(contentsOf: buffer.prefix(count))
+        }
+    }
+}
+
+@MainActor
+private final class DesktopResources: NSObject, WKURLSchemeHandler {
+    private static let types = [
+        "/index.html": "text/html", "/styles.css": "text/css",
+        "/app.js": "text/javascript", "/locales.js": "text/javascript",
+    ]
+    private static let policy = """
+        default-src 'none'; script-src wiresift:; style-src 'unsafe-inline' wiresift:;
+        img-src data: wiresift:; font-src wiresift:; connect-src 'none'; frame-src 'none';
+        object-src 'none'; base-uri 'none'; form-action 'none'
+        """.replacingOccurrences(of: "\n", with: " ")
+
+    private let root: URL
+
+    init(root: URL) {
+        self.root = root.resolvingSymlinksInPath()
+    }
+
+    func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
+        guard let url = task.request.url, url.scheme == "wiresift", url.host == "desktop",
+              url.port == nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              task.request.httpMethod == "GET", let mime = Self.types[url.path],
+              url.absoluteString == "wiresift://desktop" + url.path else {
+            task.didFailWithError(URLError(.unsupportedURL))
+            return
+        }
+        let asset = root.appendingPathComponent(String(url.path.dropFirst())).resolvingSymlinksInPath()
+        guard asset.deletingLastPathComponent() == root,
+              let data = try? Data(contentsOf: asset, options: .mappedIfSafe),
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [
+                "Content-Type": "\(mime); charset=UTF-8",
+                "Content-Security-Policy": Self.policy,
+                "X-Content-Type-Options": "nosniff",
+              ]) else {
+            task.didFailWithError(URLError(.fileDoesNotExist))
+            return
+        }
+        task.didReceive(response)
+        task.didReceive(data)
+        task.didFinish()
+    }
+
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+}
+
+private struct SelectedProject {
+    let url: URL
+    let stamp: String
+}
+
+private struct SelfTest {
+    let project: URL
+    let expectedError: String?
+}
+
+@MainActor
+private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
+    private let bundle = Bundle.main.bundleURL
+    private let selfTest: SelfTest?
+    private var window: NSWindow!
+    private var webView: WKWebView!
+    private var project: SelectedProject?
+    private var read: ProjectRead?
+    private var picking = false
+    private var testStarted = false
+    private var testSelectionUsed = false
+
+    init(selfTest: SelfTest?) {
+        self.selfTest = selfTest
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let resources = bundle.appendingPathComponent("Contents/Resources/Desktop", isDirectory: true)
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.setURLSchemeHandler(DesktopResources(root: resources), forURLScheme: "wiresift")
+        configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "wiresift")
+        webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.navigationDelegate = self
+
+        let visible = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1280, height: 840)
+        let size = NSSize(width: min(1240, visible.width - 24), height: min(800, visible.height - 50))
+        window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
+        window.title = "WireSift"
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 720, height: 480)
+        window.contentView = webView
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        let menu = NSMenu()
+        let appMenuItem = NSMenuItem()
+        appMenuItem.submenu = NSMenu()
+        appMenuItem.submenu?.addItem(withTitle: "Quit WireSift", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(appMenuItem)
+        NSApp.mainMenu = menu
+        if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+        webView.load(URLRequest(url: pageURL))
+
+        if selfTest != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(26)) { [weak self] in
+                self?.finishTest(false)
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        read?.cancel()
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "wiresift", contentWorld: .page)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        let allowed = action.targetFrame?.isMainFrame == true && action.request.url == pageURL
+        return allowed ? .allow : .cancel
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        if selfTest != nil { finishTest(false) }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let selfTest, !testStarted else { return }
+        testStarted = true
+        webView.callAsyncJavaScript("""
+            const bridge = window.webkit.messageHandlers.wiresift;
+            const noProject = await bridge.postMessage({action: 'history'});
+            if (noProject.ok || noProject.error !== 'no_project') return false;
+            const invalid = await bridge.postMessage({action: 'open', query: 'unexpected'});
+            if (invalid.ok || invalid.error !== 'invalid_request') return false;
+            if (expectedError) {
+                const opened = await bridge.postMessage({action: 'open'});
+                const history = await bridge.postMessage({action: 'history'});
+                return !opened.ok && opened.error === expectedError && history.error === 'no_project';
+            }
+            const find = (selector) => document.querySelector(selector);
+            const waitFor = async (test) => {
+                const until = performance.now() + 7000;
+                do {
+                    if (test()) return true;
+                    await new Promise(resolve => setTimeout(resolve, 25));
+                } while (performance.now() < until);
+                return false;
+            };
+            const open = find('#open-project');
+            const response = find('#response-message');
+            const hex = find('[data-side="response"] [data-mode="hex"]');
+            if (!open || !response || !hex) return false;
+            open.click();
+            if (!await waitFor(() => find('#history-rows tr'))) return false;
+            if (hex.disabled) find('#history-rows tr').click();
+            if (!await waitFor(() => !hex.disabled && response.textContent.trim())) return false;
+            const history = await bridge.postMessage({action: 'history', query: '', before: null});
+            const id = history.rows?.[0]?.id;
+            if (!history.ok || typeof id !== 'string') return false;
+            const message = await bridge.postMessage({action: 'message', id});
+            if (!message.ok || !message.response?.hex) return false;
+            hex.click();
+            return await waitFor(() => hex.getAttribute('aria-pressed') === 'true' &&
+                                       response.textContent === message.response.hex);
+            """, arguments: ["expectedError": selfTest.expectedError ?? ""], in: nil, in: .page) { [weak self] result in
+                guard let self else { return }
+                self.finishTest((try? result.get()) as? Bool == true)
+            }
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
+        guard message.webView === webView, message.frameInfo.isMainFrame,
+              message.frameInfo.request.url == pageURL, let request = Request(message.body) else {
+            return (failure("invalid_request"), nil)
+        }
+        guard read == nil, !picking else { return (failure("busy"), nil) }
+        if request.action == .open {
+            return (await open(request), nil)
+        }
+        guard let project else { return (failure("no_project"), nil) }
+        return (await respond(to: request, project: project.url, stamp: project.stamp), nil)
+    }
+
+    private func open(_ request: Request) async -> [String: Any] {
+        if let selfTest, !testSelectionUsed {
+            testSelectionUsed = true
+            return await respond(to: request, project: selfTest.project)
+        }
+        picking = true
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if let type = UTType(filenameExtension: "wiresift") { panel.allowedContentTypes = [type] }
+        let answer = await withCheckedContinuation { continuation in
+            panel.beginSheetModal(for: window) { response in
+                continuation.resume(returning: response)
+            }
+        }
+        picking = false
+        guard answer == .OK, let url = panel.url else { return ["ok": true, "cancelled": true] }
+        guard url.isFileURL, url.pathExtension.lowercased() == "wiresift" else { return failure("unsupported_project") }
+        return await respond(to: request, project: url.standardizedFileURL)
+    }
+
+    private func respond(to request: Request, project url: URL, stamp: String? = nil) async -> [String: Any] {
+        let runtime = bundle.appendingPathComponent("Contents/Helpers/WireSiftRuntime.app/Contents/MacOS/WireSift")
+        let job = ProjectRead(runtime: runtime, project: url, stamp: stamp, request: request)
+        read = job
+        let raw = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: job.run())
+            }
+        }
+        read = nil
+        guard let raw, var result = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any],
+              let success = result["ok"] as? Bool else { return failure("project_read_failed") }
+        guard success else {
+            let code = result["error"] as? String ?? ""
+            if code == "project_changed" && request.action != .open { project = nil }
+            return failure(backendErrors.contains(code) ? code : "project_read_failed")
+        }
+        let approvedStamp = result.removeValue(forKey: "_projectStamp") as? String
+        if request.action == .open {
+            guard let approvedStamp, !approvedStamp.isEmpty, approvedStamp.utf8.count <= 160 else {
+                return failure("project_read_failed")
+            }
+            project = SelectedProject(url: url, stamp: approvedStamp)
+        }
+        return result
+    }
+
+    private func finishTest(_ success: Bool) {
+        read?.cancel()
+        let message = success ? "The native WKWebView project bridge check passed.\n"
+                              : "The native WKWebView project bridge check failed.\n"
+        (success ? FileHandle.standardOutput : FileHandle.standardError).write(Data(message.utf8))
+        exit(success ? EXIT_SUCCESS : EXIT_FAILURE)
+    }
+}
+
+@MainActor
+private func main() {
+    let arguments = Array(CommandLine.arguments.dropFirst())
+    let selfTest: SelfTest?
+    if arguments.isEmpty {
+        selfTest = nil
+    } else if (arguments.count == 2 || arguments.count == 4), arguments[0] == "--self-test",
+              arguments[1].hasPrefix("/"),
+              arguments.count == 2 || (arguments[2] == "--expect-error" && backendErrors.contains(arguments[3])) {
+        selfTest = SelfTest(project: URL(fileURLWithPath: arguments[1]).standardizedFileURL,
+                            expectedError: arguments.count == 4 ? arguments[3] : nil)
+    } else {
+        FileHandle.standardError.write(Data("Usage: WireSift [--self-test PROJECT [--expect-error CODE]]\n".utf8))
+        exit(EXIT_FAILURE)
+    }
+
+    signal(SIGPIPE, SIG_IGN)
+    let app = NSApplication.shared
+    let delegate = DesktopApplication(selfTest: selfTest)
+    app.delegate = delegate
+    app.setActivationPolicy(.regular)
+    withExtendedLifetime(delegate) { app.run() }
+}
+
+MainActor.assumeIsolated { main() }

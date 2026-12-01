@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from ipaddress import IPv6Address
 from urllib.parse import urlsplit
 
+from .message_preview import visible_text
+
 HTTP_RESOURCE_PAGE_SIZE = 200
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _AUTHORITY_LIMIT = 512
@@ -76,3 +78,22 @@ def resource_observation(exchange_id: int, url: str, method: str, status: int) -
     except ValueError:
         return None
     return ResourceObservation(exchange_id, ResourceOrigin(parts.scheme, host, port), parts.path or "/", method, status)
+
+
+def history_address(url: object, *, limit: int = 8192) -> tuple[str, str, str]:
+    if not isinstance(url, str):
+        return "", "—", ""
+    bounded = url[:limit]
+    ellipsis = "…" if len(url) > len(bounded) else ""
+    display_url = visible_text(bounded, multiline=False) + ellipsis
+    try:
+        address = urlsplit(bounded)
+    except ValueError:
+        return "", display_url, display_url
+    if not address.netloc:
+        return "", display_url, display_url
+    host = address.netloc.rsplit("@", 1)[-1]
+    target = address.path or "/"
+    if "?" in bounded.partition("#")[0]:
+        target += "?" + address.query
+    return visible_text(host, multiline=False), visible_text(target, multiline=False) + ellipsis, display_url
