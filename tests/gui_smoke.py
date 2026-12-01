@@ -17,7 +17,7 @@ from tkinter import ttk
 
 from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
 from tests.http_fixture import SyntheticOrigin as SyntheticOrigin
-from wiresift.desktop_theme import PALETTES
+from wiresift.desktop_theme import INSPECTOR_SASH_THICKNESS, PALETTES
 from wiresift.l10n import number
 from wiresift.model import Annotation
 from wiresift.proxy import PREVIEW_LIMIT
@@ -272,6 +272,65 @@ def check_inspector_close(desktop: Desktop, window, row: str):
     assert history.focus() == row and history.selection() == (row,)
 
 
+def drag_inspector_sash(panes, distance, *, check_bounds=False):
+    x = panes.winfo_width() // 2
+    y = panes.sashpos(0) + 2
+    assert str(panes.identify(x, y)) == "0"
+    panes.event_generate("<Motion>", x=x, y=y)
+    assert panes.cget("cursor"), "The splitter did not show a resize cursor"
+    panes.event_generate("<ButtonPress-1>", x=x, y=y)
+    panes.event_generate("<B1-Motion>", x=x, y=y + distance)
+    if check_bounds:
+        panes.update_idletasks()
+        for path in ("headers.content", "body.content"):
+            preview = panes.nametowidget(path)
+            assert preview.winfo_viewable() and preview.winfo_height() >= preview.winfo_reqheight() // 2, path
+    panes.event_generate("<ButtonRelease-1>", x=x, y=y + distance)
+
+
+def check_inspector_resize(desktop: Desktop, page):
+    summary = page.nametowidget("summary")
+    panes = page.nametowidget("panes")
+    headers = panes.nametowidget("headers.content")
+    body = panes.nametowidget("body.content")
+    original_headers = headers.get("1.0", "end-1c")
+    original_body = body.get("1.0", "end-1c")
+    summary.focus_set()
+    desktop.until(lambda: desktop.root.focus_get() == summary, "message summary keyboard focus")
+    summary.event_generate("<Tab>")
+    desktop.until(
+        lambda: desktop.root.focus_get() == panes and panes.instate(("focus",)),
+        "message splitter keyboard focus",
+    )
+    assert panes.nametowidget("body").winfo_y() - panes.sashpos(0) == INSPECTOR_SASH_THICKNESS
+    header_height, body_height = headers.winfo_height(), body.winfo_height()
+    panes.event_generate("<Down>")
+    desktop.until(
+        lambda: headers.winfo_height() > header_height and body.winfo_height() < body_height,
+        "message splitter moved down with the keyboard",
+    )
+    panes.event_generate("<Up>")
+    desktop.until(
+        lambda: headers.winfo_height() == header_height and body.winfo_height() == body_height,
+        "message splitter moved back up with the keyboard",
+    )
+    drag_inspector_sash(panes, 16)
+    desktop.until(
+        lambda: headers.winfo_height() > header_height and body.winfo_height() < body_height,
+        "message splitter changed pane sizes by dragging",
+    )
+    assert desktop.root.focus_get() == panes
+
+    position = panes.sashpos(0)
+    for panel in (headers, body):
+        panel.focus_set()
+        desktop.until(lambda: desktop.root.focus_get() == panel, "message text keyboard focus")
+        panel.event_generate("<Down>")
+        assert panes.sashpos(0) == position, "A text navigation key resized the panes"
+    assert headers.get("1.0", "end-1c") == original_headers
+    assert body.get("1.0", "end-1c") == original_body
+
+
 def check_captured_inspector(desktop: Desktop, row: str):
     app = desktop.app
     window, messages, request, response = open_inspector(desktop, lambda: app._view_menu.invoke(1))
@@ -280,35 +339,51 @@ def check_captured_inspector(desktop: Desktop, row: str):
         app._appearance_menu.invoke(index % 2)
         palette = PALETTES[name]
         assert desktop.root.cget("background") == window.cget("background") == palette.canvas
-        assert app.response_text.cget("background") == request.nametowidget("body.content").cget("background") == palette.surface
+        assert app.response_text.cget("background") == request.nametowidget("panes.body.content").cget("background") == palette.surface
         assert style.lookup("Accent.TButton", "focuscolor", ("focus",)) == palette.accent_ink
         assert style.lookup("TCheckbutton", "indicatorforeground", ("selected",)) == palette.accent_ink
         assert style.lookup("TCombobox", "background", ("active",)) == palette.hover
         assert style.lookup("Treeview", "background", ("selected",)) == palette.accent
+        sash_style = f"{request.nametowidget('panes').cget('style')}.Horizontal.Sash"
+        grip_options = style.element_options("Sash.hgrip")
+        if "gripcount" in grip_options:
+            assert int(style.lookup(sash_style, "gripcount")) == 16
+            colors = (("bordercolor", palette.muted, palette.accent),
+                      ("lightcolor", palette.border, palette.accent_hover))
+        else:
+            assert "gripsize" in grip_options
+            assert int(style.lookup(sash_style, "gripsize")) == 32
+            colors = (("background", palette.muted, palette.accent),)
+        for option, normal, focused in colors:
+            assert option in grip_options
+            assert style.lookup(sash_style, option) == normal
+            assert style.lookup(sash_style, option, ("focus",)) == focused
         assert app.history.selection() == (row,)
     for page, direction, payload in ((request, "request", REQUEST_BODY), (response, "response", RESPONSE_BODY)):
         assert messages.tab(page, "text") == app.tr(direction)
         assert page.nametowidget("summary").instate(("readonly",))
-        assert page.nametowidget("headers.content").cget("state") == "disabled"
-        mode = page.nametowidget("body.mode")
+        assert page.nametowidget("panes.headers.content").cget("state") == "disabled"
+        mode = page.nametowidget("panes.body.mode")
         assert mode.instate(("readonly",)) and mode.current() == 0
         assert mode.cget("values") == (app.tr("message_text"), app.tr("message_hex"))
-        body = page.nametowidget("body.content")
+        body = page.nametowidget("panes.body.content")
         assert body.cget("state") == "disabled"
         assert body.get("1.0", "end-1c") == payload.decode()
         size = number(app.language, len(payload))
-        assert page.nametowidget("body.size").cget("text") == app.tr("inspect_size", shown=size, total=size)
+        assert page.nametowidget("panes.body.size").cget("text") == app.tr("inspect_size", shown=size, total=size)
     assert request.nametowidget("summary").get().startswith("POST ")
     assert request.nametowidget("summary").get().endswith(REQUEST_PATH)
-    assert "history-entry-4" in request.nametowidget("headers.content").get("1.0", "end")
+    assert "history-entry-4" in request.nametowidget("panes.headers.content").get("1.0", "end")
 
-    headers = request.nametowidget("headers.content")
+    check_inspector_resize(desktop, request)
+    headers = request.nametowidget("panes.headers.content")
     headers.focus_set()
     desktop.until(lambda: desktop.root.focus_get() == headers, "request headers have focus")
     headers.event_generate("<Control-Tab>")
     desktop.until(lambda: messages.select() == str(response), "response tab selected from headers by Ctrl+Tab")
     assert response.nametowidget("summary").get() == f"{app.tr('status')} 201"
-    body = response.nametowidget("body.content")
+    check_inspector_resize(desktop, response)
+    body = response.nametowidget("panes.body.content")
     body.focus_set()
     desktop.until(lambda: desktop.root.focus_get() == body, "response body has focus")
     body.event_generate("<Control-Shift-Tab>")
@@ -338,16 +413,16 @@ def check_binary_inspector(desktop: Desktop, source: str, path: Path):
     row = str(app._project.append(sample))
     desktop.search_with_keyboard("inspector-binary", app.history, matches=True)
     window, messages, request, response = open_inspector(desktop, lambda: app.history.event_generate("<Return>"))
-    headers = request.nametowidget("headers.content").get("1.0", "end-1c")
+    headers = request.nametowidget("panes.headers.content").get("1.0", "end-1c")
     assert [line.rstrip() for line in headers.splitlines()] == ["X-Repeat: first", "X-Repeat: second", "X-Empty:"]
-    assert request.nametowidget("body.size").cget("text") == app.tr(
+    assert request.nametowidget("panes.body.size").cget("text") == app.tr(
         "message_preview_truncated", shown=number(app.language, len(preview)),
         total=number(app.language, sample.request_bytes),
     )
-    body = request.nametowidget("body.content")
+    body = request.nametowidget("panes.body.content")
     escaped_prefix = r"A\xff\u0000\x80"
     assert body.get("1.0", f"1.{len(escaped_prefix)}") == escaped_prefix
-    mode = request.nametowidget("body.mode")
+    mode = request.nametowidget("panes.body.mode")
     mode.current(1)
     mode.event_generate("<<ComboboxSelected>>")
     hex_preview = body.get("1.0", "end-1c")
@@ -357,11 +432,11 @@ def check_binary_inspector(desktop: Desktop, source: str, path: Path):
 
     messages.event_generate("<Control-Tab>")
     desktop.until(lambda: messages.select() == str(response), "empty response tab selected by Ctrl+Tab")
-    assert response.nametowidget("headers.content").get("1.0", "end-1c") == app.tr("message_no_headers")
-    assert response.nametowidget("body.content").get("1.0", "end-1c") == app.tr("inspect_empty")
-    assert response.nametowidget("body.mode").instate(("disabled",))
+    assert response.nametowidget("panes.headers.content").get("1.0", "end-1c") == app.tr("message_no_headers")
+    assert response.nametowidget("panes.body.content").get("1.0", "end-1c") == app.tr("inspect_empty")
+    assert response.nametowidget("panes.body.mode").instate(("disabled",))
     zero = number(app.language, 0)
-    assert response.nametowidget("body.size").cget("text") == app.tr("inspect_size", shown=zero, total=zero)
+    assert response.nametowidget("panes.body.size").cget("text") == app.tr("inspect_size", shown=zero, total=zero)
     app.history.selection_set(other)
     assert request.nametowidget("summary").get().endswith("inspector-binary")
     window.nametowidget("content.close").invoke()
@@ -375,16 +450,19 @@ def check_binary_inspector(desktop: Desktop, source: str, path: Path):
     desktop.until(
         lambda: (window.winfo_width(), window.winfo_height()) == (width, height), "minimum inspector geometry",
     )
-    mode = request.nametowidget("body.mode")
-    size = request.nametowidget("body.size")
+    mode = request.nametowidget("panes.body.mode")
+    size = request.nametowidget("panes.body.size")
     assert mode.winfo_rootx() + mode.winfo_width() <= size.winfo_rootx(), "Body toolbar controls overlap"
     assert request.nametowidget("summary_notice").cget("text") == app.tr("message_summary_truncated")
-    assert request.nametowidget("headers.content").get("1.0", "end-1c") == app.tr("message_headers_omitted")
+    assert request.nametowidget("panes.headers.content").get("1.0", "end-1c") == app.tr("message_headers_omitted")
     missing = app.tr("message_preview_missing", total=number(app.language, oversized.request_bytes))
-    body = request.nametowidget("body.content")
+    body = request.nametowidget("panes.body.content")
     assert body.get("1.0", "end-1c") == missing
     assert body.winfo_viewable() and body.winfo_height() >= 45, "Body preview clipped at minimum window size"
-    assert request.nametowidget("body.mode").instate(("disabled",))
+    assert request.nametowidget("panes.body.mode").instate(("disabled",))
+    panes = request.nametowidget("panes")
+    drag_inspector_sash(panes, panes.winfo_height(), check_bounds=True)
+    drag_inspector_sash(panes, -panes.winfo_height(), check_bounds=True)
     with patch("wiresift.ui.filedialog.askopenfilename", return_value=str(path)):
         app._open_button.invoke()
     desktop.until(lambda: not window.winfo_exists(), "old inspector closed on project reopen")

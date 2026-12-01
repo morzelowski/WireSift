@@ -6,6 +6,7 @@ import tkinter as tk
 from collections.abc import Callable
 from tkinter import ttk
 
+from .desktop_theme import INSPECTOR_PANES_STYLE, INSPECTOR_SASH_THICKNESS
 from .l10n import number
 from .model import HttpExchangePreview, HttpMessagePreview
 
@@ -77,7 +78,7 @@ def _build_message(
     tabs = page.master
     preview, total = message.body, message.body_bytes
     page.columnconfigure(0, weight=1)
-    page.rowconfigure(3, weight=1)
+    page.rowconfigure(2, weight=1)
     heading = ttk.Entry(page, name="summary", width=58, style="Inspector.TEntry")
     heading.insert(0, visible_text(summary, multiline=False))
     heading.configure(state="readonly")
@@ -87,14 +88,17 @@ def _build_message(
             row=1, column=0, sticky="w", pady=(6, 0),
         )
 
-    header_section = ttk.LabelFrame(page, name="headers", padding=6, text=tr("message_headers"))
-    header_section.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+    panes = ttk.Panedwindow(page, name="panes", orient="vertical", takefocus=True, style=INSPECTOR_PANES_STYLE)
+    panes.grid(row=2, column=0, sticky="nsew", pady=(8, 0))
+    header_section = ttk.LabelFrame(panes, name="headers", padding=6, text=tr("message_headers"))
+    header_section.rowconfigure(0, weight=1)
+    panes.add(header_section, weight=0)
     header_text = _text_panel(header_section, tabs, row=0, height=4)
     recorded = recorded_header_text(message.headers, tr)
     set_preview_text(header_text, recorded or tr("message_no_headers"))
 
-    body = ttk.LabelFrame(page, name="body", padding=6, text=tr("message_body"))
-    body.grid(row=3, column=0, sticky="nsew", pady=(8, 0))
+    body = ttk.LabelFrame(panes, name="body", padding=6, text=tr("message_body"))
+    panes.add(body, weight=1)
     body.rowconfigure(1, weight=1)
     mode = ttk.Combobox(body, name="mode", state="readonly", width=12, takefocus=True,
                         values=(tr("message_text"), tr("message_hex")))
@@ -113,6 +117,7 @@ def _build_message(
         row=0, column=1, columnspan=2, sticky="e", padx=(8, 0), pady=(0, 6),
     )
     body_text = _text_panel(body, tabs, row=1, height=4, content_columns=2)
+    _bind_message_sash(panes, header_text, body_text)
 
     def render(_event: tk.Event | None = None) -> None:
         if not preview:
@@ -127,6 +132,38 @@ def _build_message(
     if not preview:
         mode.configure(state="disabled")
     render()
+
+
+def _bind_message_sash(panes: ttk.Panedwindow, headers: tk.Text, body: tk.Text) -> None:
+    def set_position(position: int) -> None:
+        # Leave room for each pane's controls and about two lines of preview text.
+        top = headers.master.winfo_reqheight() - headers.winfo_reqheight() // 2
+        bottom = body.master.winfo_reqheight() - body.winfo_reqheight() // 2
+        maximum = panes.winfo_height() - INSPECTOR_SASH_THICKNESS - bottom
+        if maximum >= top:
+            bounded = min(max(position, top), maximum)
+            if bounded != panes.sashpos(0):
+                panes.sashpos(0, bounded)
+
+    def nudge(delta: int) -> str:
+        set_position(panes.sashpos(0) + delta)
+        return "break"
+
+    def focus_sash(event: tk.Event) -> None:
+        if panes.identify(event.x, event.y) != "":
+            panes.focus_set()
+
+    def keep_previews_visible(_event: tk.Event) -> None:
+        set_position(panes.sashpos(0))
+
+    # Clamp the result of the native drag in the same event, before Tk lays out either pane.
+    widget_tag, class_tag, *remaining_tags = panes.bindtags()
+    panes.bindtags((class_tag, widget_tag, *remaining_tags))
+    panes.bind("<Up>", lambda _event: nudge(-16))
+    panes.bind("<Down>", lambda _event: nudge(16))
+    panes.bind("<ButtonPress-1>", focus_sash)
+    panes.bind("<B1-Motion>", keep_previews_visible)
+    panes.bind("<Configure>", keep_previews_visible)
 
 
 def _text_panel(

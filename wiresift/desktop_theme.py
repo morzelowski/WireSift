@@ -36,6 +36,8 @@ PALETTES = {
         selection="#294f79", selection_ink="#f3f8ff", alert="#ff9bb1",
     ),
 }
+INSPECTOR_PANES_STYLE = "Inspector.TPanedwindow"
+INSPECTOR_SASH_THICKNESS = 10
 
 
 def apply_desktop_theme(root: tk.Tk, theme: str) -> None:
@@ -104,6 +106,17 @@ def apply_desktop_theme(root: tk.Tk, theme: str) -> None:
     style.configure("TLabelframe", background=palette.canvas, borderwidth=1, relief="solid")
     style.configure("TLabelframe.Label", background=palette.canvas, foreground=palette.ink)
     style.configure("TPanedwindow", sashthickness=5, background=palette.canvas)
+    # A vertical stack uses a horizontal sash.
+    inspector_sash = f"{INSPECTOR_PANES_STYLE}.Horizontal.Sash"
+    # Clam's striped grip and the default grip use different paint options.
+    style.configure(
+        inspector_sash, sashthickness=INSPECTOR_SASH_THICKNESS,
+        gripcount=16, bordercolor=palette.muted, lightcolor=palette.border, gripsize=32, background=palette.muted,
+    )
+    style.map(
+        inspector_sash, bordercolor=[("focus", palette.accent)],
+        lightcolor=[("focus", palette.accent_hover)], background=[("focus", palette.accent)],
+    )
     row_height = font.nametofont("TkDefaultFont").metrics("linespace") + 10
     style.configure(
         "Treeview", rowheight=row_height, fieldbackground=palette.surface, background=palette.surface,
