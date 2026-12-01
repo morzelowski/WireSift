@@ -7,7 +7,8 @@ from pathlib import Path
 
 from . import project_cipher
 from .model import (
-    Annotation, Exchange, HistoryRow, HttpExchangePreview, HttpMessagePreview, RelayConnection, RelayRow, TlsMetadata,
+    HTTP_METHODS, Annotation, Exchange, HistoryRow, HttpExchangeMetrics, HttpExchangePreview, HttpMessagePreview,
+    RelayConnection, RelayRow, TlsMetadata,
 )
 from .packet_archive import PacketArchive
 from .project_cipher import ENCRYPTED_PROJECT_SUFFIX, ProjectEncryptionUnavailable, ProjectUnlockError
@@ -343,6 +344,25 @@ class Project:
             status=row["status"], request=_message_preview(row, "request"), response=_message_preview(row, "response"),
             has_tls=bool(row["has_tls"]),
         )
+
+    def get_exchange_metrics(self, exchange_id: int) -> HttpExchangeMetrics | None:
+        """Read only fixed-vocabulary methods and numeric metrics from a saved exchange."""
+        methods = ", ".join("?" for _ in HTTP_METHODS)
+        json_int_max = 2**53 - 1
+        row = self._db.execute(
+            f"""
+            SELECT CASE WHEN method COLLATE BINARY IN ({methods}) THEN method END,
+                   CASE WHEN typeof(status) = 'integer' AND status BETWEEN 100 AND 599 THEN status END,
+                   CASE WHEN typeof(duration_ns) = 'integer' AND duration_ns >= 0 THEN duration_ns END,
+                   CASE WHEN typeof(request_bytes) = 'integer' AND request_bytes BETWEEN 0 AND ?
+                        THEN request_bytes END,
+                   CASE WHEN typeof(response_bytes) = 'integer' AND response_bytes BETWEEN 0 AND ?
+                        THEN response_bytes END
+            FROM exchanges WHERE id = ?
+            """,
+            (*HTTP_METHODS, json_int_max, json_int_max, exchange_id),
+        ).fetchone()
+        return HttpExchangeMetrics(*row) if row is not None else None
 
     def annotation(self, exchange_id: int) -> Annotation:
         row = self._db.execute(

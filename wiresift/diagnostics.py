@@ -6,7 +6,6 @@ import json
 import os
 import sqlite3
 import stat
-import tempfile
 import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -14,6 +13,8 @@ from datetime import datetime, timezone
 from enum import StrEnum
 from pathlib import Path
 from uuid import UUID
+
+from .report_file import write_report
 
 APPLICATION_ID = 0x5753444C
 SCHEMA_VERSION = 1
@@ -217,16 +218,5 @@ def export_diagnostics(path: Path, records: Iterable[DiagnosticRecord]) -> None:
             "count": record.count,
         })
 
-    stream = tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", newline="\n", dir=path.parent, prefix=".wiresift-report-", delete=False,
-    )
-    temporary = Path(stream.name)
-    try:
-        with stream:
-            json.dump({"format": "wiresift-diagnostics", "version": 1, "events": events}, stream, indent=2)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    document = json.dumps({"format": "wiresift-diagnostics", "version": 1, "events": events}, indent=2)
+    write_report(path, document + "\n", replace_existing=True)

@@ -1,5 +1,6 @@
-"""Capture and annotate an HTTP exchange, then hand the project to a fresh desktop."""
+"""Annotate and reopen a project, then share a redacted report from the desktop."""
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.gui_smoke import Desktop, RESPONSE_BODY, request_through_proxy, run_phase, serve_origin
+from wiresift.http_evidence import PUBLIC_NOTE_LIMIT
 from wiresift.l10n import MESSAGES
 
 
@@ -92,7 +94,88 @@ def reopen_project(path: Path):
         assert editor.nametowidget("note_text").get("1.0", "end-1c") == NOTE
         assert editor.nametowidget("bookmarked").instate(("selected",))
         editor.destroy()
+        check_evidence_export(desktop, path, original)
     print("Found the same bookmarked exchange without a search query and read its original Unicode note.")
+
+
+def check_evidence_export(desktop: Desktop, path: Path, selected: str):
+    app = desktop.app
+    menu = app._view_menu
+    index = menu.index("end")
+    output = path.with_name("Evidência.JSON")
+    original = path.read_bytes()
+    assert menu.entrycget(index, "state") == "normal"
+    desktop.root.focus_force()
+    app.history.focus_set()
+    desktop.until(lambda: desktop.root.focus_get() == app.history, "history owns focus before opening its View action")
+    menu.invoke(index)
+    window = desktop.root.nametowidget("evidence_preview")
+    desktop.until(window.winfo_viewable, "visible evidence preview")
+    assert window.title() == app.tr("evidence_preview")
+    window.geometry("510x355")
+    preview = window.nametowidget("content.payload.content")
+    note = window.nametowidget("content.public_note")
+    save = window.nametowidget("content.actions.save")
+    message = window.nametowidget("content.message")
+    desktop.until(
+        lambda: window.winfo_width() == 510 and window.winfo_height() == 355 and save.winfo_viewable(),
+        "minimum evidence dialog shows the save action",
+    )
+    contents = preview.get("1.0", "end-1c")
+    data = json.loads(contents)
+    assert set(data) == {
+        "format", "version", "method", "status", "duration_ms", "request_body_bytes", "response_body_bytes",
+    }
+    assert (data["format"], data["version"], data["method"], data["status"]) == (
+        "wiresift-http-evidence", 1, "POST", 201,
+    )
+    assert data["response_body_bytes"] == len(RESPONSE_BODY)
+    assert preview.cget("state") == "disabled"
+    desktop.until(lambda: desktop.root.focus_get() == preview, "keyboard focus in the evidence preview")
+    assert note.get() == ""
+    preview.event_generate("<Shift-Tab>")
+    desktop.until(lambda: desktop.root.focus_get() == note, "keyboard focus on the optional public note")
+    note.insert(0, "x" * (PUBLIC_NOTE_LIMIT + 1))
+    assert note.get() == ""
+    public = "Synthetic résumé – Łódź"
+    note.insert(0, public)
+    contents = preview.get("1.0", "end-1c")
+    assert json.loads(contents)["public_note"] == public
+    assert NOTE not in contents
+    with patch("wiresift.evidence_ui.filedialog.asksaveasfilename", return_value=""):
+        save.invoke()
+    assert not output.exists()
+    with patch("wiresift.evidence_ui.filedialog.asksaveasfilename", return_value=str(path)):
+        save.invoke()
+    assert message.cget("text") == app.tr("evidence_save_error")
+    with patch("wiresift.evidence_ui.filedialog.asksaveasfilename", return_value=str(output)):
+        save.invoke()
+        assert message.cget("text") == app.tr("evidence_saved")
+        assert output.read_bytes() == contents.encode("utf-8")
+        save.invoke()
+    assert message.cget("text") == app.tr("evidence_exists")
+    assert path.read_bytes() == original
+    note.event_generate("<Escape>")
+    desktop.until(lambda: not window.winfo_exists(), "evidence preview closed by Escape")
+    desktop.until(lambda: desktop.root.focus_get() == app.history, "returned to the selected exchange")
+    assert app.history.selection() == (selected,)
+    menu.invoke(index)
+    window = desktop.root.nametowidget("evidence_preview")
+    save = window.nametowidget("content.actions.save")
+    late_output = path.with_name("dismissed-preview.json")
+
+    def replace_preview_during_save(**options):
+        assert options["confirmoverwrite"] is False
+        window.nametowidget("content.actions.close").invoke()
+        menu.invoke(index)
+        return str(late_output)
+
+    with patch("wiresift.evidence_ui.filedialog.asksaveasfilename", side_effect=replace_preview_during_save):
+        save.invoke()
+    replacement = desktop.root.children["evidence_preview"]
+    assert replacement is not window and not late_output.exists()
+    replacement.nametowidget("content.actions.close").invoke()
+    print("Saved the exact redacted preview and preserved both the project and any existing output.")
 
 
 def main():

@@ -23,6 +23,7 @@ from .compare_ui import open_comparison
 from .desktop_theme import apply_desktop_theme
 from .diagnostic_ui import DiagnosticWindow
 from .diagnostics import DiagnosticLog, Event
+from .evidence_ui import open_evidence_preview
 from .l10n import (
     DATE_FORMATS, LANGUAGES, configuration_path, load_language, load_theme, number,
     save_language, save_theme, translate,
@@ -151,6 +152,8 @@ class WireSiftApp:
         self._view_menu.add_command(
             command=self._open_comparison, state="disabled", accelerator=comparison_modifier + "D",
         )
+        self._view_menu.add_command(command=self._preview_evidence, state="disabled")
+        self._evidence_menu_index = self._view_menu.index(tk.END)
         for theme in ("light", "dark"):
             self._appearance_menu.add_radiobutton(value=theme, variable=self._theme, command=self._change_theme)
         self._support_menu.add_command(command=self._open_diagnostics)
@@ -357,7 +360,8 @@ class WireSiftApp:
         self._view_menu.entryconfigure(1, label=self.tr("inspect_exchange"))
         self._view_menu.entryconfigure(2, label=self.tr("appearance"))
         self._view_menu.entryconfigure(4, label=self.tr("compare_set_baseline"))
-        self._update_comparison_menu()
+        self._view_menu.entryconfigure(self._evidence_menu_index, label=self.tr("evidence_preview"))
+        self._update_exchange_actions()
         self._appearance_menu.entryconfigure(0, label=self.tr("theme_light"))
         self._appearance_menu.entryconfigure(1, label=self.tr("theme_dark"))
         self._support_menu.entryconfigure(0, label=self.tr("diagnostics"))
@@ -586,7 +590,7 @@ class WireSiftApp:
                 if self._packet_window.window.winfo_exists():
                     self._packet_window.window.destroy()
                 self._packet_window = None
-            for name in ("message_inspector", "exchange_comparison"):
+            for name in ("message_inspector", "exchange_comparison", "evidence_preview"):
                 if window := self.root.children.get(name):
                     window.destroy()
             self._comparison_base = None
@@ -1000,7 +1004,7 @@ class WireSiftApp:
         self._pages = [None]
         self._sync_capture_controls()
         self._refresh_history()
-        self._update_comparison_menu()
+        self._update_exchange_actions()
 
     def _focus_search(self, _event: tk.Event | None = None) -> str:
         self._search_entry.focus_set()
@@ -1129,7 +1133,7 @@ class WireSiftApp:
         except PROJECT_ERRORS:
             self._show_notice("history_error")
         if not relay:
-            self._update_comparison_menu()
+            self._update_exchange_actions()
             has_exchange = isinstance(record, HttpExchangePreview)
             self._view_menu.entryconfigure(
                 1, state="normal" if has_exchange and not self._relay_active else "disabled",
@@ -1193,27 +1197,28 @@ class WireSiftApp:
         else:
             self._search_entry.focus_set()
 
-    def _comparison_selection(self) -> int | None:
+    def _selected_http_exchange(self) -> int | None:
         selected = self.history.selection()
         return int(selected[0]) if self._project is not None and not self._relay_active and selected else None
 
-    def _update_comparison_menu(self) -> None:
-        selected = self._comparison_selection()
+    def _update_exchange_actions(self) -> None:
+        selected = self._selected_http_exchange()
         base = self._comparison_base
         can_compare = selected is not None and base is not None and base != selected
         self._view_menu.entryconfigure(4, state="normal" if selected is not None else "disabled")
         label = self.tr("compare_with_baseline") if base is None else self.tr("compare_with_id", id=str(base))
         self._view_menu.entryconfigure(5, label=label, state="normal" if can_compare else "disabled")
+        self._view_menu.entryconfigure(self._evidence_menu_index, state="normal" if selected is not None else "disabled")
 
     def _set_comparison_base(self, _event: tk.Event | None = None) -> str:
-        if (selected := self._comparison_selection()) is not None:
+        if (selected := self._selected_http_exchange()) is not None:
             self._comparison_base = selected
-            self._update_comparison_menu()
+            self._update_exchange_actions()
         return "break"
 
     def _open_comparison(self, _event: tk.Event | None = None) -> str:
         project, path = self._project, self._path
-        baseline, selected = self._comparison_base, self._comparison_selection()
+        baseline, selected = self._comparison_base, self._selected_http_exchange()
         if project is None or path is None or baseline is None or selected is None or baseline == selected:
             return "break"
         try:
@@ -1233,6 +1238,25 @@ class WireSiftApp:
             on_close=lambda: self._return_to_history_selection(project, str(selected)),
         )
         return "break"
+
+    def _preview_evidence(self) -> None:
+        project, selected = self._project, self._selected_http_exchange()
+        if project is None or selected is None:
+            return
+        try:
+            metrics = project.get_exchange_metrics(selected)
+        except PROJECT_ERRORS:
+            self._show_notice("history_error")
+            return
+        if metrics is None:
+            self._show_notice("history_error")
+            return
+        if window := self.root.children.get("evidence_preview"):
+            window.destroy()
+        open_evidence_preview(
+            self.root, selected, metrics, tr=partial(translate, self.language),
+            on_close=lambda: self._return_to_history_selection(project, str(selected)),
+        )
 
     def _show_tls_details(self) -> None:
         selected = self.history.selection()
