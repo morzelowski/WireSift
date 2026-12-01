@@ -283,6 +283,18 @@ def reopen_filters(path: Path) -> None:
         assert window.nametowidget("content.notice").cget("text") == app.tr("saved_filters_changed")
         assert check_applied_filter(desktop, NEWER_MATCH_URL) == matching
 
+        with closing(Project(path, create=False)) as other_editor:
+            assert other_editor.delete_history_filter(replacement)
+            replacement = other_editor.save_history_filter("Synthetic replacement after refresh failure", QUERY)
+        with (
+            patch("wiresift.history_filters_ui.messagebox.askyesno", return_value=True),
+            patch.object(app._project, "history_filters", side_effect=OperationalError("synthetic preset read failure")),
+        ):
+            remove.invoke()
+        assert not names(tree) and window.nametowidget("content.apply").instate(("disabled",))
+        assert window.nametowidget("content.notice").cget("text") == app.tr("history_error")
+        assert check_applied_filter(desktop, NEWER_MATCH_URL) == matching
+
         open_project(desktop, another)
         desktop.until(lambda: not window.winfo_exists(), "project switch closes the previous filter chooser")
         other_window, other_tree = open_filters(desktop)

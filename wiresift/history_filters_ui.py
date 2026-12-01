@@ -173,14 +173,15 @@ class SavedHistoryFiltersDialog:
         except PROJECT_ERRORS:
             self._show_notice("saved_filters_write_error")
             return
-        if removed:
+        if not removed and self._load_presets():
+            self._show_notice("saved_filters_changed")
+        else:
             row = str(preset.id)
             del self._presets[row]
             self._list.delete(row)
             self._select_first()
-            self._show_notice(None)
-        elif self._load_presets():
-            self._show_notice("saved_filters_changed")
+            if removed:
+                self._show_notice(None)
         (self._list if self._presets else self._name).focus_set()
 
     def _apply_selected(self, _event: tk.Event | None = None) -> str:
