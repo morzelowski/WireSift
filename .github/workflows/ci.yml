@@ -110,6 +110,7 @@ jobs:
           test "$(dpkg-query --showformat='${Version}' --show wiresift)" = "$WIRESIFT_DEB_VERSION"
           cmp LICENSE /usr/share/doc/wiresift/LICENSE
           xvfb-run -a packaging/linux/smoke-deb.sh "$next" --installed
+          timeout --kill-after=5s 30s xvfb-run -a /usr/bin/python3 -m tests.installed_linux_compare_smoke
           sudo apt-get remove -y wiresift
           test ! -x /usr/bin/wiresift
           test ! -e /usr/share/doc/wiresift/LICENSE
