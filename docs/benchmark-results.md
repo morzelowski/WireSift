@@ -141,3 +141,20 @@ The same Apple Silicon workstation ran the fresh-connection `baseline` profile o
 | Capture process RSS p95 over 20 seconds | 34.81 MiB | 34.66 MiB |
 
 At 32 clients, Python retained all 19,169 completed exchanges and Rust retained all 27,493. Both configurations had thousands of `EADDRNOTAVAIL` errors in direct and proxied trials. The unstable direct denominators make the saturated ratios unsuitable for ranking the engines. The short fixed-rate trials observed lower added latency for Rust under this fixture. Longer counterbalanced trials, connection reuse, the eight-hour soak, and the matched external comparison remain open.
+
+## Current Apple Silicon baseline
+
+Application commit [`9b6fd68`](https://github.com/morzelowski/WireSift/commit/9b6fd68ec72fe8e31186297eab3d2884b4bff073) ran the same baseline harness on Apple Silicon with CPython 3.12.10 and SQLite 3.49.1. Python ran first, followed by Rust after a 30-second pause. Each engine alternated direct and proxied trials within the profile. The reports contain aggregate measurements, typed client errors, capture counts and the source and harness hashes. The Rust report also identifies the native extension. [Python measurements](../benchmarks/macos-arm64-python-v2.json) · [Rust measurements](../benchmarks/macos-arm64-rust-v2.json)
+
+| Measure | Python | Rust |
+| --- | ---: | ---: |
+| Added p50 at 250 requests/s | 0.370 to 0.929 ms | 0.143 to 0.161 ms |
+| Added p95 at 250 requests/s | 0.653 to 1.272 ms | 0.161 to 0.193 ms |
+| Added p99 at 250 requests/s | −6.007 to 1.177 ms | 0.184 to 0.287 ms |
+| Persisted successful exchanges at 250 requests/s | 6,000 / 6,000 | 6,000 / 6,000 |
+| Capture process RSS p95 over 20 seconds | 37.78 MiB | 37.75 MiB |
+| Completed proxied exchanges at 32 clients | 23,038 | 27,174 |
+| Proxied client errors at 32 clients | 11,057 | 11,480 |
+| Direct client errors at 32 clients | 6,302 | 14,464 |
+
+Both engines retained all completed exchanges at either load. In one saturated Python trial the project contained two rows for requests without recorded client success. The direct and proxied fresh-connection trials reported thousands of `EADDRNOTAVAIL` errors, consistent with ephemeral port pressure. Saturated throughput varied sharply with the direct denominator, so these runs leave the release throughput criterion open. The 20-second RSS sample covers the capture subprocess. The registered eight-hour run still needs total app and engine RSS. The registered latency trial also needs connection reuse.
