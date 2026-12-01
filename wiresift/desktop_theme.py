@@ -46,6 +46,16 @@ RESIZABLE_PANES_STYLE = "Resizable.TPanedwindow"
 SASH_THICKNESS = 10
 
 
+def desktop_menu_options(root: tk.Misc, theme: str) -> dict[str, str]:
+    if root.tk.call("tk", "windowingsystem") != "x11":
+        return {}
+    palette = PALETTES[theme]
+    return {
+        "background": palette.surface, "foreground": palette.ink, "activebackground": palette.menu_active,
+        "activeforeground": palette.ink, "disabledforeground": palette.muted, "selectcolor": palette.ink,
+    }
+
+
 def apply_desktop_theme(root: tk.Tk, theme: str) -> None:
     palette = PALETTES[theme]
     style = ttk.Style(root)
@@ -156,16 +166,7 @@ def apply_desktop_theme(root: tk.Tk, theme: str) -> None:
     ):
         root.option_add(f"*TCombobox*Listbox.{option}", value)
     root.option_add("*Toplevel.background", palette.canvas)
-    menu_options = {}
-    if root.tk.call("tk", "windowingsystem") == "x11":
-        menu_resources = {
-            "background": palette.surface, "foreground": palette.ink, "activeBackground": palette.menu_active,
-            "activeForeground": palette.ink, "disabledForeground": palette.muted,
-            "selectColor": palette.ink,
-        }
-        for option, value in menu_resources.items():
-            root.option_add(f"*Menu.{option}", value)
-        menu_options = {resource.lower(): value for resource, value in menu_resources.items()}
+    menu_options = desktop_menu_options(root, theme)
 
     def update_combobox_list(path: str) -> None:
         if root.tk.call("winfo", "class", path) == "Listbox":

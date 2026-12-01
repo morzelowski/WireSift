@@ -22,7 +22,7 @@ from .native_proxy import NativeProxyUnavailable
 from .client_launch import BrowserLaunch, launch_chromium, launch_client
 from .client_launch_ui import ClientLaunchDialog
 from .compare_ui import open_comparison
-from .desktop_theme import apply_desktop_theme
+from .desktop_theme import apply_desktop_theme, desktop_menu_options
 from .diagnostic_ui import DiagnosticWindow
 from .diagnostics import DiagnosticLog, Event
 from .evidence_ui import open_evidence_preview
@@ -155,12 +155,13 @@ class WireSiftApp:
         style.configure("Section.TLabel", font=label)
 
     def _build(self) -> None:
-        self._menu = tk.Menu(self.root, tearoff=False)
-        self._project_menu = tk.Menu(self._menu, tearoff=False)
-        self._view_menu = tk.Menu(self._menu, tearoff=False)
-        self._appearance_menu = tk.Menu(self._view_menu, tearoff=False)
-        self._language_menu = tk.Menu(self._menu, tearoff=False)
-        self._support_menu = tk.Menu(self._menu, tearoff=False)
+        menu_options = desktop_menu_options(self.root, self._theme.get())
+        self._menu = tk.Menu(self.root, tearoff=False, **menu_options)
+        self._project_menu = tk.Menu(self._menu, tearoff=False, **menu_options)
+        self._view_menu = tk.Menu(self._menu, tearoff=False, **menu_options)
+        self._appearance_menu = tk.Menu(self._view_menu, tearoff=False, **menu_options)
+        self._language_menu = tk.Menu(self._menu, tearoff=False, **menu_options)
+        self._support_menu = tk.Menu(self._menu, tearoff=False, **menu_options)
         self._menu.add_cascade(menu=self._project_menu)
         self._menu.add_cascade(menu=self._view_menu)
         self._menu.add_cascade(menu=self._language_menu)
@@ -183,7 +184,7 @@ class WireSiftApp:
         self._view_menu.add_command(command=self._open_http_tcp, state="disabled")
         self._http_tcp_menu_index = self._view_menu.index(tk.END)
         self._view_menu.add_separator()
-        self._preview_menu = tk.Menu(self._view_menu, tearoff=False)
+        self._preview_menu = tk.Menu(self._view_menu, tearoff=False, **menu_options)
         self._view_menu.add_cascade(menu=self._preview_menu)
         self._preview_menu_index = self._view_menu.index(tk.END)
         self._view_menu.add_command(command=self._reset_traffic_layout)
@@ -279,7 +280,7 @@ class WireSiftApp:
         http_panes, self.history = self._history_surface(COLUMNS, (153, 76, 350, 74, 106, 105))
         self.history.bind("<Return>", self._open_message_inspector)
         self.history.bind("<KP_Enter>", self._open_message_inspector)
-        self._http_history_menu = tk.Menu(self.history, name="exchange_actions", tearoff=False)
+        self._http_history_menu = tk.Menu(self.history, name="exchange_actions", tearoff=False, **menu_options)
         windowing_system = self.root.tk.call("tk", "windowingsystem")
         if windowing_system == "aqua":
             self.history.bind("<Button-2>", self._show_history_actions_at_pointer)

@@ -129,8 +129,8 @@ def record_project(path: Path):
         initial = PALETTES["dark"]
         assert app._theme.get() == "dark" and desktop.root.cget("background") == initial.canvas
         if desktop.root.tk.call("tk", "windowingsystem") == "x11":
-            assert app._http_history_menu.cget("activebackground") == initial.menu_active
-            assert app._appearance_menu.cget("selectcolor") == initial.ink
+            assert str(app._http_history_menu.cget("activebackground")) == initial.menu_active
+            assert str(app._appearance_menu.cget("selectcolor")) == initial.ink
         with patch("wiresift.ui.filedialog.asksaveasfilename", return_value=str(path)):
             app._new_button.invoke()
         with serve_origin() as origin, ThreadPoolExecutor(max_workers=1) as clients:
@@ -876,9 +876,9 @@ def check_captured_inspector(desktop: Desktop, row: str):
         assert style.lookup("Treeview", "background", ("selected",)) == palette.accent
         assert style.lookup("TNotebook.Tab", "foreground", ("selected",)) == palette.accent
         if desktop.root.tk.call("tk", "windowingsystem") == "x11":
-            assert app._view_menu.cget("background") == palette.surface
-            assert app._http_history_menu.cget("activebackground") == palette.menu_active
-            assert app._appearance_menu.cget("selectcolor") == palette.ink
+            assert str(app._view_menu.cget("background")) == palette.surface
+            assert str(app._http_history_menu.cget("activebackground")) == palette.menu_active
+            assert str(app._appearance_menu.cget("selectcolor")) == palette.ink
         sash_style = f"{request.nametowidget('panes').cget('style')}.Horizontal.Sash"
         grip_options = style.element_options("Sash.hgrip")
         if "gripcount" in grip_options:
