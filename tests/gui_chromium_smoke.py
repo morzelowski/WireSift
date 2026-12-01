@@ -64,16 +64,42 @@ def linux_browser_window(pid: int) -> bool:
     return False
 
 
-def windows_browser_window(pid: int) -> bool:
-    script = (
-        f"$browser = Get-Process -Id {pid} -ErrorAction SilentlyContinue\n"
-        "if ($browser -and $browser.MainWindowHandle -ne [IntPtr]::Zero "
-        f"-and $browser.MainWindowTitle.StartsWith('{PAGE_TITLE}')) {{ 'visible' }}"
-    )
-    result = subprocess.check_output(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script], text=True, timeout=5,
-    )
-    return result.strip() == "visible"
+def windows_window_probe():
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = [callback, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+
+    def owns_window(pid: int) -> bool:
+        found = False
+        title = ctypes.create_unicode_buffer(256)
+
+        @callback
+        def find_window(window, _data):
+            nonlocal found
+            owner = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
+            if owner.value != pid or not user32.IsWindowVisible(window):
+                return True
+            if user32.GetWindowTextW(window, title, len(title)) and title.value.startswith(PAGE_TITLE):
+                found = True
+                return False
+            return True
+
+        if not user32.EnumWindows(find_window, 0) and not found:
+            raise ctypes.WinError(ctypes.get_last_error())
+        return found
+
+    return owns_window
 
 
 def browser_window_probe():
@@ -81,7 +107,7 @@ def browser_window_probe():
         native_smoke = Path(__file__).resolve().parents[1] / "packaging" / "macos" / "smoke-app.py"
         return runpy.run_path(str(native_smoke))["owns_window"]
     if sys.platform == "win32":
-        return windows_browser_window
+        return windows_window_probe()
     if sys.platform == "linux":
         return linux_browser_window
     raise RuntimeError(f"No native browser window check for {sys.platform}")

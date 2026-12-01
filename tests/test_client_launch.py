@@ -156,6 +156,17 @@ class ClientLaunchTests(TestCase):
                         launch_chromium(Path(sys.executable), origin, 43210)
             spawn.assert_not_called()
 
+    def test_browser_cleanup_retries_when_a_helper_removes_a_nested_file(self):
+        with patch("wiresift.client_launch.subprocess.Popen") as spawn:
+            spawn.return_value.poll.return_value = 0
+            browser = launch_chromium(Path(sys.executable), "http://localhost:8000", 43210)
+            self.addCleanup(browser.clean_up)
+            with patch("wiresift.client_launch.shutil.rmtree", side_effect=FileNotFoundError("nested fixture")):
+                self.assertFalse(browser.clean_up())
+            self.assertTrue(browser.profile.is_dir())
+            self.assertTrue(browser.clean_up())
+            self.assertFalse(browser.profile.exists())
+
     def test_browser_removes_its_profile_on_spawn_failure(self):
         with tempfile.TemporaryDirectory(prefix="wiresift-browser-test-") as temporary:
             profile = Path(temporary) / "nominal browser profile"

@@ -65,7 +65,8 @@ class BrowserLaunch:
         try:
             shutil.rmtree(self.profile)
         except FileNotFoundError:
-            pass
+            # A Chromium helper can remove a nested file before recursive cleanup reaches it.
+            return not self.profile.exists()
         return True
 
 
