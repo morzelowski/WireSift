@@ -1,7 +1,7 @@
 """Exercise the Tk application and an HTTP exchange across two process runs."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -622,6 +622,24 @@ def reset_traffic_layout(desktop: Desktop) -> None:
     menu.invoke(command)
 
 
+@contextmanager
+def movable_traffic_layout(desktop: Desktop):
+    # The Details pane can consume all the available vertical slack on small desktops.
+    # Use the normal toggle for the persistence exercise and test compact layout separately.
+    app = desktop.app
+    traffic_layout_panes(desktop, 0)
+    restore_details = app._show_http_details.get()
+    if restore_details:
+        app._details_toggle.invoke()
+    try:
+        yield
+    finally:
+        if restore_details:
+            traffic_layout_panes(desktop, 0)
+            app._details_toggle.invoke()
+            desktop.root.update_idletasks()
+
+
 def record_traffic_layout(desktop: Desktop, path: Path) -> None:
     root, app = desktop.root, desktop.app
     desktop.inspect_exchange()
@@ -637,39 +655,41 @@ def record_traffic_layout(desktop: Desktop, path: Path) -> None:
     assert root.focus_get() == response and response.get("sel.first", "sel.last") == "HTTP"
 
     observed = []
-    for tab, horizontal_target, presses in ((0, 670, 2), (1, 330, 1)):
-        stack, directions = traffic_layout_panes(desktop, tab)
-        root.focus_force()
-        root.update()
-        stack.focus_set()
-        desktop.until(lambda: root.focus_get() == stack and stack.instate(("focus",)), "traffic history divider focus")
-        vertical_before = stack.sashpos(0)
-        for direction in ("<Up>", "<Down>"):
-            for _ in range(presses):
-                stack.event_generate(direction)
+    with movable_traffic_layout(desktop):
+        for tab, horizontal_target, presses in ((0, 670, 2), (1, 330, 1)):
+            stack, directions = traffic_layout_panes(desktop, tab)
+            root.focus_force()
             root.update()
-            if stack.sashpos(0) != vertical_before:
-                break
-        assert stack.sashpos(0) != vertical_before, (
-            f"{'TCP' if tab else 'HTTP'} history divider did not move in either direction. "
-            f"Window {root.geometry()}, screen {root.winfo_screenwidth()}x{root.winfo_screenheight()}, "
-            f"sash {vertical_before} of {traffic_sash_extent(stack)}, focus {root.focus_get()}."
-        )
-        target = round(traffic_sash_extent(directions) * horizontal_target / 1000)
-        drag_sash(directions, target - directions.sashpos(0))
-        desktop.until(lambda: abs(directions.sashpos(0) - target) <= 2, "user moved the preview divider")
-        observed.append([round(pane.sashpos(0) * 1000 / traffic_sash_extent(pane)) for pane in (stack, directions)])
+            stack.focus_set()
+            desktop.until(lambda: root.focus_get() == stack and stack.instate(("focus",)), "traffic history divider focus")
+            vertical_before = stack.sashpos(0)
+            for direction in ("<Up>", "<Down>"):
+                for _ in range(presses):
+                    stack.event_generate(direction)
+                root.update()
+                if stack.sashpos(0) != vertical_before:
+                    break
+            assert stack.sashpos(0) != vertical_before, (
+                f"{'TCP' if tab else 'HTTP'} history divider did not move in either direction. "
+                f"Window {root.geometry()}, screen {root.winfo_screenwidth()}x{root.winfo_screenheight()}, "
+                f"sash {vertical_before} of {traffic_sash_extent(stack)}, focus {root.focus_get()}."
+            )
+            target = round(traffic_sash_extent(directions) * horizontal_target / 1000)
+            drag_sash(directions, target - directions.sashpos(0))
+            desktop.until(lambda: abs(directions.sashpos(0) - target) <= 2, "user moved the preview divider")
+            observed.append([round(pane.sashpos(0) * 1000 / traffic_sash_extent(pane)) for pane in (stack, directions)])
     path.with_name("observed-layout.json").write_text(json.dumps(observed), encoding="utf-8")
 
 
 def check_traffic_layout(desktop: Desktop, expected) -> None:
-    for tab, ratios in enumerate(expected):
-        for pane, ratio in zip(traffic_layout_panes(desktop, tab), ratios, strict=True):
-            desktop.until(
-                lambda: abs(pane.sashpos(0) - round(traffic_sash_extent(pane) * ratio / 1000)) <= 2,
-                f"{'TCP' if tab else 'HTTP'} {pane.cget('orient')} divider at the saved proportion",
-            )
-    traffic_layout_panes(desktop, 0)
+    with movable_traffic_layout(desktop):
+        for tab, ratios in enumerate(expected):
+            for pane, ratio in zip(traffic_layout_panes(desktop, tab), ratios, strict=True):
+                desktop.until(
+                    lambda: abs(pane.sashpos(0) - round(traffic_sash_extent(pane) * ratio / 1000)) <= 2,
+                    f"{'TCP' if tab else 'HTTP'} {pane.cget('orient')} divider at the saved proportion",
+                )
+        traffic_layout_panes(desktop, 0)
 
 
 def check_reopened_traffic_layout(desktop: Desktop, path: Path) -> None:
@@ -684,8 +704,14 @@ def check_reopened_traffic_layout(desktop: Desktop, path: Path) -> None:
     root.geometry(f"{min_width}x{min_height}")
     desktop.until(lambda: (root.winfo_width(), root.winfo_height()) == (min_width, min_height),
                   "minimum traffic workspace after restart")
-    traffic_layout_panes(desktop, 1)
-    traffic_layout_panes(desktop, 0)
+    for tab in (1, 0):
+        stack, _ = traffic_layout_panes(desktop, tab)
+        first, second = map(stack.nametowidget, stack.panes())
+        assert 0 < stack.sashpos(0) < traffic_sash_extent(stack)
+        assert first.winfo_viewable() and second.winfo_viewable()
+        used = first.winfo_height() + second.winfo_height()
+        assert abs(used - traffic_sash_extent(stack)) <= 2
+    assert desktop.app._http_details.winfo_viewable()
     assert settings.read_bytes() == saved, "A small window modified the preferred panel sizes"
 
     # Use the height already allowed by this desktop to avoid exceeding a runner's work area.
