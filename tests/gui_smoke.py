@@ -461,18 +461,25 @@ def check_reopened_traffic_layout(desktop: Desktop, path: Path) -> None:
     settings = path.with_name("traffic-layout.json")
     saved = settings.read_bytes()
     check_traffic_layout(desktop, expected)
-    original = desktop.root.geometry()
-    for (width, height), check_ratios in ((desktop.root.minsize(), False), ((980, 730), True)):
-        desktop.root.geometry(f"{width}x{height}")
-        desktop.until(lambda: (desktop.root.winfo_width(), desktop.root.winfo_height()) == (width, height),
-                      f"traffic workspace resized to {width}x{height}")
-        if check_ratios:
-            check_traffic_layout(desktop, expected)
-        else:
-            traffic_layout_panes(desktop, 1)
-            traffic_layout_panes(desktop, 0)
-        assert settings.read_bytes() == saved, "Changing window size modified the preferred panel sizes"
-    desktop.root.geometry(original)
+    root = desktop.root
+    original = root.geometry()
+    normal_width, normal_height = root.winfo_width(), root.winfo_height()
+    min_width, min_height = root.minsize()
+    root.geometry(f"{min_width}x{min_height}")
+    desktop.until(lambda: (root.winfo_width(), root.winfo_height()) == (min_width, min_height),
+                  "minimum traffic workspace after restart")
+    traffic_layout_panes(desktop, 1)
+    traffic_layout_panes(desktop, 0)
+    assert settings.read_bytes() == saved, "A small window modified the preferred panel sizes"
+
+    # Use the height already allowed by this desktop to avoid exceeding a runner's work area.
+    middle_width = max(min_width + 1, normal_width - 40)
+    root.geometry(f"{middle_width}x{normal_height}")
+    desktop.until(lambda: root.winfo_width() == middle_width and root.winfo_height() > min_height,
+                  "traffic workspace expanded after its minimum size")
+    check_traffic_layout(desktop, expected)
+    assert settings.read_bytes() == saved, "Expanding the window modified the preferred panel sizes"
+    root.geometry(original)
     desktop.root.update()
     check_traffic_layout(desktop, expected)
 
