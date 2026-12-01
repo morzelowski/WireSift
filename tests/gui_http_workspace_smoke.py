@@ -7,7 +7,7 @@ from unittest.mock import patch
 import subprocess
 import sys
 
-from tests.gui_smoke import Desktop, drag_sash, run_phase, traffic_sash_extent
+from tests.gui_smoke import Desktop, drag_sash, movable_traffic_layout, run_phase, traffic_sash_extent
 from wiresift.l10n import LANGUAGES, TRAFFIC_SPLIT_SCALE, load_traffic_layout
 from wiresift.model import Exchange
 from wiresift.project import Project
@@ -188,8 +188,15 @@ def record_workspace(path: Path) -> None:
         check_headers(desktop, "request", _REQUEST)
         check_headers(desktop, "response", _RESPONSE)
         stack = app.history.master.master
-        desktop.until(lambda: abs(stack.sashpos(0) - round(traffic_sash_extent(stack) * 0.43)) <= 2,
-                      "fresh HTTP history divider is at 43 percent")
+        with movable_traffic_layout(desktop):
+            try:
+                desktop.until(lambda: abs(stack.sashpos(0) - round(traffic_sash_extent(stack) * 0.43)) <= 2,
+                              "fresh HTTP history divider is at 43 percent")
+            except AssertionError as error:
+                raise AssertionError(
+                    f"{error}. Window {root.geometry()}, sash {stack.sashpos(0)} of {traffic_sash_extent(stack)}."
+                ) from error
+        assert panel.winfo_viewable()
         check_narrow_locales(desktop)
 
         press_space(desktop, app._proxy_settings_button)
