@@ -116,10 +116,17 @@ jobs:
           bash packaging/encryption/smoke-installed-linux.sh "$artifact_dir"/wiresift_*_all.deb \
             "$artifact_dir"/wiresift-encryption-runtime_*_amd64.deb \
             "$baseline_dir"/wiresift-encryption-runtime_*_amd64.deb
+      - name: Stage Debian packages and runtime evidence for upload
+        run: |
+          artifact_dir="$RUNNER_TEMP/wiresift-cipher/debs"
+          # A workspace-relative path is shared by the shell and the upload action in this container job.
+          publish_dir=dist/encrypted-linux
+          mkdir -p "$publish_dir/debs"
+          cp -- "$artifact_dir"/wiresift_*_all.deb "$artifact_dir"/wiresift-encryption-runtime_*_amd64.deb "$publish_dir/debs/"
+          cp -a -- "$RUNNER_TEMP/wiresift-cipher/release" "$publish_dir/"
+          (cd "$publish_dir/debs" && sha256sum -- *.deb > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: wiresift-sqlcipher-debian-cp313
-          path: |
-            ${{ runner.temp }}/wiresift-cipher/release/
-            ${{ runner.temp }}/wiresift-cipher/debs/
+          path: dist/encrypted-linux/
           if-no-files-found: error
