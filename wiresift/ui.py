@@ -144,8 +144,13 @@ class WireSiftApp:
         self._view_menu.add_command(command=self._open_message_inspector, state="disabled")
         self._view_menu.add_cascade(menu=self._appearance_menu)
         self._view_menu.add_separator()
-        self._view_menu.add_command(command=self._set_comparison_base, state="disabled")
-        self._view_menu.add_command(command=self._open_comparison, state="disabled")
+        comparison_modifier = "Command+Shift+" if sys.platform == "darwin" else "Ctrl+Shift+"
+        self._view_menu.add_command(
+            command=self._set_comparison_base, state="disabled", accelerator=comparison_modifier + "B",
+        )
+        self._view_menu.add_command(
+            command=self._open_comparison, state="disabled", accelerator=comparison_modifier + "D",
+        )
         for theme in ("light", "dark"):
             self._appearance_menu.add_radiobutton(value=theme, variable=self._theme, command=self._change_theme)
         self._support_menu.add_command(command=self._open_diagnostics)
@@ -158,6 +163,8 @@ class WireSiftApp:
         for key, action in (("n", self.new_project), ("o", self.open_project), ("w", self.close)):
             self.root.bind(f"<{modifier}-{key}>", lambda _event, action=action: action())
         self.root.bind(f"<{modifier}-f>", self._focus_search)
+        self.root.bind(f"<{modifier}-Shift-B>", self._set_comparison_base)
+        self.root.bind(f"<{modifier}-Shift-D>", self._open_comparison)
         self._shortcut = "⌘" if sys.platform == "darwin" else "Ctrl+"
 
         shell = ttk.Frame(self.root, padding=(16, 12))
@@ -1196,25 +1203,26 @@ class WireSiftApp:
         label = self.tr("compare_with_baseline") if base is None else self.tr("compare_with_id", id=str(base))
         self._view_menu.entryconfigure(5, label=label, state="normal" if can_compare else "disabled")
 
-    def _set_comparison_base(self) -> None:
+    def _set_comparison_base(self, _event: tk.Event | None = None) -> str:
         if (selected := self._comparison_selection()) is not None:
             self._comparison_base = selected
             self._update_comparison_menu()
+        return "break"
 
-    def _open_comparison(self) -> None:
+    def _open_comparison(self, _event: tk.Event | None = None) -> str:
         project, path = self._project, self._path
         baseline, selected = self._comparison_base, self._comparison_selection()
         if project is None or path is None or baseline is None or selected is None or baseline == selected:
-            return
+            return "break"
         try:
             left = project.get_exchange_preview(baseline)
             right = project.get_exchange_preview(selected)
         except PROJECT_ERRORS:
             self._show_notice("history_error")
-            return
+            return "break"
         if left is None or right is None:
             self._show_notice("history_error")
-            return
+            return "break"
         if window := self.root.children.get("exchange_comparison"):
             window.destroy()
         language = self.language
@@ -1222,6 +1230,7 @@ class WireSiftApp:
             self.root, path.name, (baseline, left), (selected, right), language=language, tr=partial(translate, language),
             on_close=lambda: self._return_to_history_selection(project, str(selected)),
         )
+        return "break"
 
     def _show_tls_details(self) -> None:
         selected = self.history.selection()

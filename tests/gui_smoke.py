@@ -473,25 +473,35 @@ def check_binary_inspector(desktop: Desktop, source: str, path: Path):
 def check_saved_comparison(desktop: Desktop, path: Path):
     app = desktop.app
     history, menu = app.history, app._view_menu
+    modifier = "Command" if sys.platform == "darwin" else "Control"
     desktop.search_with_keyboard("inspector-binary", history, matches=True)
     selected, baseline = history.get_children()
     assert menu.entrycget(5, "state") == "disabled"
+    history.event_generate(f"<{modifier}-Shift-D>")
+    assert "exchange_comparison" not in desktop.root.children
     history.selection_set(baseline)
     desktop.root.update()
-    menu.invoke(4)
+    history.event_generate(f"<{modifier}-Shift-B>")
     assert menu.entrycget(5, "label") == app.tr("compare_with_id", id=baseline)
     assert menu.entrycget(5, "state") == "disabled"
+    history.event_generate(f"<{modifier}-Shift-D>")
+    assert "exchange_comparison" not in desktop.root.children
     history.selection_set(selected)
     desktop.root.update()
     assert menu.entrycget(5, "state") == "normal"
     app._capture_tabs.select(1)
     desktop.until(lambda: app._relay_active, "relay tab active")
     assert menu.entrycget(4, "state") == menu.entrycget(5, "state") == "disabled"
+    app.relay_history.focus_set()
+    desktop.until(lambda: desktop.root.focus_get() == app.relay_history, "relay history focus")
+    app.relay_history.event_generate(f"<{modifier}-Shift-B>")
+    app.relay_history.event_generate(f"<{modifier}-Shift-D>")
+    assert app._comparison_base == int(baseline) and "exchange_comparison" not in desktop.root.children
     app._capture_tabs.select(0)
     desktop.until(lambda: not app._relay_active, "HTTP tab active")
     desktop.search_with_keyboard("inspector-binary", history, matches=True)
     original = app._project.get(int(selected))
-    menu.invoke(5)
+    history.event_generate(f"<{modifier}-Shift-D>")
     window = desktop.root.nametowidget("exchange_comparison")
     desktop.until(window.winfo_viewable, "saved comparison window visible")
     assert window.nametowidget("content.project").get().endswith(path.name)
