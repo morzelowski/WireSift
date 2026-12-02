@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .model import Exchange, RelayConnection
 from .native_proxy import NativeProxy
-from .project import PROJECT_ERRORS, Project
+from .project import PROJECT_ERRORS, Project, ProjectBusyError, closed_project_signature
 from .proxy import DEFAULT_HTTP_BIND_HOST, Proxy, _parse_listener_origin, normalize_bind_host
 from .relay import Relay
 
@@ -59,9 +59,14 @@ class CaptureSession:
         ca_file: Path | None = None, password: str | None = None, http_engine: str = "python",
         port: int = 0, bind_host: str = DEFAULT_HTTP_BIND_HOST,
         additional_http_listeners: Sequence[HttpListenerConfig] = (),
+        project_signature: tuple[int, int, int, int, int] | None = None,
     ):
         self._path = path
         self._password = password
+        self._project_signature = project_signature
+        self._writer_ready = threading.Event()
+        self._writer_start_error: Exception | None = None
+        self._settled_signature: tuple[int, int, int, int, int] | None = None
         self._pending: queue.Queue[Exchange | RelayConnection] = queue.Queue(maxsize=128)
         if relay:
             if target is None:
@@ -112,6 +117,7 @@ class CaptureSession:
             ports = [0] * len(self._listeners)
             ready = threading.Event()
             started = False
+            verified_writer = self._project_signature is not None
 
             def write_when_ready() -> None:
                 ready.wait()
@@ -119,20 +125,32 @@ class CaptureSession:
                     self._write()
 
             try:
+                if verified_writer:
+                    self._start_writer(self._write)
+                    self._writer_started = True
+                    if not self._writer_ready.wait(timeout=4):
+                        raise ProjectBusyError("The project writer did not become ready")
+                    if self._writer_start_error is not None:
+                        raise self._writer_start_error
                 for index in self._bind_order:
                     ports[index] = self._listeners[index].start()
-                try:
-                    threading.Thread(target=write_when_ready, name="project-writer").start()
-                except RuntimeError as error:
-                    raise OSError("Unable to start the project writer.") from error
+                if not verified_writer:
+                    self._start_writer(write_when_ready)
                 self._ports = tuple(ports)
                 self._writer_started = started = True
             except BaseException as error:
-                self._writer_started = started = False
+                started = False
+                if not verified_writer:
+                    self._writer_started = False
                 self._discard_records = True
                 self._ports, failures = self._close_ports(ports)
                 self._stop_failed = self._stopping = self._discard_records = bool(self._ports)
-                self._pending = queue.Queue(maxsize=self._pending.maxsize)
+                if verified_writer:
+                    self._stopping = True
+                    if not self._ports:
+                        self._finish()
+                else:
+                    self._pending = queue.Queue(maxsize=self._pending.maxsize)
                 with self._lock:
                     self._queue_drops = 0
                     self._stop_failures += failures
@@ -142,6 +160,13 @@ class CaptureSession:
             finally:
                 ready.set()
             return self._ports[0]
+
+    @staticmethod
+    def _start_writer(target) -> None:
+        try:
+            threading.Thread(target=target, name="project-writer").start()
+        except RuntimeError as error:
+            raise OSError("Unable to start the project writer.") from error
 
     def stop(self) -> None:
         with self._lifecycle:
@@ -165,6 +190,11 @@ class CaptureSession:
     @property
     def stopped(self) -> bool:
         return self._finished.is_set() and self._drained.is_set()
+
+    @property
+    def settled_signature(self) -> tuple[int, int, int, int, int] | None:
+        """The confirmed closed snapshot after an approved writer stops."""
+        return self._settled_signature if self.stopped else None
 
     @property
     def stop_failed(self) -> bool:
@@ -266,12 +296,19 @@ class CaptureSession:
         project = None
         try:
             try:
-                project = Project(self._path, create=False, password=self._password)
-            except PROJECT_ERRORS:
+                options = {"capture_signature": self._project_signature} if self._project_signature is not None else {}
+                project = Project(self._path, create=False, password=self._password, **options)
+            except Exception as error:
+                if self._project_signature is None and not isinstance(error, PROJECT_ERRORS):
+                    raise
                 with self._lock:
                     self._writer_failed = True
+                if self._project_signature is not None:
+                    self._writer_start_error = error
+                    return
             finally:
                 self._password = None
+                self._writer_ready.set()
             while not self._finished.is_set() or not self._pending.empty():
                 try:
                     exchange = self._pending.get(timeout=0.1)
@@ -299,6 +336,22 @@ class CaptureSession:
         finally:
             try:
                 if project is not None:
-                    project.close()
+                    if self._project_signature is None:
+                        project.close()
+                    else:
+                        self._close_verified_writer(project)
             finally:
                 self._drained.set()
+
+    def _close_verified_writer(self, project: Project) -> None:
+        try:
+            try:
+                settled = project.settle_capture()
+            finally:
+                project.close()
+            if closed_project_signature(self._path) != settled:
+                raise ProjectBusyError("The closed project changed after the capture checkpoint")
+            self._settled_signature = settled
+        except PROJECT_ERRORS:
+            with self._lock:
+                self._writer_failed = True

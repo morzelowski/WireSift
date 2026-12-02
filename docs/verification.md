@@ -140,6 +140,12 @@ Ubuntu 24.04 and Debian 13 x64 installed the HTML and matching encryption packag
 
 The source WebKitGTK probe verified the bundled resources and the blocked external navigation, subframes, unexpected custom resources and connections. The Xvfb run used software rendering. Assistive-technology and real-display coverage remain open on Linux.
 
+### Rust HTTP capture in the installed Linux HTML workspace
+
+The 0.1.6 HTML preview and its separate Rust companion passed on Ubuntu 24.04 and Debian 13 x64 with the matching 0.1.5 SQLCipher companion. The isolated Xvfb tests ran as an unprivileged user without external network access or the Tk package. They opened both project formats through the native picker, sent requests to two synthetic loopback services through one listener, and checked saved counts, history, and message bodies after stopping. The same filter and selected exchange survived the refresh. Reopening confirmed that the data persisted, and closing an active window settled accepted records and released its listener. [Installed smoke](../tests/linux_html_smoke.py) · [Package instructions](distribution.md#html-workspace-on-linux)
+
+The source tests exercise invalid listener addresses, a replaced project, wrong passphrases, and failure to open the writer before binding. The product shows the most recently loaded history during capture and refreshes it after a confirmed stop. [Capture tests](../tests/test_desktop_capture.py)
+
 ### Installed preview restoration
 
 The Ubuntu development DEB from `192bcf4` ran `/usr/bin/wiresift` as an unprivileged user on private Xvfb in a network-disabled Ubuntu 24.04.5 amd64 container. The package SHA-256 `d1af4097c3dfcf19b04906eb0bd2e9829c61b36a1235298ebfb808773c8a2a40` matched the manifest. The later `cf564a8` commit changes only the source GUI test. [Ubuntu artifact and manifest](https://github.com/morzelowski/WireSift/actions/runs/46705488583/artifacts/15519395325) · [Package job](https://github.com/morzelowski/WireSift/actions/runs/46705488583/job/142850342469)

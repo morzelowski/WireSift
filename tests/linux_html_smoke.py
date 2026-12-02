@@ -1,10 +1,13 @@
 """Exercise the GTK/WebKit workspace with disposable local projects under Xvfb."""
 
+import argparse
 from contextlib import closing
 from dataclasses import replace
+import errno
 import json
 import os
 from pathlib import Path
+import socket
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
@@ -14,9 +17,10 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import GLib, Gtk, WebKit2
 
+from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
 from wiresift.linux_html import DesktopWindow
 from wiresift.model import Annotation, Exchange
-from wiresift.project import Project
+from wiresift.project import Project, ProjectBusyError, closed_project_signature
 
 
 _RESPONSE = b'{"fixture":"inventory"}'
@@ -126,12 +130,7 @@ class WorkspaceSmoke:
         )
 
     def inspect(self, exchange_id: int) -> None:
-        self.js("""(() => {
-            const field = document.querySelector('#search');
-            field.value = 'inventory';
-            field.dispatchEvent(new Event('input', { bubbles: true }));
-            field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-        })()""")
+        self.search("inventory")
         selector = f'#history-rows tr[data-row-id="{exchange_id}"] .row-button'
         self.wait_js(f"document.querySelectorAll('#history-rows tr').length === 1 && "
                      f"!!document.querySelector({json.dumps(selector)})", "filtered exchange")
@@ -139,6 +138,14 @@ class WorkspaceSmoke:
         self.wait_js("""document.querySelector('#response-message').textContent.includes('"fixture": "inventory"')
                      && !document.querySelector('#annotation-editor').hidden""",
                      "rendered response and annotation editor")
+
+    def search(self, query: str) -> None:
+        self.js(f"""(() => {{
+            const field = document.querySelector('#search');
+            field.value = {json.dumps(query)};
+            field.dispatchEvent(new Event('input', {{ bubbles: true }}));
+            field.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', bubbles: true }}));
+        }})()""")
 
     def annotate(self) -> None:
         self.js(f"""(() => {{
@@ -219,8 +226,117 @@ class WorkspaceSmoke:
             self.inspect(exchange_id)
             self.check_note()
 
+    def start_capture(self) -> int:
+        assert self.js("window.wiresiftCapabilities?.capture === true")
+        assert self.js("!document.querySelector('#capture-controls').hidden")
+        self.js("""(() => {
+            document.querySelector('#capture-host').value = '127.0.0.1';
+            document.querySelector('#capture-port').value = '0';
+        })()""")
+        self.click("#capture-start")
+        self.wait_js("['running', 'error'].includes(document.querySelector('#capture-status').dataset.state)",
+                     "Rust capture start result")
+        assert self.js("document.querySelector('#capture-status').dataset.state") == "running", self.js(
+            "document.querySelector('#capture-error').textContent || document.querySelector('#status-text').textContent",
+        )
+        address = self.js("document.querySelector('#capture-address').textContent")
+        host, port = address.split(":")
+        assert host == "127.0.0.1" and 1 <= int(port) <= 65535
+        assert self.js("""['#open-project', '#new-project', '#search', '#workspace-target']
+                       .every(selector => document.querySelector(selector).disabled)""")
+        return int(port)
+
+    def wait_saved(self, count: int) -> None:
+        self.wait_js(f"""(() => {{
+            const copy = window.wiresiftLocales[document.querySelector('#locale').value].captureCounts;
+            const expected = copy.replace('{{saved}}', '{count}').replace('{{skipped}}', '0').replace('{{failed}}', '0');
+            return document.querySelector('#capture-counts').textContent === expected;
+        }})()""", f"{count} committed exchanges without drops or failures")
+
+    def wait_capture_closed(self, path: Path, port: int) -> None:
+        def closed():
+            with socket.socket() as client:
+                client.settimeout(0.2)
+                if client.connect_ex(("127.0.0.1", port)) != errno.ECONNREFUSED:
+                    return False
+            try:
+                return closed_project_signature(path)
+            except ProjectBusyError:
+                return False
+
+        self.wait(closed, "released Rust listener and settled project")
+
+    def verify_capture(
+        self, path: Path, expected: tuple[tuple[str, str], ...], *, password: str | None = None,
+    ) -> str:
+        with closing(Project(path, create=False, read_only=True, password=password)) as project:
+            rows = project.history(REQUEST_PATH)
+            assert len(rows) == len(expected)
+            for row, (origin, marker) in zip(reversed(rows), expected, strict=True):
+                assert (row.method, row.status, row.url) == ("POST", 201, origin + REQUEST_PATH)
+                exchange = project.get(row.id)
+                assert exchange is not None
+                assert exchange.request_preview == REQUEST_BODY and exchange.response_preview == RESPONSE_BODY
+                assert ("x-fixture", marker) in tuple((name.lower(), value) for name, value in exchange.request_headers)
+        return str(rows[0].id)
+
+    def run_capture(self, folder: Path) -> None:
+        for password in (None, _PASSPHRASE):
+            encrypted = password is not None
+            path = folder / ("Encrypted capture.wiresiftx" if encrypted else "New capture.wiresift")
+            initial_id = None
+            if encrypted:
+                with closing(Project(path, password=password)) as project:
+                    initial_id = str(project.append(_EXCHANGE))
+            self.choose(path, create=not encrypted, passphrase=password)
+            self.wait_project(path, int(encrypted))
+            if initial_id is not None:
+                self.inspect(int(initial_id))
+
+            with serve_origin() as first, serve_origin() as second:
+                fixtures = ((first, "capture-one"), (second, "capture-two"))
+                port = self.start_capture()
+                for count, (origin, marker) in enumerate(fixtures, start=1):
+                    assert request_through_proxy(port, origin, fixture=marker) == (201, RESPONSE_BODY)
+                    self.wait_saved(count)
+                self.click("#capture-stop")
+                self.wait_js("document.querySelector('#capture-status').dataset.state === 'stopped'", "capture stopped")
+                self.wait_capture_closed(path, port)
+                self.wait_project(path, len(fixtures) + int(encrypted))
+                if initial_id is not None:
+                    assert self.js("document.querySelector('#search').value") == "inventory"
+                    assert self.js("document.querySelector('#history-rows tr[data-selected=true]').dataset.rowId") == initial_id
+                captured_id = self.verify_capture(path, fixtures, password=password)
+                row = f'#history-rows tr[data-row-id="{captured_id}"] .row-button'
+                self.click(row)
+                self.wait_js("document.querySelector('#request-message').textContent.includes('capture-two')",
+                             "captured request headers shown in WebKit")
+                if encrypted:
+                    assert RESPONSE_BODY not in path.read_bytes()
+
+            self.choose(path, passphrase=password)
+            self.wait_project(path, len(fixtures) + int(encrypted))
+            self.click(row)
+            self.wait_js("document.querySelector('#request-message').textContent.includes('capture-two')",
+                         "the captured request is present after a fresh project open")
+
+        shutdown = folder / "Close while capturing.wiresift"
+        self.choose(shutdown, create=True)
+        self.wait_project(shutdown, 0)
+        with serve_origin() as origin:
+            port = self.start_capture()
+            marker = "capture-before-window-close"
+            assert request_through_proxy(port, origin, fixture=marker) == (201, RESPONSE_BODY)
+            self.wait_saved(1)
+            self.desktop.window.close()
+            self.wait_capture_closed(shutdown, port)
+            self.verify_capture(shutdown, ((origin, marker),))
+
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--capture", action="store_true", help="also exercise the installed Rust capture companion")
+    args = parser.parse_args()
     with TemporaryDirectory(prefix="wiresift-linux-html-smoke-") as directory:
         scratch = Path(directory).resolve()
         for name in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
@@ -237,6 +353,8 @@ def main() -> None:
         def exercise() -> bool:
             try:
                 smoke.run(projects)
+                if args.capture:
+                    smoke.run_capture(projects)
             except Exception as error:
                 failures.append(error)
             finally:
@@ -251,6 +369,8 @@ def main() -> None:
         if failures:
             raise failures[0]
     print("GTK/WebKit created a project, opened plain and encrypted fixtures, and verified saved annotations.")
+    if args.capture:
+        print("GTK/WebKit recorded real loopback requests to plain and encrypted projects, reopened them, and released capture on close.")
 
 
 if __name__ == "__main__":

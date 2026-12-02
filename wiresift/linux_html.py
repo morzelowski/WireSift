@@ -8,6 +8,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from .linux_capture import CaptureClient
 from .project import ENCRYPTED_PROJECT_SUFFIX, valid_annotation_note
 
 _PAGE_URI = "wiresift://desktop/index.html"
@@ -23,10 +24,17 @@ _POLICY = (
     "connect-src 'none'; worker-src 'none'; object-src 'none'; img-src 'none'"
 )
 _PROJECT_ACTIONS = {"open", "create"}
+_CAPTURE_ACTIONS = {"captureStart", "captureStatus", "captureStop"}
+_CAPTURE_ERRORS = {
+    "capture_unavailable", "capture_start_failed", "capture_stop_failed", "capture_unconfirmed",
+    "project_busy", "project_changed", "unlock_failed", "encryption_unavailable", "invalid_request",
+}
 _REQUEST_KEYS = {
     "open": {"action", "locale"}, "create": {"action", "locale"},
     "history": {"action", "query", "before"}, "resources": {"action", "before"},
     "message": {"action", "id"}, "annotate": {"action", "id", "note", "bookmarked"},
+    "captureStart": {"action", "bindHost", "port"},
+    "captureStatus": {"action"}, "captureStop": {"action"},
 }
 _ERRORS = {
     "unsupported_project", "invalid_request", "project_read_failed", "not_found", "project_busy", "project_changed",
@@ -38,8 +46,13 @@ _ANNOTATION_LIMIT = 32768
 _REPLY_LIMIT = 512 * 1024
 _STDIN_HELPER = (
     "import runpy, sys; sys.path[:0] = sys.argv[1:3]; del sys.argv[1:3]; "
-    "runpy.run_module('wiresift.desktop_project', run_name='__main__')"
+    "runpy.run_module(sys.argv.pop(1), run_name='__main__')"
 )
+_CAPABILITIES = f"""
+if (window === window.top && location.href === {json.dumps(_PAGE_URI)}) {{
+    Object.defineProperty(window, "wiresiftCapabilities", {{ value: Object.freeze({{capture: true}}) }});
+}}
+"""
 _LABELS = {
     "en": ("Open project", "Open", "New project", "Create", "Cancel", "Unlock encrypted project", "Passphrase", "Unlock"),
     "pl": ("Otwórz projekt", "Otwórz", "Nowy projekt", "Utwórz", "Anuluj", "Odblokuj zaszyfrowany projekt", "Hasło", "Odblokuj"),
@@ -108,6 +121,14 @@ def _parse_request(raw: str | None) -> dict | None:
     if action in _PROJECT_ACTIONS:
         if "locale" in fields and (not isinstance(fields["locale"], str) or fields["locale"] not in _LABELS):
             return None
+    elif action in _CAPTURE_ACTIONS:
+        if fields.keys() != allowed:
+            return None
+        if action == "captureStart" and (
+            fields["bindHost"] not in ("127.0.0.1", "::1") or type(fields["port"]) is not int
+            or not 0 <= fields["port"] <= 65535
+        ):
+            return None
     elif action in ("history", "resources"):
         before = fields.get("before")
         query = fields.get("query", "")
@@ -141,6 +162,12 @@ def _default_error(action: str) -> str:
     return "project_read_failed"
 
 
+def _helper_arguments(module: str, *arguments: str) -> tuple[str, ...]:
+    root = Path(__file__).resolve().parents[1]
+    companion = root.with_name("wiresift") if root == Path("/usr/lib/wiresift-html") else root
+    return (sys.executable, "-I", "-c", _STDIN_HELPER, str(root), str(companion), module, *arguments)
+
+
 def _run_project(selection: _Selection, fields: dict) -> dict:
     """Use the shared project backend with an 8-second process deadline and private stdin."""
     action = fields["action"]
@@ -148,12 +175,8 @@ def _run_project(selection: _Selection, fields: dict) -> dict:
     payload = {key: value for key, value in fields.items() if key != "locale"}
     if selection.passphrase is not None:
         payload["_passphrase"] = selection.passphrase
-    root = Path(__file__).resolve().parents[1]
-    companion = root.with_name("wiresift") if root == Path("/usr/lib/wiresift-html") else root
-    arguments = [sys.executable, "-I", "-c", _STDIN_HELPER, str(root), str(companion),
-                 f"--desktop-project-{mode}", str(selection.path)]
-    if selection.stamp is not None:
-        arguments.append(selection.stamp)
+    stamp = (selection.stamp,) if selection.stamp is not None else ()
+    arguments = _helper_arguments("wiresift.desktop_project", f"--desktop-project-{mode}", str(selection.path), *stamp)
     error = _default_error(action)
     try:
         data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -171,6 +194,64 @@ def _run_project(selection: _Selection, fields: dict) -> dict:
     return _failure(error)
 
 
+def _stopped_capture() -> dict:
+    return {"state": "stopped", "address": "", "saved": 0, "skipped": 0, "failed": 0, "writerFailed": False}
+
+
+def _verify_capture(result: dict, action: str) -> dict:
+    if not result["ok"]:
+        code = result.get("error")
+        allowed = _CAPTURE_ERRORS if action == "captureStart" else {"capture_stop_failed", "project_changed"}
+        return _failure(code if isinstance(code, str) and code in allowed else "capture_unconfirmed")
+    capture = result.get("capture")
+    keys = {"state", "address", "saved", "skipped", "failed", "writerFailed"}
+    if not isinstance(capture, dict) or capture.keys() != keys:
+        return _failure("capture_unconfirmed")
+    state, address = capture["state"], capture["address"]
+    if state not in ("running", "stopped") or not isinstance(address, str) or type(capture["writerFailed"]) is not bool:
+        return _failure("capture_unconfirmed")
+    if state == "running" or address:
+        authority, separator, port = address.rpartition(":")
+        if (not separator or authority not in ("127.0.0.1", "[::1]") or not 1 <= len(port) <= 5
+                or not port.isascii() or not port.isdecimal() or not 1 <= int(port) <= 65535 or str(int(port)) != port):
+            return _failure("capture_unconfirmed")
+    if any(type(capture[key]) is not int or not 0 <= capture[key] <= 2**53 - 1 for key in ("saved", "skipped", "failed")):
+        return _failure("capture_unconfirmed")
+    if (action == "captureStart" and state != "running") or (action == "captureStop" and state != "stopped"):
+        return _failure("capture_unconfirmed")
+    if state == "stopped":
+        stamp = result.get("_projectStamp")
+        if not isinstance(stamp, str) or not 1 <= len(stamp) <= 160:
+            return _failure("capture_unconfirmed")
+        return {"ok": True, "capture": capture, "_projectStamp": stamp}
+    return {"ok": True, "capture": capture}
+
+
+def _run_capture(client: CaptureClient, selection: _Selection, fields: dict) -> tuple[dict, bool]:
+    action = fields["action"]
+    payload = dict(fields)
+    if action == "captureStart":
+        payload.update(_projectPath=str(selection.path), _projectStamp=selection.stamp)
+        if selection.passphrase is not None:
+            payload["_passphrase"] = selection.passphrase
+    try:
+        result = _verify_capture(client.exchange(payload), action)
+    except (OSError, ValueError, RecursionError):
+        result = _failure("capture_unconfirmed")
+    keep = (result.get("error") == "capture_stop_failed" or result.get("capture", {}).get("state") == "running")
+    if keep and client.alive:
+        return result, True
+    orderly = client.close()
+    if keep or not orderly:
+        result = _failure("capture_unconfirmed")
+    return result, client.alive
+
+
+def _cleanup_capture(client: CaptureClient) -> tuple[dict, bool]:
+    client.close()
+    return _failure("capture_unconfirmed"), client.alive
+
+
 class DesktopWindow:
     """Own one isolated WebKit view and the project scope granted by its native chooser."""
 
@@ -181,6 +262,8 @@ class DesktopWindow:
         self._selected = None
         self._pending = None
         self._dialog = None
+        self._capture: CaptureClient | None = None
+        self._settled_capture = _stopped_capture()
         self._closed = False
         self._navigation_allowed = False
         self._document_ready = False
@@ -201,6 +284,10 @@ class DesktopWindow:
         security.register_uri_scheme_as_cors_enabled("wiresift")
         self._context.register_uri_scheme("wiresift", self._serve_asset)
         self._manager = self.WebKit.UserContentManager()
+        self._manager.add_script(self.WebKit.UserScript.new(
+            _CAPABILITIES, self.WebKit.UserContentInjectedFrames.TOP_FRAME,
+            self.WebKit.UserScriptInjectionTime.START, [_PAGE_URI], None,
+        ))
         self._bridge_handler = self._manager.connect("script-message-with-reply-received::wiresift", self._receive)
         if not self._manager.register_script_message_handler_with_reply("wiresift", None):
             raise RuntimeError("The desktop bridge could not be registered.")
@@ -313,8 +400,12 @@ class DesktopWindow:
             self._dialog = None
         self._filter_cancellable.cancel()
         self._filter_cache.cleanup()
+        capture, self._capture = self._capture, None
+        if capture is not None:
+            capture.request_close()
+            self._executor.submit(capture.close)
         # A helper already executing an authorized operation has its own 8-second deadline.
-        self._executor.shutdown(wait=False, cancel_futures=True)
+        self._executor.shutdown(wait=False, cancel_futures=capture is None)
         if self.Gtk.main_level():
             self.Gtk.main_quit()
 
@@ -333,16 +424,22 @@ class DesktopWindow:
             fields = _parse_request(value.to_json(0))
         except (TypeError, self.GLib.Error):
             fields = None
+        if self._pending is None and self._capture is not None and self._selected is None and not self._capture.alive:
+            self._capture = None
         if fields is None:
             self._send_reply(context, reply, _failure("invalid_request"))
         elif self._pending is not None:
             self._send_reply(context, reply, _failure("busy"))
-        elif fields["action"] not in _PROJECT_ACTIONS and self._selected is None:
+        elif self._capture is not None and fields["action"] not in {"captureStatus", "captureStop"}:
+            self._send_reply(context, reply, _failure("capture_unconfirmed" if self._selected is None else "project_busy"))
+        elif fields["action"] not in _PROJECT_ACTIONS and self._selected is None and self._capture is None:
             self._send_reply(context, reply, _failure("no_project"))
         else:
             self._pending = _Request(fields, context, reply.ref())
             if self._pending.action in _PROJECT_ACTIONS:
                 self._choose_project()
+            elif self._pending.action in _CAPTURE_ACTIONS:
+                self._start_capture_worker(self._selected)
             else:
                 self._start_worker(self._selected)
         return True
@@ -460,6 +557,44 @@ class DesktopWindow:
         future = self._executor.submit(_run_project, selection, request.fields)
         future.add_done_callback(queue_reply)
 
+    def _start_capture_worker(self, selection: _Selection | None) -> None:
+        request = self._pending
+        if request.action == "captureStart":
+            if selection is None or selection.stamp is None:
+                self._complete(_failure("project_changed"))
+                return
+            self._capture = CaptureClient(_helper_arguments("wiresift.desktop_capture"))
+        client = self._capture
+        if client is None:
+            self._complete({"ok": True, "capture": self._settled_capture})
+            return
+
+        def queue_reply(finished):
+            if not self._closed:
+                self.GLib.idle_add(self._capture_ready, request, selection, client, finished)
+
+        future = (self._executor.submit(_run_capture, client, selection, request.fields)
+                  if selection is not None else self._executor.submit(_cleanup_capture, client))
+        future.add_done_callback(queue_reply)
+
+    def _capture_ready(self, request: _Request, selection: _Selection | None, client: CaptureClient, future) -> bool:
+        if self._closed or self._pending is not request or self._capture is not client:
+            return False
+        try:
+            result, keep = future.result()
+        except Exception:
+            result, keep = _failure("capture_unconfirmed"), True
+            self._executor.submit(client.close)
+        self._capture = client if keep else None
+        if result.get("error") in {"project_changed", "capture_unconfirmed"}:
+            self._selected = None
+        stamp = result.pop("_projectStamp", None)
+        if stamp is not None and selection is not None:
+            self._selected = _Selection(selection.path, stamp, selection.passphrase)
+            self._settled_capture = result["capture"]
+        self._complete(result)
+        return False
+
     def _operation_ready(self, request: _Request, selection: _Selection, future) -> bool:
         if self._closed or self._pending is not request:
             return False
@@ -488,6 +623,8 @@ class DesktopWindow:
                 self._complete(_failure(fallback))
                 return False
             self._selected = _Selection(selection.path, stamp, selection.passphrase)
+            if action in _PROJECT_ACTIONS:
+                self._settled_capture = _stopped_capture()
         self._complete(result)
         return False
 

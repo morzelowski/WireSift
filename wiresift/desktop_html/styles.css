@@ -129,6 +129,7 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accen
 
 .tool[aria-current="page"] { border-color: var(--border); border-bottom-color: var(--accent); background: var(--selected); }
 .workspace { display: grid; grid-template-rows: auto auto minmax(0, 1fr); min-width: 0; min-height: 0; }
+.workspace[data-capture="true"][data-view="proxy"] { grid-template-rows: auto auto auto minmax(0, 1fr); }
 .subbar {
   min-height: 40px;
   padding: 5px 12px;
@@ -144,6 +145,32 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accen
   font-size: 13px;
   font-weight: 660;
 }
+
+.capture-controls {
+  display: grid;
+  gap: 5px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.capture-toolbar, .capture-feedback, #capture-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.capture-toolbar h2 { margin: 0 3px 0 0; font-size: 13px; font-weight: 660; }
+.capture-toolbar label { display: flex; align-items: center; gap: 5px; }
+#capture-port { width: 78px; }
+#capture-port-hint, .capture-feedback, #capture-error { font-size: 11px; }
+#capture-start:not(:disabled) { color: var(--accent-text); background: var(--accent); }
+#capture-start:hover:not(:disabled) { filter: brightness(1.09); }
+#capture-start:focus-visible { outline-color: var(--accent-text); }
+#capture-status[data-state="running"] #capture-state-label { color: var(--good); }
+#capture-status[data-state="error"] #capture-state-label, #capture-error { color: var(--danger); }
+#capture-address { white-space: nowrap; }
+#capture-error { margin: 0; }
 
 .toolbar { min-height: 46px; gap: 7px; padding: 6px 12px; }
 .search { flex: 0 1 420px; min-width: 100px; }

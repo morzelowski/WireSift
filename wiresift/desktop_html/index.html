@@ -29,6 +29,32 @@
   </nav>
   <main class="workspace" data-view="proxy">
     <header class="subbar"><h1 id="workspace-title" data-i18n="history">HTTP history</h1></header>
+    <section id="capture-controls" class="capture-controls" aria-labelledby="capture-title" hidden>
+      <div class="capture-toolbar">
+        <h2 id="capture-title" data-i18n="captureTitle">Local HTTP capture</h2>
+        <label><span data-i18n="captureInterface">Interface</span>
+          <select id="capture-host">
+            <option value="127.0.0.1">127.0.0.1 (IPv4)</option>
+            <option value="::1">::1 (IPv6)</option>
+          </select>
+        </label>
+        <label><span data-i18n="capturePort">Port</span>
+          <input id="capture-port" type="number" inputmode="numeric" min="0" max="65535" step="1" value="0" aria-describedby="capture-port-hint">
+        </label>
+        <span id="capture-port-hint" class="muted" data-i18n="captureAutomaticPort">0 = automatic</span>
+        <button id="capture-start" type="button" data-i18n="captureStart" disabled>Start capture</button>
+        <button id="capture-stop" type="button" data-i18n="captureStop" disabled>Stop capture</button>
+      </div>
+      <div class="capture-feedback">
+        <div id="capture-status" data-state="idle">
+          <span id="capture-state-label" role="status"></span>
+          <code id="capture-address" hidden></code>
+          <span id="capture-counts" class="muted" hidden></span>
+        </div>
+        <span id="capture-help" class="muted" data-i18n="captureAfterStop">History refreshes when capture stops.</span>
+      </div>
+      <p id="capture-error" role="alert" hidden></p>
+    </section>
     <div class="toolbar">
       <label class="search"><span class="sr-only" data-i18n="search">Search HTTP history</span>
         <input id="search" type="search" autocomplete="off" data-placeholder="searchPlaceholder" placeholder="Search method, host, or path" disabled>

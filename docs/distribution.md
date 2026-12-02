@@ -79,13 +79,20 @@ CI builds twice and compares the output. It tests a real package version upgrade
 
 ### HTML workspace on Linux
 
-The `wiresift-html` development package opens the bundled workspace in a GTK window using the distribution's WebKitGTK 4.1 API. It has a separate launcher and menu entry. The installed prototype was exercised on Ubuntu 24.04 and Debian 13 x64. The existing `wiresift` package handles live capture. Install a matching `wiresift-encryption-runtime` package to open and annotate encrypted projects. A save already accepted at window close may finish within the helper's eight-second deadline. [Ubuntu package](https://packages.ubuntu.com/noble/gir1.2-webkit2-4.1) · [WebKitGTK API](https://webkitgtk.org/reference/webkit2gtk/stable/signal.UserContentManager.script-message-with-reply-received.html) · [Encryption runtime](encryption.md)
+The `wiresift-html` development package opens the bundled workspace in a GTK window using the distribution's WebKitGTK 4.1 API. Install `wiresift-html-native-capture` to enable the Rust listener and `wiresift-encryption-runtime` to use encrypted projects. The base preview also works for editing and browsing closed projects without the Rust companion. [Ubuntu package](https://packages.ubuntu.com/noble/gir1.2-webkit2-4.1) · [WebKitGTK API](https://webkitgtk.org/reference/webkit2gtk/stable/signal.UserContentManager.script-message-with-reply-received.html) · [Encryption runtime](encryption.md)
+
+Open or create a project, then use **Proxy** to select a loopback address and port. Leave the port at `0` to let the operating system choose one. Start capture and point a local diagnostic client at the displayed address. Its HTTP request chooses the loopback destination. WireSift displays saved, skipped, and failed counts during capture. Stop capture to close the listener and refresh history after the recorded exchanges settle. The project remains selected with its current filter. An in-progress connection can be canceled at Stop.
 
 Build the HTML package from a Git checkout with the same tools as the existing Linux package.
 
 ```sh
 WIRESIFT_DEB_MAINTAINER='WireSift prototype <maintainers@wiresift.invalid>' \
-  packaging/linux/build-deb.sh 0.1.5 dist --html
+  packaging/linux/build-deb.sh 0.1.6 dist --html
+python3 engine/build_extension.py
+python3 engine/collect_notices.py build/html-rust-notices
+WIRESIFT_DEB_MAINTAINER='WireSift prototype <maintainers@wiresift.invalid>' \
+  packaging/linux/build-native-deb.sh wiresift/_native_capture.abi3.so \
+  build/html-rust-notices 0.1.6 0.1.6 dist --html
 ```
 
 Build the companion from the approved release wheel for the target system Python. One output directory per distribution keeps the ABI-specific packages distinct.
@@ -95,14 +102,16 @@ python3 -m venv build/encryption-venv
 WIRESIFT_DEB_MAINTAINER='WireSift prototype <maintainers@wiresift.invalid>' \
   bash packaging/encryption/build-encryption-deb.sh build/encryption-venv/bin/python \
   /path/to/verified-release 0.1.5 0.1.5 dist
-sudo apt install ./dist/wiresift-html_0.1.5_all.deb ./dist/wiresift-encryption-runtime_0.1.5_amd64.deb
+sudo apt install ./dist/wiresift-html_0.1.6_all.deb ./dist/wiresift-html-native-capture_0.1.6_amd64.deb \
+  ./dist/wiresift-encryption-runtime_0.1.5_amd64.deb
 wiresift-html
 ```
 
-To repeat the installed workspace smoke, run this from a graphical session with the two packages installed and the project source available.
+To repeat the installed workspace smoke, run this from a graphical session with the three packages installed and the project source available.
 
 ```sh
-PYTHONPATH=/usr/lib/wiresift-html:/usr/lib/wiresift /usr/bin/python3 tests/linux_html_smoke.py
+PYTHONPATH=/usr/lib/wiresift-html:/usr/lib/wiresift:"$PWD" \
+  /usr/bin/python3 -P -m tests.linux_html_smoke --capture
 ```
 
 ## macOS

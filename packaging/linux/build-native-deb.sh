@@ -2,8 +2,8 @@
 set -euo pipefail
 umask 022
 
-if [[ $# -ne 5 ]]; then
-    echo "Usage: $0 EXTENSION RUST_NOTICES_DIR VERSION MIN_WIRESIFT_VERSION OUTPUT_DIRECTORY" >&2
+if [[ $# -ne 5 && ( $# -ne 6 || $6 != --html ) ]]; then
+    echo "Usage: $0 EXTENSION RUST_NOTICES_DIR VERSION MIN_WIRESIFT_VERSION OUTPUT_DIRECTORY [--html]" >&2
     exit 2
 fi
 
@@ -36,21 +36,26 @@ mkdir -p -- "$5"
 output_dir=$(cd -- "$5" && pwd)
 work_dir=$(mktemp -d "$output_dir/.packaging.XXXXXXXX")
 trap 'rm -rf -- "$work_dir"' EXIT
-package_name=wiresift-native-capture
+base_package=wiresift
+if [[ ${6:-} == --html ]]; then base_package=wiresift-html; fi
+package_name=$base_package-native-capture
 stage="$work_dir/payload"
-module_dir="$stage/usr/lib/wiresift/wiresift"
+module_dir="$stage/usr/lib/$base_package/wiresift"
 notice_dir="$stage/usr/share/doc/$package_name"
 mkdir -p "$stage/DEBIAN" "$module_dir" "$notice_dir" "$work_dir/debian"
 staged_extension="$module_dir/_native_capture.abi3.so"
 install -m 0644 -- "$extension" "$staged_extension"
 
-/usr/bin/python3 -I -S - "$module_dir" <<'PY'
+/usr/bin/python3 -I -S - "$module_dir" "$base_package" <<'PY'
 import sys
 
 if sys.version_info < (3, 12):
     raise SystemExit("The Debian launcher requires Python 3.12 or newer")
 sys.path.insert(0, sys.argv[1])
 from _native_capture import Listener
+
+if sys.argv[2] == "wiresift-html" and not callable(getattr(Listener, "from_request", None)):
+    raise SystemExit("The HTML workspace requires request-selected routing in the Rust runtime")
 PY
 
 cat > "$work_dir/debian/control" <<EOF
@@ -72,7 +77,7 @@ Package: $package_name
 Version: $version
 Architecture: $architecture
 Maintainer: $maintainer
-Depends: wiresift (>= $base_version), python3 (>= 3.12), $native_dependencies
+Depends: $base_package (>= $base_version), python3 (>= 3.12), $native_dependencies
 Section: net
 Priority: optional
 Description: native HTTP capture engine for WireSift

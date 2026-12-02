@@ -9,11 +9,20 @@
   const headerLimit = 100;
   const annotationLimit = 4096;
   const idPattern = /^[1-9]\d{0,18}$/;
+  const captureAvailable = window.wiresiftCapabilities?.capture === true;
+  const captureActions = new Set(["captureStart", "captureStatus", "captureStop"]);
+  const captureHosts = new Set(["127.0.0.1", "::1"]);
+  const captureAddress = /^(127\.0\.0\.1|\[::1\]):([1-9]\d{0,4})$/;
+  const captureLabels = {
+    idle: "captureIdle", starting: "captureStarting", running: "captureRunning",
+    stopping: "captureStopping", stopped: "captureStopped", error: "captureStatusError",
+  };
   const errorCodes = new Set([
     "invalid_request", "project_read_failed", "project_create_failed", "project_created_unavailable",
     "project_exists", "project_busy", "project_changed", "unsupported_project",
     "unlock_failed", "encryption_unavailable", "not_found", "no_project", "busy", "bridgeUnavailable",
     "annotation_save_failed", "annotation_save_unconfirmed",
+    "capture_unavailable", "capture_start_failed", "capture_stop_failed", "capture_unconfirmed",
   ]);
   function workspaceState(display = { request: "pretty", response: "pretty" }) {
     return {
@@ -38,11 +47,16 @@
   let visibleDraft = null;
   let reopenDraft = null;
   let pendingAnnotation = null;
-  const workspaceLocked = () => state.projectAction !== null || pendingAnnotation !== null;
+  const capture = { pending: "", snapshot: null, error: "", uncertain: false };
+  const captureActive = () => capture.uncertain || capture.snapshot?.state === "running";
+  const captureLocked = () => Boolean(capture.pending) || captureActive();
+  const workspaceLocked = () => state.projectAction !== null || pendingAnnotation !== null || captureLocked();
   const bridgeQueue = new Map();
   let nativeReading = false;
   let messageVersion = 0;
   let queryTimer;
+  let captureTimer;
+  let captureVersion = 0;
 
   function preference(key, value) {
     try {
@@ -402,18 +416,48 @@
     renderDetails();
   }
 
+  function syncCaptureControls() {
+    if (!captureAvailable) return;
+    const active = captureActive();
+    const locked = workspaceLocked();
+    $("capture-controls").hidden = state.view !== "proxy";
+    $("capture-host").disabled = $("capture-port").disabled = !state.project || locked;
+    $("capture-port").setAttribute("aria-invalid", String(capture.error === "captureInvalidPort"));
+    $("capture-start").disabled = !state.project || locked || annotationReadingPage();
+    $("capture-stop").disabled = !active || Boolean(capture.pending);
+    const { snapshot, error } = capture;
+    let phase = snapshot?.state ?? (error ? "error" : "idle");
+    if (capture.pending) phase = capture.pending === "captureStart" ? "starting" : "stopping";
+    else if (capture.uncertain) phase = "error";
+    $("capture-status").dataset.state = phase;
+    const label = tr(captureLabels[phase]);
+    if ($("capture-state-label").textContent !== label) $("capture-state-label").textContent = label;
+    $("capture-address").hidden = !snapshot?.address;
+    $("capture-address").textContent = snapshot?.address ?? "";
+    $("capture-counts").hidden = !snapshot;
+    $("capture-counts").textContent = !snapshot ? "" : tr("captureCounts", {
+      saved: humanNumber(snapshot.saved), skipped: humanNumber(snapshot.skipped), failed: humanNumber(snapshot.failed),
+    });
+    const warning = error || (snapshot?.writerFailed ? "captureWriterFailed" : "");
+    const alert = $("capture-error");
+    alert.hidden = !warning;
+    const message = warning ? tr(warning) : "";
+    if (alert.textContent !== message) alert.textContent = message;
+  }
+
   function syncControls() {
     const active = current();
     const error = state.error || active.error;
     const changingProject = state.projectAction !== null;
     const locked = workspaceLocked();
     const pagingBlocked = locked || annotationReadingPage();
+    const rowsLocked = Boolean(pendingAnnotation) || captureLocked();
     $("new-project").disabled = $("open-project").disabled = locked;
     $("search").disabled = !state.project || locked;
     $("resource-search").disabled = !target.loaded || locked;
     $("workspace-proxy").disabled = $("workspace-target").disabled = locked;
     $("details-toggle").disabled = $("close-details").disabled = Boolean(pendingAnnotation);
-    for (const button of rowButtons.values()) button.disabled = Boolean(pendingAnnotation);
+    for (const button of rowButtons.values()) button.disabled = rowsLocked;
     for (const entry of resources.visible) entry.button.disabled = Boolean(pendingAnnotation);
     $("newer").disabled = pagingBlocked || active.pages.length < 2;
     $("older").disabled = pagingBlocked || active.nextBefore === null;
@@ -428,6 +472,7 @@
     $("status-indicator").dataset.state = !changingProject && error ? "error" : state.project ? "open" : "idle";
     $("status-text").textContent = status;
     syncAnnotationControls();
+    syncCaptureControls();
   }
 
   function setLocale(locale, persist = false) {
@@ -455,14 +500,15 @@
     const bridge = window.webkit?.messageHandlers?.wiresift;
     if (!bridge || typeof bridge.postMessage !== "function") return { ok: false, error: "bridgeUnavailable" };
     const annotation = data.action === "annotate";
+    const transportFailure = captureActions.has(data.action) ? { ok: false, transport: true } : null;
     try {
       const response = await bridge.postMessage(data);
       return response && typeof response === "object" ? response
-        : { ok: false, error: annotation ? "annotation_save_unconfirmed" : "invalid_request" };
+        : transportFailure ?? { ok: false, error: annotation ? "annotation_save_unconfirmed" : "invalid_request" };
     } catch {
       const fallback = annotation ? "annotation_save_unconfirmed"
         : data.action === "create" ? "project_create_failed" : "project_read_failed";
-      return { ok: false, error: fallback };
+      return transportFailure ?? { ok: false, error: fallback };
     }
   }
 
@@ -473,7 +519,8 @@
     nativeReading = true;
     // Keep at most one waiting request of each kind; the native bridge admits one active operation.
     const result = job.isCurrent() ? await callNative(job.data) : { ok: false, error: "busy" };
-    if (job.data.action !== "open" && job.data.action !== "create" && result.error === "project_changed") dropChangedProject();
+    if (!captureActions.has(job.data.action) && job.data.action !== "open" && job.data.action !== "create"
+        && result.error === "project_changed") dropChangedProject();
     else if (job.data.action === "annotate" && result.error === "annotation_save_unconfirmed") dropChangedProject(result.error);
     job.resolve(result);
     nativeReading = false;
@@ -490,6 +537,98 @@
 
   function reportedError(response, fallback = "project_read_failed") {
     return errorCodes.has(response.error) ? response.error : fallback;
+  }
+
+  function usableCapture(snapshot) {
+    if (!snapshot || !["running", "stopped"].includes(snapshot.state) || typeof snapshot.address !== "string"
+        || typeof snapshot.writerFailed !== "boolean") return false;
+    if (snapshot.state === "running" || snapshot.address) {
+      const address = captureAddress.exec(snapshot.address);
+      if (!address || Number(address[2]) > 65535) return false;
+    }
+    return [snapshot.saved, snapshot.skipped, snapshot.failed].every(value => Number.isSafeInteger(value) && value >= 0);
+  }
+
+  function acceptCaptureReply(result, action) {
+    if (result.ok === true && usableCapture(result.capture)) {
+      const stopped = result.capture.state === "stopped";
+      const refresh = stopped && (captureActive() || action === "captureStop");
+      if (capture.uncertain || action !== "captureStatus" || stopped) capture.error = "";
+      capture.snapshot = result.capture;
+      capture.uncertain = false;
+      return refresh;
+    }
+    // Transport failure is different from a native reply that explicitly released the project.
+    if (result.transport || typeof result.ok !== "boolean" || result.ok || result.error === "bridgeUnavailable") {
+      capture.uncertain = true;
+      capture.error = "captureConnectionLost";
+      return false;
+    }
+    const error = reportedError(result, "captureStatusError");
+    if (["capture_unconfirmed", "project_changed", "no_project"].includes(error)) {
+      dropChangedProject(error);
+      return false;
+    }
+    capture.error = error;
+    return false;
+  }
+
+  async function updateCapture(result, action, control, restoreFocus) {
+    const refresh = acceptCaptureReply(result, action);
+    syncControls();
+    if (refresh) {
+      target.loaded = false;
+      await readPage(proxy, proxy.pages);
+    }
+    if (restoreFocus && (document.activeElement === document.body || document.activeElement === control)) {
+      const next = captureActive() ? $("capture-stop") : $("capture-start");
+      if (!next.disabled) next.focus({ preventScroll: true });
+      else focusWorkspace();
+    }
+    scheduleCaptureStatus();
+  }
+
+  function scheduleCaptureStatus() {
+    clearTimeout(captureTimer);
+    if (captureActive() && !capture.pending) captureTimer = setTimeout(pollCapture, 1000);
+  }
+
+  async function pollCapture() {
+    const version = captureVersion;
+    const isCurrent = () => version === captureVersion && captureActive() && !capture.pending;
+    if (!isCurrent()) return;
+    const result = await send({ action: "captureStatus" }, isCurrent);
+    if (!isCurrent()) return;
+    const stop = $("capture-stop");
+    // Preserve focus if polling observes an externally terminated capture.
+    await updateCapture(result, "captureStatus", stop, document.activeElement === stop);
+  }
+
+  async function changeCapture(action, control) {
+    if (!captureAvailable || control.disabled || !state.project) return;
+    const restoreFocus = document.activeElement === control;
+    const data = { action };
+    if (action === "captureStart") {
+      const input = $("capture-port");
+      const port = input.value === "" ? 0 : input.valueAsNumber;
+      const bindHost = $("capture-host").value;
+      if (!input.validity.valid || !Number.isInteger(port) || port < 0 || port > 65535 || !captureHosts.has(bindHost)) {
+        capture.error = "captureInvalidPort";
+        syncCaptureControls();
+        input.focus();
+        return;
+      }
+      Object.assign(data, { bindHost, port });
+      capture.snapshot = null;
+    }
+    clearTimeout(captureTimer);
+    ++captureVersion;
+    capture.error = "";
+    capture.pending = action;
+    syncControls();
+    const result = await send(data);
+    capture.pending = "";
+    await updateCapture(result, action, control, restoreFocus);
   }
 
   function usablePage(response) {
@@ -598,6 +737,9 @@
 
   function resetWorkspaces() {
     clearTimeout(queryTimer);
+    clearTimeout(captureTimer);
+    ++captureVersion;
+    Object.assign(capture, { pending: "", snapshot: null, error: "", uncertain: false });
     ++messageVersion;
     state.pendingQuery = false;
     $("search").value = $("resource-search").value = "";
@@ -821,6 +963,18 @@
 
   $("new-project").addEventListener("click", () => void selectProject("create"));
   $("open-project").addEventListener("click", () => void selectProject("open"));
+  if (captureAvailable) {
+    document.querySelector(".workspace").dataset.capture = "true";
+    $("capture-port").addEventListener("input", () => {
+      if (capture.error === "captureInvalidPort" && $("capture-port").validity.valid) {
+        capture.error = "";
+        syncCaptureControls();
+      }
+    });
+    for (const [id, action] of [["capture-start", "captureStart"], ["capture-stop", "captureStop"]]) {
+      $(id).addEventListener("click", event => void changeCapture(action, event.currentTarget));
+    }
+  }
   $("search").maxLength = 200;
   $("search").addEventListener("input", () => scheduleSearch());
   $("search").addEventListener("keydown", event => {

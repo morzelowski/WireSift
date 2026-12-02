@@ -166,12 +166,20 @@ class Project:
 
     def __init__(
         self, path: Path, *, create: bool = True, password: str | None = None, read_only: bool = False,
+        capture_signature: tuple[int, int, int, int, int] | None = None,
     ) -> None:
         if create and read_only:
             raise ValueError("A read-only project must already exist")
+        if capture_signature is not None and (create or read_only):
+            raise ValueError("A capture writer requires an existing project")
         path = Path(path).resolve(strict=True) if read_only else Path(path).absolute()
         if read_only:
             closed_project_signature(path)
+        if capture_signature is not None:
+            _assert_project_signature(path, capture_signature)
+            if closed_project_signature(path) != capture_signature:
+                raise ProjectChangedError("The selected project changed")
+        self._capture_target = (path, capture_signature[:2]) if capture_signature is not None else None
         backend, phrase = _project_backend(path, password)
         self.encrypted = phrase is not None
         self._immutable_cipher = read_only and self.encrypted
@@ -191,8 +199,14 @@ class Project:
         self._db = backend.connect(f"{path.as_uri()}?{options}", uri=True, timeout=1.0)
         self.packet_archive = PacketArchive(self._db)
         try:
+            if capture_signature is not None:
+                _assert_project_signature(path, capture_signature)
+                if self._db.execute("PRAGMA locking_mode = EXCLUSIVE").fetchone()[0] != "exclusive":
+                    raise ProjectBusyError("An exclusive project lock is unavailable")
             if phrase is not None:
-                _configure_project_encryption(self._db, backend, phrase, created=created)
+                _configure_project_encryption(
+                    self._db, backend, phrase, created=created, annotation_write=capture_signature is not None,
+                )
             self._db.row_factory = backend.Row
             self._db.execute("PRAGMA trusted_schema = OFF")
             self._db.execute("PRAGMA foreign_keys = ON")
@@ -207,7 +221,19 @@ class Project:
                 _validate_stored_table(self._db, "exchange_annotations", "exchange_id", ("note", "bookmarked"))
             else:
                 self._db.execute("PRAGMA synchronous = FULL")
-                if created:
+                if capture_signature is not None:
+                    self._db.execute("BEGIN EXCLUSIVE")
+                    _assert_project_signature(path, capture_signature)
+                    if _project_version(self._db) != SCHEMA_VERSION:
+                        raise ProjectFormatError("Open this project in the desktop workspace to update it")
+                    self._open_existing()
+                    _validate_stored_table(self._db, "exchanges", "id", _EXCHANGE_COLUMN_NAMES)
+                    if self._db.execute(
+                        "SELECT 1 FROM main.sqlite_schema WHERE type = 'trigger' AND tbl_name = 'exchanges' LIMIT 1"
+                    ).fetchone() is not None:
+                        raise ProjectFormatError("The capture table must not contain triggers")
+                    self._db.rollback()
+                elif created:
                     self._initialize()
                 else:
                     self._open_existing()
@@ -216,8 +242,10 @@ class Project:
                     raise sqlite3.OperationalError("Could not enable the project write-ahead log")
             self._text_encoding = self._db.execute("PRAGMA encoding").fetchone()[0]
             self._db.create_function("casefold", 1, str.casefold, deterministic=True)
-        except BaseException:
+        except BaseException as error:
             self._db.close()
+            if capture_signature is not None:
+                _check_annotation_lock_error(error)
             raise
 
     def _initialize(self) -> None:
@@ -377,11 +405,34 @@ class Project:
         """Append a sequence of HTTP exchanges as one transaction."""
         if exchanges:
             with self._db:
+                if self._capture_target is not None:
+                    self._capture_identity()
                 # Bound SQLite's parameter count and step each group in one statement.
                 for start in range(0, len(exchanges), _SQL_BATCH_LIMIT):
                     group = exchanges[start:start + _SQL_BATCH_LIMIT]
                     bindings = tuple(chain.from_iterable(map(_exchange_values, group)))
-                    self._db.execute(_INSERT_EXCHANGE_GROUPS[len(group) - 1], bindings)
+                    statement = _INSERT_EXCHANGE_GROUPS[len(group) - 1]
+                    if self._capture_target is not None:
+                        statement = statement.replace("INSERT INTO", "INSERT OR ABORT INTO", 1)
+                    self._db.execute(statement, bindings)
+                if self._capture_target is not None:
+                    self._capture_identity()
+
+    def _capture_identity(self) -> tuple[int, int, int, int, int]:
+        if self._capture_target is None:
+            raise ProjectFormatError("An approved capture writer is required")
+        path, identity = self._capture_target
+        current = _project_signature(path, follow_symlinks=False)
+        if current[:2] != identity:
+            raise ProjectChangedError("The selected project changed during capture")
+        return current
+
+    def settle_capture(self) -> tuple[int, int, int, int, int]:
+        """Checkpoint the accepted exchanges while the capture writer still holds its lock."""
+        self._capture_identity()
+        if self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] != 0:
+            raise ProjectBusyError("The capture checkpoint did not settle")
+        return self._capture_identity()
 
     def history_filters(self) -> list[SavedHistoryFilter]:
         """List this project's saved HTTP filters in creation order."""
@@ -910,9 +961,9 @@ def _assert_project_signature(path: Path, expected: tuple[int, int, int, int, in
     try:
         current = _project_signature(path, follow_symlinks=False)
     except (FileNotFoundError, ProjectFormatError):
-        raise ProjectChangedError("The project moved during annotation") from None
+        raise ProjectChangedError("The selected project moved") from None
     if current != expected:
-        raise ProjectChangedError("The project changed during annotation")
+        raise ProjectChangedError("The selected project changed")
 
 
 def save_closed_annotation(
