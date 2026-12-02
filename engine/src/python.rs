@@ -74,6 +74,15 @@ impl Listener {
         Self::start_request_listener(py, bind_address(Some(bind_host), port)?)
     }
 
+    #[staticmethod]
+    fn from_desktop_proxy(py: Python<'_>, port: u16, bind_host: &str) -> PyResult<Self> {
+        let address = bind_address(Some(bind_host), port)?;
+        let (capture, records) = py
+            .detach(|| Capture::start_desktop_proxy(address))
+            .map_err(config_error)?;
+        Ok(Self::with_capture(capture, records))
+    }
+
     fn receive<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyTuple>>> {
         self.receive_record(py, false)
     }

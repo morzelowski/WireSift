@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from .listener_settings import HTTP_LISTENER_LIMIT
@@ -74,7 +75,10 @@ class CaptureSession:
         same_device_bind: bool = False,
         additional_http_listeners: Sequence[HttpListenerConfig] = (),
         project_signature: tuple[int, int, int, int, int] | None = None,
+        desktop_proxy: bool = False,
     ):
+        if desktop_proxy and (relay or target is not None or http_engine != "rust"):
+            raise ValueError("The desktop proxy requires native request-selected HTTP routing.")
         self._path = path
         self._password = password
         self._project_signature = project_signature
@@ -103,6 +107,8 @@ class CaptureSession:
             if len(fixed_ports) != len(set(fixed_ports)):
                 raise ValueError("HTTP capture listeners need distinct fixed ports.")
             proxy = NativeProxy if http_engine == "rust" else Proxy
+            if desktop_proxy:
+                proxy = partial(NativeProxy, desktop_proxy=True)
             self._listeners = tuple(
                 proxy(config.origin, self._record, port=config.port, bind_host=config.bind_host,
                       ca_file=ca_file if index == 0 else None)

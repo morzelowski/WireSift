@@ -1,13 +1,15 @@
-//! Bounded HTTP capture for fixed or request-selected loopback origins.
+//! Bounded HTTP capture and same-device desktop web forwarding.
 
 mod http;
+mod public_web;
 #[cfg(feature = "python")]
 mod python;
 pub mod tcp_stream;
 mod tls;
 
+use std::borrow::Cow;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -18,7 +20,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::time::{timeout, timeout_at};
 
 use http::{Framing, Header, HttpError};
 
@@ -28,7 +30,10 @@ const EVENT_LIMIT: usize = 32;
 const QUEUE_TIMEOUT: Duration = Duration::from_secs(2);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 const LIFETIME: Duration = Duration::from_secs(30);
+const TUNNEL_LIFETIME: Duration = Duration::from_secs(300);
+const DNS_SHUTDOWN_GRACE: Duration = Duration::from_millis(100);
 
+#[derive(Clone)]
 pub struct Origin {
     scheme: &'static str,
     host: String,
@@ -65,7 +70,7 @@ impl Origin {
     }
 
     fn authority(&self) -> String {
-        let mut authority = if self.address.is_ipv6() {
+        let mut authority = if self.host.parse::<Ipv6Addr>().is_ok() {
             format!("[{}]", self.host)
         } else {
             self.host.clone()
@@ -242,13 +247,74 @@ pub(crate) struct Capture {
     worker: Option<thread::JoinHandle<()>>,
 }
 
+#[derive(Clone)]
+enum Routing {
+    Fixed(Arc<Origin>),
+    Local,
+    Desktop(public_web::Resolver),
+}
+
+impl Routing {
+    async fn connect_http<'a>(
+        &'a self,
+        request: &http::RequestHead,
+        listener: SocketAddr,
+    ) -> Result<(Cow<'a, Origin>, String, TcpStream), u16> {
+        if let Self::Desktop(resolver) = self {
+            let (scheme, authority, path) = absolute_target(&request.target)?;
+            if scheme.eq_ignore_ascii_case("http") && parse_authority(authority, 80).is_err() {
+                let endpoint = public_web::Endpoint::for_request(
+                    authority,
+                    request_host(request)?,
+                    80,
+                    false,
+                )?;
+                let upstream = resolver.connect(&endpoint, listener).await?;
+                let address = upstream.peer_addr().map_err(|_| 502u16)?;
+                let origin = Origin {
+                    scheme: "http",
+                    host: endpoint.host(),
+                    address,
+                    tls: None,
+                };
+                return Ok((Cow::Owned(origin), origin_form(path), upstream));
+            }
+        }
+        let (origin, target) = match self {
+            Self::Fixed(origin) => (Cow::Borrowed(origin.as_ref()), origin.target(request)?),
+            Self::Local | Self::Desktop(_) => {
+                let (origin, target) = Origin::from_request(request, listener)?;
+                (Cow::Owned(origin), target)
+            }
+        };
+        let upstream = timeout(IDLE_TIMEOUT, TcpStream::connect(origin.address))
+            .await
+            .map_err(|_| 504u16)?
+            .map_err(|_| 502u16)?;
+        Ok((origin, target, upstream))
+    }
+}
+
 impl Capture {
     pub fn start(
         origin: Option<Arc<Origin>>,
         bind_address: SocketAddr,
     ) -> io::Result<(Self, mpsc::Receiver<Exchange>)> {
+        Self::start_routed(origin.map_or(Routing::Local, Routing::Fixed), bind_address)
+    }
+
+    pub fn start_desktop_proxy(
+        bind_address: SocketAddr,
+    ) -> io::Result<(Self, mpsc::Receiver<Exchange>)> {
+        Self::start_routed(Routing::Desktop(public_web::Resolver::new()), bind_address)
+    }
+
+    fn start_routed(
+        routing: Routing,
+        bind_address: SocketAddr,
+    ) -> io::Result<(Self, mpsc::Receiver<Exchange>)> {
         let host = bind_address.ip();
-        let same_device = origin.is_none() && !host.is_loopback();
+        let same_device = !matches!(routing, Routing::Fixed(_)) && !host.is_loopback();
         let ipv4_wildcard = same_device && host == IpAddr::V4(Ipv4Addr::UNSPECIFIED);
         if (host.is_unspecified() && !ipv4_wildcard)
             || host.is_multicast()
@@ -281,12 +347,13 @@ impl Capture {
                 runtime.block_on(accept(
                     listener,
                     listener_endpoint,
-                    origin,
+                    routing,
                     same_device,
                     send,
                     stopped,
                     worker_counters,
                 ));
+                runtime.shutdown_timeout(DNS_SHUTDOWN_GRACE);
             })?;
         Ok((
             Self {
@@ -320,7 +387,7 @@ impl Drop for Capture {
 async fn accept(
     listener: TcpListener,
     listener_endpoint: SocketAddr,
-    origin: Option<Arc<Origin>>,
+    routing: Routing,
     same_device: bool,
     send: mpsc::Sender<Exchange>,
     mut stop: oneshot::Receiver<()>,
@@ -361,16 +428,13 @@ async fn accept(
                     counters.dropped.fetch_add(1, Relaxed);
                     continue;
                 }
-                let (origin, send, active, counters) = (origin.clone(), send.clone(), active.clone(), counters.clone());
+                let (routing, send, active, counters) = (routing.clone(), send.clone(), active.clone(), counters.clone());
                 connections.spawn(async move {
                     let Ok(Ok(_permit)) = timeout(QUEUE_TIMEOUT, active.acquire_owned()).await else {
                         counters.dropped.fetch_add(1, Relaxed);
                         return;
                     };
-                    let exchange = handle(client, client_socket, listener_endpoint, origin.as_deref(), &send, &counters);
-                    if timeout(LIFETIME, exchange).await.is_err() {
-                        counters.failed.fetch_add(1, Relaxed);
-                    }
+                    handle(client, client_socket, listener_endpoint, &routing, &send, &counters).await;
                 });
             }
         }
@@ -386,19 +450,33 @@ async fn handle(
     client: TcpStream,
     client_socket: Option<HttpClientSocket>,
     listener_endpoint: SocketAddr,
-    origin: Option<&Origin>,
+    routing: &Routing,
     send: &mpsc::Sender<Exchange>,
     counters: &Counters,
 ) {
+    let deadline = tokio::time::Instant::now() + LIFETIME;
     let _ = client.set_nodelay(true);
     let (reader, mut writer) = client.into_split();
     let mut reader = BufReader::new(reader);
-    let mut request = match http::read_request(&mut reader, IDLE_TIMEOUT).await {
-        Ok(Some(request)) => request,
-        Ok(None) => return,
-        Err(error) => return reject(&mut writer, counters, request_status(&error)).await,
-    };
+    let mut request =
+        match timeout_at(deadline, http::read_request(&mut reader, IDLE_TIMEOUT)).await {
+            Ok(Ok(Some(request))) => request,
+            Ok(Ok(None)) => return,
+            Ok(Err(error)) => return reject(&mut writer, counters, request_status(&error)).await,
+            Err(_) => return reject(&mut writer, counters, 408).await,
+        };
     if request.method == "CONNECT" {
+        if let Routing::Desktop(resolver) = routing {
+            return handle_connect(
+                &mut reader,
+                &mut writer,
+                &request,
+                listener_endpoint,
+                resolver,
+                counters,
+            )
+            .await;
+        }
         return reject(&mut writer, counters, 405).await;
     }
     if !matches!(
@@ -407,66 +485,50 @@ async fn handle(
     ) {
         return reject(&mut writer, counters, 501).await;
     }
-    let request_origin;
-    let route = match origin {
-        Some(origin) => origin.target(&request).map(|target| (origin, target)),
-        None => match Origin::from_request(&request, listener_endpoint) {
-            Ok((origin, target)) => {
-                request_origin = origin;
-                Ok((&request_origin, target))
-            }
-            Err(status) => Err(status),
-        },
-    };
-    let (origin, target) = match route {
-        Ok(route) => route,
-        Err(status) => return reject(&mut writer, counters, status).await,
-    };
-    request.target = target;
     let started = Instant::now();
     let started_ns = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, nanos);
-    let upstream = match timeout(IDLE_TIMEOUT, TcpStream::connect(origin.address)).await {
-        Ok(Ok(socket)) => socket,
-        Ok(Err(_)) => return reject(&mut writer, counters, 502).await,
-        Err(_) => return reject(&mut writer, counters, 504).await,
-    };
     let mut response_started = false;
-    let result = if let Some(tls) = &origin.tls {
-        match timeout(IDLE_TIMEOUT, tls.connect(upstream)).await {
-            Ok(Ok((stream, metadata))) => {
-                forward(
-                    &mut reader,
-                    &mut writer,
-                    stream,
-                    origin,
-                    request,
-                    &mut response_started,
-                    Some(metadata),
-                )
-                .await
+    let result = timeout_at(deadline, async {
+        let (origin, target, upstream) = routing.connect_http(&request, listener_endpoint).await?;
+        request.target = target;
+        if let Some(tls) = &origin.tls {
+            match timeout(IDLE_TIMEOUT, tls.connect(upstream)).await {
+                Ok(Ok((stream, metadata))) => {
+                    forward(
+                        &mut reader,
+                        &mut writer,
+                        stream,
+                        &origin,
+                        request,
+                        &mut response_started,
+                        Some(metadata),
+                    )
+                    .await
+                }
+                Ok(Err(_)) => {
+                    counters.tls_failed.fetch_add(1, Relaxed);
+                    Err(502)
+                }
+                Err(_) => Err(504),
             }
-            Ok(Err(_)) => {
-                counters.tls_failed.fetch_add(1, Relaxed);
-                return reject(&mut writer, counters, 502).await;
-            }
-            Err(_) => return reject(&mut writer, counters, 504).await,
+        } else {
+            forward(
+                &mut reader,
+                &mut writer,
+                upstream,
+                &origin,
+                request,
+                &mut response_started,
+                None,
+            )
+            .await
         }
-    } else {
-        forward(
-            &mut reader,
-            &mut writer,
-            upstream,
-            origin,
-            request,
-            &mut response_started,
-            None,
-        )
-        .await
-    };
+    })
+    .await;
     match result {
-        Ok(mut exchange) => {
+        Ok(Ok(mut exchange)) => {
             exchange.started_ns = started_ns;
             exchange.duration_ns = nanos(started.elapsed());
             exchange.client_socket = client_socket;
@@ -474,10 +536,46 @@ async fn handle(
                 counters.event_drops.fetch_add(1, Relaxed);
             }
         }
-        Err(_) if response_started => {
+        _ if response_started => {
             counters.failed.fetch_add(1, Relaxed);
         }
-        Err(status) => reject(&mut writer, counters, status).await,
+        Ok(Err(status)) => reject(&mut writer, counters, status).await,
+        Err(_) => reject(&mut writer, counters, 504).await,
+    }
+}
+
+async fn handle_connect<R, W>(
+    reader: R,
+    mut writer: W,
+    request: &http::RequestHead,
+    listener: SocketAddr,
+    resolver: &public_web::Resolver,
+    counters: &Counters,
+) where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let target = (|| {
+        if !matches!(request.framing, Framing::Empty | Framing::Fixed(0)) {
+            return Err(400);
+        }
+        public_web::Endpoint::for_request(&request.target, request_host(request)?, 443, true)
+    })();
+    let endpoint = match target {
+        Ok(endpoint) => endpoint,
+        Err(status) => return reject(&mut writer, counters, status).await,
+    };
+    let upstream = match resolver.connect(&endpoint, listener).await {
+        Ok(stream) => stream,
+        Err(status) => return reject(&mut writer, counters, status).await,
+    };
+    if let Ok(Err(_)) = timeout(
+        TUNNEL_LIFETIME,
+        public_web::tunnel(reader, writer, upstream),
+    )
+    .await
+    {
+        counters.failed.fetch_add(1, Relaxed);
     }
 }
 

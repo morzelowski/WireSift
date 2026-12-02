@@ -19,6 +19,7 @@ class NativeProxy:
     def __init__(
         self, origin: str | None, on_exchange: Callable[[Exchange], None], *, port: int = 0,
         ca_file: str | PathLike[str] | None = None, bind_host: str = DEFAULT_HTTP_BIND_HOST,
+        desktop_proxy: bool = False,
     ):
         self._bind_host = normalize_bind_host(bind_host, allow_ipv4_wildcard=origin is None)
         self._origin = None if origin is None else _parse_listener_origin(origin, self._bind_host)
@@ -32,10 +33,14 @@ class NativeProxy:
             raise NativeProxyUnavailable("The Rust HTTP capture engine is unavailable.") from None
         self._request_listener = None
         if self._origin is None:
-            if not callable(getattr(Listener, "from_request", None)):
-                raise NativeProxyUnavailable("The installed Rust engine does not support request-selected routing.")
-            self._request_listener = Listener.from_request
-            if not ip_address(self._bind_host).is_loopback:
+            desktop_listener = getattr(Listener, "from_desktop_proxy", None) if desktop_proxy else None
+            if callable(desktop_listener):
+                self._request_listener = desktop_listener
+            elif ip_address(self._bind_host).is_loopback:
+                self._request_listener = getattr(Listener, "from_request", None)
+                if not callable(self._request_listener):
+                    raise NativeProxyUnavailable("The installed Rust engine does not support request-selected routing.")
+            else:
                 self._request_listener = getattr(Listener, "from_local_interfaces", None)
                 if not callable(self._request_listener):
                     raise NativeProxyUnavailable("The installed Rust engine does not support same-device interface listeners.")

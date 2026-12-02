@@ -72,8 +72,8 @@ MACOSX_DEPLOYMENT_TARGET=13.0 "$python" "$source_root/engine/build_extension.py"
 (cd "$source_root" && "$python" -c '
 from wiresift._native_capture import Listener
 
-if not all(callable(getattr(Listener, name, None)) for name in ("from_request", "from_local_interfaces")):
-    raise SystemExit("The HTML workspace requires loopback and same-device listeners in the Rust runtime")
+if not callable(getattr(Listener, "from_desktop_proxy", None)):
+    raise SystemExit("The HTML workspace requires desktop proxy routing in the Rust runtime")
 ')
 
 cat > "$work/WireSift.py" <<'PY'

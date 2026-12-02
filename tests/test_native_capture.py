@@ -14,7 +14,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 from tests.http_fixture import (
@@ -34,6 +34,35 @@ from wiresift.project_cipher import require_sqlcipher
 
 
 class NativeCaptureBridgeTests(unittest.TestCase):
+    def test_desktop_proxy_prefers_the_desktop_constructor_when_available(self):
+        native = SimpleNamespace(port=4321, receive=lambda: None, stop=lambda: None, counts=lambda: (0, 0, 0, 0))
+        modern = SimpleNamespace(from_desktop_proxy=Mock(return_value=native), from_request=Mock(), from_local_interfaces=Mock())
+        with patch.dict(sys.modules, {"wiresift._native_capture": SimpleNamespace(Listener=modern)}):
+            proxy = NativeProxy(None, lambda _: None, bind_host="0.0.0.0", desktop_proxy=True)
+            try:
+                self.assertEqual(proxy.start(), 4321)
+            finally:
+                proxy.stop()
+        modern.from_desktop_proxy.assert_called_once_with(0, "0.0.0.0")
+        modern.from_request.assert_not_called()
+        modern.from_local_interfaces.assert_not_called()
+
+    def test_desktop_proxy_preserves_older_native_routes_and_classic_capture(self):
+        native = SimpleNamespace(port=4321, receive=lambda: None, stop=lambda: None, counts=lambda: (0, 0, 0, 0))
+        legacy = SimpleNamespace(from_request=Mock(return_value=native), from_local_interfaces=Mock(return_value=native))
+        modern = SimpleNamespace(from_desktop_proxy=Mock(), from_request=legacy.from_request)
+        for module, host, desktop in ((legacy, "127.0.0.1", True), (legacy, "0.0.0.0", True), (modern, "::1", False)):
+            with (self.subTest(host=host, desktop=desktop),
+                  patch.dict(sys.modules, {"wiresift._native_capture": SimpleNamespace(Listener=module)})):
+                proxy = NativeProxy(None, lambda _: None, bind_host=host, desktop_proxy=desktop)
+                try:
+                    self.assertEqual(proxy.start(), 4321)
+                finally:
+                    proxy.stop()
+        self.assertEqual([call.args for call in legacy.from_request.call_args_list], [(0, "127.0.0.1"), (0, "::1")])
+        legacy.from_local_interfaces.assert_called_once_with(0, "0.0.0.0")
+        modern.from_desktop_proxy.assert_not_called()
+
     def test_legacy_native_records_leave_client_socket_unavailable(self):
         records = []
         legacy_module = SimpleNamespace(Listener=object)

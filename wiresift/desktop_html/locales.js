@@ -740,7 +740,7 @@
     ["proxySettings", "Proxy settings", "Ustawienia proxy", "Proxy-Einstellungen", "Paramètres du proxy", "Configurações do proxy"],
     ["proxyListeners", "Proxy listeners", "Nasłuchy proxy", "Proxy-Listener", "Points d’écoute du proxy", "Pontos de escuta do proxy"],
     ["appearance", "Appearance", "Wygląd", "Darstellung", "Apparence", "Aparência"],
-    ["captureTitle", "Local HTTP capture", "Lokalne przechwytywanie HTTP", "Lokale HTTP-Aufzeichnung", "Capture HTTP locale", "Captura HTTP local"],
+    ["captureTitle", "HTTP capture", "Przechwytywanie HTTP", "HTTP-Aufzeichnung", "Capture HTTP", "Captura HTTP"],
     ["captureInterface", "Bind address", "Adres nasłuchu", "Bind-Adresse", "Adresse d’écoute", "Endereço de escuta"],
     ["captureIPv4Loopback", "IPv4 loopback (127.0.0.1)", "Pętla zwrotna IPv4 (127.0.0.1)", "IPv4-Loopback (127.0.0.1)", "Boucle locale IPv4 (127.0.0.1)", "Loopback IPv4 (127.0.0.1)"],
     ["captureIPv6Loopback", "IPv6 loopback (::1)", "Pętla zwrotna IPv6 (::1)", "IPv6-Loopback (::1)", "Boucle locale IPv6 (::1)", "Loopback IPv6 (::1)"],

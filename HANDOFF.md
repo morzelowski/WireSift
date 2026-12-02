@@ -8,6 +8,8 @@ The Ubuntu Rust/Tk release-profile soak at 0422d9a completed eight hours by the 
 
 ### Bundled HTML workspace
 
+Development build 0.1.46 extends the normal Proxy listener to public HTTP and end-to-end HTTPS tunnels. The browser uses the existing **Open browser** action. Apple Silicon probes loaded a public HTTPS page and preserved its certificate validation and HTTP/2 negotiation, recorded a public plaintext request alongside a local one, and stopped capture cleanly. Public routing uses the OS resolver. Upstream gateways and custom DNS settings remain separate. [Public browsing verification](docs/verification.md#public-websites-through-the-http-listener)
+
 Development build 0.1.45 adds the Statistics workspace for HTTP status, duration and response body size. It uses the approved project history read and reports a 500-entry sample cap, scope, source and unavailable measurements. Native Apple Silicon WKWebView, Debian WebKitGTK and Chromium checked ordinary and encrypted projects. The Windows x64 host cross-publish included the new asset. [Statistics verification](docs/verification.md#statistics-for-saved-http-exchanges)
 
 Development build 0.1.44 extends Comparer with independent saved request and response inputs, a shortcut from each message inspector, and dedicated headers and metrics views. The renderer reuses the approved project read and keeps pasted data available as another source. Ordinary and encrypted project probes verified side swapping, ordered repeated headers, metric accuracy and selection clearing on a project change. [Comparison verification](docs/verification.md#saved-messages-and-metrics-in-comparer)

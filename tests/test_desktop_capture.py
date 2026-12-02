@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from dataclasses import replace
+from http.client import HTTPConnection
 import json
 from pathlib import Path
 from queue import Queue
@@ -197,6 +198,11 @@ class DesktopCaptureTest(TestCase):
                         self.assertEqual(host, expected_host)
                         ports.append(int(port))
                         self.assertEqual(request_through_proxy(int(port), origin), (201, RESPONSE_BODY))
+                        if callable(getattr(Listener, "from_desktop_proxy", None)):
+                            with closing(HTTPConnection("127.0.0.1", int(port), timeout=5)) as client:
+                                client.request("CONNECT", "127.0.0.1:443", headers={"Host": "127.0.0.1:443"})
+                                with client.getresponse() as response:
+                                    self.assertEqual(response.status, 403)
                     status = _exchange(child, {"action": "captureStatus"})
                     self.assertTrue(status["ok"], status)
                     self.assertEqual(status["capture"]["addresses"], expected)

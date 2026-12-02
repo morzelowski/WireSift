@@ -16,6 +16,10 @@ def main() -> None:
         del sys.argv[1]
         capture_main()
     elif arguments in (["--check-native-capture"], ["--check-native-encrypted-capture"]):
+        from wiresift._native_capture import Listener
+
+        if not callable(getattr(Listener, "from_desktop_proxy", None)):
+            raise SystemExit("The HTML workspace requires desktop proxy routing in the Rust runtime.")
         verify_native_capture(encrypted=arguments == ["--check-native-encrypted-capture"])
     else:
         project_main()

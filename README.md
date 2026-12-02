@@ -155,21 +155,21 @@ With a project open, choose **Project → Create encrypted copy…**, select a n
 
 ## Capture from a chosen program
 
-In an HTML build with bundled Chromium, start the HTTP listener, then select **Open browser** in Proxy. If several listeners are running, choose the one to use first. Chromium opens a Guest window with a private temporary profile and uses the selected listener for local HTTP requests. Stopping capture or closing WireSift closes that browser and removes the profile. A `0.0.0.0` listener is reached through `127.0.0.1`. On macOS, the diagnostic browser starts with Chromium's Safe Storage key provider disabled for this launch.
+In an HTML build with bundled Chromium and the current Rust runtime, start the listener, select **Open browser** in Proxy, and enter a public website or a local HTTP service address. If several listeners are running, choose the one to use first. Chromium opens a Guest window with a private temporary profile. The single listener handles ordinary HTTP history and public HTTPS tunnels. Chromium validates each public site's TLS certificate. The data inside an HTTPS tunnel stays encrypted and does not appear in HTTP history. Stopping capture or closing WireSift closes that browser and removes the profile. A `0.0.0.0` listener is reached through `127.0.0.1`. On macOS, the diagnostic browser starts with Chromium's Safe Storage key provider disabled for this launch.
 
 In the classic desktop app, start capture, then select **Launch client**. Choose **Program**, browse to the executable and enter any arguments with one argument per line. The selected client must support HTTP proxy settings from its environment. This launch uses the displayed proxy address.
 
 In the classic app, **New Chromium window** opens an installed Chromium-family browser with a separate temporary profile. For an installed macOS browser, select its executable under that browser's `Contents/MacOS` directory. The window opens at the configured fixed HTTP destination if one is set. Otherwise enter a local HTTP URL in the new window. Close the diagnostic browser while WireSift is open to allow the app to remove the temporary profile. The feature matrix tracks the HTML browser integration on each platform.
 
-### Configure FoxyProxy for a local HTTP service
+### Configure FoxyProxy
 
-In the HTML desktop app, open **Proxy settings** and choose a listener address and port. Use `127.0.0.1` or `::1`, select `0.0.0.0` to bind all IPv4 interfaces, or enter a numeric IP assigned to this computer. The HTML listener accepts clients on this computer and routes requests to local HTTP services. For a wildcard listener, use `127.0.0.1` and the bound port as the proxy address in your local browser.
+In the HTML desktop app, open **Proxy settings** and choose a listener address and port. Use `127.0.0.1` or `::1`, select `0.0.0.0` to bind all IPv4 interfaces, or enter a numeric IP assigned to this computer. The HTML listener accepts clients on this computer. For a wildcard listener, use `127.0.0.1` and the bound port as the proxy address in your local browser.
 
 Start capture, select the running listener and choose **Copy Proxy Address**. In FoxyProxy, choose the **HTTP** proxy type and enter the listener's IP and copied port in separate fields. For example, on the default listener use host `127.0.0.1`. With an automatic listener, check the port after each start. To keep the address stable, stop capture and set a free fixed port in WireSift.
 
 Use a separate browser profile and a FoxyProxy include pattern for each local HTTP service, such as `http://127.0.0.1:8000/*`. Select **Proxy by Patterns** from the FoxyProxy toolbar. Firefox normally bypasses loopback URLs. In the test profile, remove the selected host from **No proxy for** and FoxyProxy's **Global Exclude** if present. Set `network.proxy.allow_hijacking_localhost` to `true` in that test profile. Then open the service's own HTTP URL. A row in WireSift confirms that the request went through the listener. [FoxyProxy help](https://foxyproxy.github.io/browser-extension/src/content/help.html#global-exclude) · [Firefox loopback configuration](https://learn.microsoft.com/en-us/microsoft-cloud/dev/dev-proxy/how-to/intercept-localhost-requests#mozilla-firefox)
 
-Request-selected routing covers loopback HTTP. Browser HTTPS sends an HTTP CONNECT request, which the listener rejects. Use [the local HTTPS origin workflow](#inspect-a-local-https-origin) to inspect a configured TLS service.
+For public sites, include the desired host in FoxyProxy and keep the **HTTP** proxy type for both HTTP and HTTPS URLs. Public HTTP uses the ordinary web port. For public HTTPS, Firefox establishes an HTTP `CONNECT` tunnel on port 443 through the same listener. Public destinations are resolved by WireSift through the operating system. Local HTTPS inspection is a separate workflow for a configured service. [Inspect a local HTTPS origin](#inspect-a-local-https-origin)
 
 ## Inspect a local HTTPS origin
 
@@ -183,7 +183,7 @@ curl -H 'Host: localhost:8443' http://127.0.0.1:PORT/health
 
 TLS protects the WireSift-to-origin leg. The local client leg uses plaintext and the project stores the captured message previews. Certificate verification failures appear in the capture status and do not create an exchange. Select a saved HTTPS row and open **TLS details** to inspect the negotiated version and cipher, certificate SHA-256 fingerprint, and expiry (UTC). The certificate or key file is never stored in the project. The client should use a URL host matching the certificate's subject alternative name. Present a DNS SAN for `localhost` or the matching IP SAN for a numeric address.
 
-Browser HTTPS forward-proxy CONNECT and HTTP/2 are separate workflows. Run `python3 -m tests.gui_https_smoke` with a graphical session and an OpenSSL executable to verify wrong CA, hostname mismatch and reopen. The tests generate and delete ephemeral service keys.
+Run `python3 -m tests.gui_https_smoke` with a graphical session and an OpenSSL executable to verify wrong CA, hostname mismatch and reopen. The tests generate and delete ephemeral service keys. Public HTTPS tunnels preserve the HTTP protocol the browser and the server negotiate inside TLS.
 
 ## Verify
 

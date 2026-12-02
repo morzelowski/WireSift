@@ -160,6 +160,7 @@ def main() -> None:
         session = CaptureSession(
             path, None, bind_host=listener.bind_host, port=listener.port, additional_http_listeners=listeners[1:],
             http_engine="rust", password=password, project_signature=signature, same_device_bind=True,
+            desktop_proxy=True,
         )
         del password
         diagnostics = _CaptureDiagnostics()

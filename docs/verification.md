@@ -340,6 +340,12 @@ The installed Debian amd64 package launched Chromium 158.0.8127.88 from GTK Prox
 
 The macOS 0.1.44 packaged engine rejected a browser-style `CONNECT google.com:443` with HTTP 405 and a plain HTTP proxy request for the domain with HTTP 400. The same listener forwarded a synthetic request to a loopback service, returned HTTP 201 and saved the response. The project reopened with that exchange after the listener stopped. These results confirm the current local HTTP routing behavior.
 
+### Public websites through the HTTP listener
+
+In 0.1.46, the existing Proxy listener accepts public HTTP forwarding on port 80 and end-to-end HTTPS tunnels on port 443. The application uses the operating-system DNS resolver and connects to checked numeric addresses. The listener remains accessible from the desktop's own machine, and public routing rejects private and special-use addresses. The selected browser performs certificate validation inside the tunnel. A tunnel creates no HTTP history record, while a forwarded plaintext HTTP exchange uses the existing capture and project writer. [HTTP CONNECT](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.6)
+
+The Apple Silicon 0.1.46 package established `CONNECT 200` for `https://google.com/` and verified the origin certificate. Its bundled Chromium loaded `https://www.google.com/` in an isolated profile. On the same installed listener, `http://www.google.com/` returned HTTP 200 and a synthetic local service returned HTTP 201. Only the two plaintext HTTP exchanges remained after Stop and reopen. A separate source-runtime probe observed HTTP/2 through the same end-to-end tunnel. The Rust suite also exercised buffered tunnels and half-close, private and mixed DNS addresses, invalid ports and authorities, and self-forwarding rejection without contacting external services. Installed Linux and Windows verification for the new routing remains open.
+
 ### Searching saved HTTP messages
 
 The HTML workspace searches literal text in request headers, request body previews, response headers, response body previews and exchange notes. It can match case or apply the saved project scope. Results identify matching fields and open the stored request and response inline. Users can resize the results and message areas and adjust the width of each message pane. Search uses the read-only project helper while capture is stopped.

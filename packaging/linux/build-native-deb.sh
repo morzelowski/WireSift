@@ -54,8 +54,8 @@ if sys.version_info < (3, 12):
 sys.path.insert(0, sys.argv[1])
 from _native_capture import Listener
 
-if sys.argv[2] == "wiresift-html" and not callable(getattr(Listener, "from_request", None)):
-    raise SystemExit("The HTML workspace requires request-selected routing in the Rust runtime")
+if sys.argv[2] == "wiresift-html" and not callable(getattr(Listener, "from_desktop_proxy", None)):
+    raise SystemExit("The HTML workspace requires desktop proxy routing in the Rust runtime")
 PY
 
 cat > "$work_dir/debian/control" <<EOF
