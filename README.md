@@ -14,9 +14,9 @@ python3 -m wiresift
 
 Open an existing project directly with `python3 -m wiresift path/to/project.wiresift`.
 
-## HTML desktop preview on macOS
+## HTML desktop preview
 
-The Apple Silicon preview creates an empty plain `.wiresift` project from **New project…** and opens closed `.wiresift` and `.wiresiftx` projects in the current format. For an encrypted project, enter its passphrase in the native unlock dialog. Use **Proxy** to search their recorded HTTP history. Use **Target → Site map** to browse the observed origins and paths on the current page. Selecting a resource shows its matching exchanges and the selected request and response. For a selected exchange, use **Details → Note and bookmark** to save an annotation in the closed project. Use the capture workspace for live recording and other project edits. [Package and smoke commands](packaging/macos/README.md#html-desktop-preview)
+The Apple Silicon and Linux previews create an empty plain `.wiresift` project from **New project…** and open closed `.wiresift` and `.wiresiftx` projects in the current format. For an encrypted project, enter its passphrase in the native unlock dialog. Use **Proxy** to search their recorded HTTP history. Use **Target → Site map** to browse the observed origins and paths on the current page. Selecting a resource shows its matching exchanges and the selected request and response. For a selected exchange, use **Details → Note and bookmark** to save an annotation in the closed project. Use the capture workspace for live recording and other project edits. [Apple Silicon package](packaging/macos/README.md#html-desktop-preview) · [Linux HTML package](docs/distribution.md#html-workspace-on-linux)
 
 ## Capture a synthetic exchange
 

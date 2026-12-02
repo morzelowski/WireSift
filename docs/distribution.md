@@ -77,6 +77,34 @@ sudo apt remove wiresift
 
 CI builds twice and compares the output. It tests a real package version upgrade from the earlier relay checkpoint, then launches and removes the updated package. A commercial channel needs signed repository metadata, clean distro installations with the intended runtimes and permission checks.
 
+### HTML workspace on Linux
+
+The `wiresift-html` development package opens the bundled workspace in a GTK window using the distribution's WebKitGTK 4.1 API. It has a separate launcher and menu entry. The installed prototype was exercised on Ubuntu 24.04 and Debian 13 x64. The existing `wiresift` package handles live capture. Install a matching `wiresift-encryption-runtime` package to open and annotate encrypted projects. A save already accepted at window close may finish within the helper's eight-second deadline. [Ubuntu package](https://packages.ubuntu.com/noble/gir1.2-webkit2-4.1) · [WebKitGTK API](https://webkitgtk.org/reference/webkit2gtk/stable/signal.UserContentManager.script-message-with-reply-received.html) · [Encryption runtime](encryption.md)
+
+Build the HTML package from a Git checkout with the same tools as the existing Linux package.
+
+```sh
+WIRESIFT_DEB_MAINTAINER='WireSift prototype <maintainers@wiresift.invalid>' \
+  packaging/linux/build-deb.sh 0.1.5 dist --html
+```
+
+Build the companion from the approved release wheel for the target system Python. One output directory per distribution keeps the ABI-specific packages distinct.
+
+```sh
+python3 -m venv build/encryption-venv
+WIRESIFT_DEB_MAINTAINER='WireSift prototype <maintainers@wiresift.invalid>' \
+  bash packaging/encryption/build-encryption-deb.sh build/encryption-venv/bin/python \
+  /path/to/verified-release 0.1.5 0.1.5 dist
+sudo apt install ./dist/wiresift-html_0.1.5_all.deb ./dist/wiresift-encryption-runtime_0.1.5_amd64.deb
+wiresift-html
+```
+
+To repeat the installed workspace smoke, run this from a graphical session with the two packages installed and the project source available.
+
+```sh
+PYTHONPATH=/usr/lib/wiresift-html:/usr/lib/wiresift /usr/bin/python3 tests/linux_html_smoke.py
+```
+
 ## macOS
 
 Follow the [Apple Silicon builder](../packaging/macos/README.md) with CPython 3.13.17 on a graphical macOS session. CI verified a mounted app and a temporary installed copy. Developer ID signing, notarization, Gatekeeper validation with a downloaded artifact, Intel macOS, and upgrades remain pending.
