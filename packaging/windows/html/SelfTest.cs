@@ -119,6 +119,8 @@ internal sealed class SelfTest(
                 !!document.querySelector('#status-text')?.textContent
                 """);
             if (!string.Equals(form.View.Source, MainForm.PageUri, StringComparison.Ordinal)) return false;
+            await Script("document.querySelector('#project-menu-toggle').click()");
+            await Wait("project menu", "document.querySelector('#project-menu').open");
             stage = "project action";
             await Script(mode == "create"
                 ? "document.querySelector('#new-project').click()"
@@ -128,6 +130,7 @@ internal sealed class SelfTest(
             {
                 await Wait("chooser cancellation", $$"""
                     !document.querySelector('#open-project').disabled &&
+                    !document.querySelector('#project-menu').open &&
                     document.querySelector('#status-indicator').dataset.state === 'idle' &&
                     ({{NoProject}})
                     """);

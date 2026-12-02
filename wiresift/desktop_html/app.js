@@ -36,7 +36,7 @@
     return { roots: new Map(), items: new Map(), selected: null, focus: null, expanded: new Set(), omittedCount: 0, visible: [] };
   }
 
-  const state = { locale: "en", project: "", view: "proxy", projectAction: null, pendingQuery: false, error: "" };
+  const state = { locale: "en", project: "", view: "proxy", proxySettings: false, projectAction: null, pendingQuery: false, error: "" };
   let proxy = workspaceState();
   let target = workspaceState();
   let resources = resourceState();
@@ -416,16 +416,43 @@
     renderDetails();
   }
 
+  function syncProxySubview() {
+    const settings = state.proxySettings;
+    document.querySelector(".workspace").dataset.proxySettings = String(settings);
+    $("proxy-settings-panel").hidden = !settings;
+    $("history-controls").hidden = $("workspace-body").hidden = settings;
+    const title = $("workspace-title");
+    const key = state.view === "target" ? "siteMap" : settings ? "proxySettings" : "history";
+    if (title.dataset.i18n !== key) {
+      title.dataset.i18n = key;
+      title.textContent = tr(key);
+    }
+  }
+
   function syncCaptureControls() {
     if (!captureAvailable) return;
     const active = captureActive();
     const locked = workspaceLocked();
-    $("capture-controls").hidden = state.view !== "proxy";
-    $("capture-host").disabled = $("capture-port").disabled = !state.project || locked;
-    $("capture-port").setAttribute("aria-invalid", String(capture.error === "captureInvalidPort"));
-    $("capture-start").disabled = !state.project || locked || annotationReadingPage();
+    const inProxy = state.view === "proxy";
+    const settings = state.proxySettings;
+    const toggle = $("proxy-settings-toggle");
+    const toggleKey = settings ? "history" : "proxySettings";
+    toggle.hidden = !inProxy;
+    toggle.disabled = state.projectAction !== null || pendingAnnotation !== null;
+    toggle.setAttribute("aria-expanded", String(settings));
+    if (toggle.dataset.i18n !== toggleKey) {
+      toggle.dataset.i18n = toggleKey;
+      toggle.textContent = tr(toggleKey);
+    }
+    $("capture-controls").hidden = !inProxy || settings;
+    $("capture-host").disabled = $("capture-port").disabled = locked;
+    $("capture-start").disabled = !state.project || locked || settings || annotationReadingPage();
     $("capture-stop").disabled = !active || Boolean(capture.pending);
     const { snapshot, error } = capture;
+    const invalidPort = error === "captureInvalidPort";
+    $("capture-port").setAttribute("aria-invalid", String(invalidPort));
+    $("capture-port-error").hidden = !invalidPort;
+    $("capture-settings-locked").hidden = !captureLocked();
     let phase = snapshot?.state ?? (error ? "error" : "idle");
     if (capture.pending) phase = capture.pending === "captureStart" ? "starting" : "stopping";
     else if (capture.uncertain) phase = "error";
@@ -438,7 +465,8 @@
     $("capture-counts").textContent = !snapshot ? "" : tr("captureCounts", {
       saved: humanNumber(snapshot.saved), skipped: humanNumber(snapshot.skipped), failed: humanNumber(snapshot.failed),
     });
-    const warning = error || (snapshot?.writerFailed ? "captureWriterFailed" : "");
+    const warning = (invalidPort ? "" : error) || (snapshot?.writerFailed ? "captureWriterFailed" : "");
+    $("capture-feedback").hidden = !inProxy || !(capture.pending || capture.uncertain || snapshot || warning);
     const alert = $("capture-error");
     alert.hidden = !warning;
     const message = warning ? tr(warning) : "";
@@ -472,6 +500,7 @@
     $("status-indicator").dataset.state = !changingProject && error ? "error" : state.project ? "open" : "idle";
     $("status-text").textContent = status;
     syncAnnotationControls();
+    syncProxySubview();
     syncCaptureControls();
   }
 
@@ -614,7 +643,7 @@
       const bindHost = $("capture-host").value;
       if (!input.validity.valid || !Number.isInteger(port) || port < 0 || port > 65535 || !captureHosts.has(bindHost)) {
         capture.error = "captureInvalidPort";
-        syncCaptureControls();
+        showProxySettings(true, false);
         input.focus();
         return;
       }
@@ -759,13 +788,14 @@
     state.error = error;
     showPage();
     if (document.activeElement === document.body) {
-      (draft && !$("details").hidden ? $("annotation-note") : $("open-project")).focus({ preventScroll: true });
+      (draft && !$("details").hidden ? $("annotation-note") : $("project-menu-toggle")).focus({ preventScroll: true });
     }
   }
 
   async function selectProject(action) {
     if (workspaceLocked()) return;
-    const control = $(action === "create" ? "new-project" : "open-project");
+    const control = $("project-menu-toggle");
+    $("project-menu").open = false;
     const previousError = state.error;
     clearTimeout(queryTimer);
     state.pendingQuery = false;
@@ -855,22 +885,46 @@
     else queryTimer = setTimeout(submit, 160);
   }
 
+  function focusProxySettings() {
+    const control = $("capture-host");
+    (control.disabled ? $("proxy-settings-panel") : control).focus({ preventScroll: true });
+  }
+
+  function showProxySettings(open, takeFocus = true) {
+    if (!captureAvailable || state.view !== "proxy" || state.proxySettings === open) return;
+    if (open) proxy.scrollTop = $("history-scroll").scrollTop;
+    state.proxySettings = open;
+    syncControls();
+    if (!open) $("history-scroll").scrollTop = proxy.scrollTop;
+    if (takeFocus && open) focusProxySettings();
+    if (takeFocus && !open) $("proxy-settings-toggle").focus({ preventScroll: true });
+  }
+
   function focusWorkspace() {
+    if (state.proxySettings) {
+      focusProxySettings();
+      return;
+    }
     const space = current();
     let control = space.focus;
     if (control === "row") control = rowButtons.get(space.selected);
     if (control === "tree") control = resources.visible.find(entry => entry.item.key === resources.focus)?.button;
     if (!control?.isConnected || control.disabled || control.closest("[hidden]")) {
       control = space === target ? resources.visible.find(entry => entry.button.tabIndex === 0)?.button ?? $("resource-tree")
-        : rowButtons.get(space.selected) ?? (state.project ? $("search") : $("open-project"));
+        : rowButtons.get(space.selected) ?? (state.project ? $("search") : $("project-menu-toggle"));
     }
     control.focus();
   }
 
   function switchWorkspace(view) {
-    if (workspaceLocked() || view === state.view) return;
+    if (workspaceLocked()) return;
+    if (view === state.view) {
+      if (state.proxySettings) showProxySettings(false);
+      return;
+    }
     const leaving = current();
-    leaving.scrollTop = $("history-scroll").scrollTop;
+    if (!state.proxySettings) leaving.scrollTop = $("history-scroll").scrollTop;
+    state.proxySettings = false;
     leaving.readingMessage = false;
     ++messageVersion;
     state.view = view;
@@ -881,9 +935,6 @@
       if (name === view) control.setAttribute("aria-current", "page");
       else control.removeAttribute("aria-current");
     }
-    const title = $("workspace-title");
-    title.dataset.i18n = isTarget ? "siteMap" : "history";
-    title.textContent = tr(title.dataset.i18n);
     for (const id of ["history-panel", "history-scroll"]) {
       const area = $(id);
       area.dataset.aria = isTarget ? "resourceMatches" : "history";
@@ -914,11 +965,11 @@
     $("history-scroll").scrollTop = 0;
   }
 
-  function revealDetails(visible, useToolbarFocus = false) {
+  function revealDetails(visible, restoreFocus = false) {
     $("details").hidden = !visible;
     $("message-area").classList.toggle("details-hidden", !visible);
     $("details-toggle").setAttribute("aria-pressed", String(visible));
-    if (useToolbarFocus) $("details-toggle").focus();
+    if (restoreFocus) $("details-toggle").focus();
   }
 
   function bindSplitter(panel, value, minimum, maximum) {
@@ -964,7 +1015,7 @@
   $("new-project").addEventListener("click", () => void selectProject("create"));
   $("open-project").addEventListener("click", () => void selectProject("open"));
   if (captureAvailable) {
-    document.querySelector(".workspace").dataset.capture = "true";
+    $("proxy-settings-toggle").addEventListener("click", () => showProxySettings(!state.proxySettings));
     $("capture-port").addEventListener("input", () => {
       if (capture.error === "captureInvalidPort" && $("capture-port").validity.valid) {
         capture.error = "";
@@ -1021,6 +1072,7 @@
   });
   document.querySelector(".workspace").addEventListener("focusin", event => {
     const control = event.target;
+    if (control.closest("#proxy-settings-panel, #proxy-settings-toggle")) return;
     if (control.closest("[data-row-id]")) current().focus = "row";
     else if (control.closest("#resource-tree")) current().focus = "tree";
     else current().focus = control;
@@ -1071,7 +1123,22 @@
   $("annotation-form").addEventListener("submit", event => void saveAnnotation(event));
   $("theme").addEventListener("change", event => setTheme(event.target.value));
   $("locale").addEventListener("change", event => setLocale(event.target.value, true));
+  document.addEventListener("pointerdown", event => {
+    const menu = $("project-menu");
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  });
   document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && $("project-menu").open) {
+      event.preventDefault();
+      $("project-menu").open = false;
+      $("project-menu-toggle").focus();
+      return;
+    }
+    if (event.key === "Escape" && state.proxySettings && !event.defaultPrevented) {
+      event.preventDefault();
+      showProxySettings(false);
+      return;
+    }
     if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
     if (event.key.toLowerCase() === "o") {
       event.preventDefault();
@@ -1080,6 +1147,7 @@
       const search = $(state.view === "proxy" ? "search" : "resource-search");
       if (search.disabled) return;
       event.preventDefault();
+      if (state.proxySettings) showProxySettings(false, false);
       search.focus();
       search.select();
     }

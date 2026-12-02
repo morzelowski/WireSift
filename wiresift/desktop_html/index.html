@@ -12,9 +12,13 @@
 <body data-theme="dark">
   <header class="top">
     <div class="product"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><strong>WireSift</strong></div>
-    <button id="new-project" type="button" class="project-button" data-i18n="newProject">New project…</button>
-    <button id="open-project" type="button" class="project-button" data-i18n="open">Open project…</button>
-    <span id="project-name" class="project-name" data-i18n="noProject">No project open</span>
+    <details id="project-menu" class="project-menu">
+      <summary id="project-menu-toggle"><span id="project-name" class="project-name" data-i18n="noProject">No project open</span></summary>
+      <div class="project-actions">
+        <button id="new-project" type="button" data-i18n="newProject">New project…</button>
+        <button id="open-project" type="button" data-i18n="open">Open project…</button>
+      </div>
+    </details>
     <span class="spacer"></span>
     <label class="picker"><span data-i18n="theme">Theme</span>
       <select id="theme" data-aria="theme" aria-label="Theme"><option value="dark" data-i18n="dark">Dark violet</option><option value="light" data-i18n="light">Light violet</option><option value="graphite" data-i18n="graphite">Graphite</option></select>
@@ -24,38 +28,51 @@
     </label>
   </header>
   <nav class="tools" data-aria="workspace" aria-label="Workspace">
-    <button id="workspace-proxy" type="button" class="tool" aria-current="page" data-i18n="proxy">Proxy</button>
     <button id="workspace-target" type="button" class="tool" data-i18n="target">Target</button>
+    <button id="workspace-proxy" type="button" class="tool" aria-current="page" data-i18n="proxy">Proxy</button>
   </nav>
   <main class="workspace" data-view="proxy">
-    <header class="subbar"><h1 id="workspace-title" data-i18n="history">HTTP history</h1></header>
-    <section id="capture-controls" class="capture-controls" aria-labelledby="capture-title" hidden>
-      <div class="capture-toolbar">
-        <h2 id="capture-title" data-i18n="captureTitle">Local HTTP capture</h2>
-        <label><span data-i18n="captureInterface">Interface</span>
-          <select id="capture-host">
-            <option value="127.0.0.1">127.0.0.1 (IPv4)</option>
-            <option value="::1">::1 (IPv6)</option>
-          </select>
-        </label>
-        <label><span data-i18n="capturePort">Port</span>
-          <input id="capture-port" type="number" inputmode="numeric" min="0" max="65535" step="1" value="0" aria-describedby="capture-port-hint">
-        </label>
-        <span id="capture-port-hint" class="muted" data-i18n="captureAutomaticPort">0 = automatic</span>
-        <button id="capture-start" type="button" data-i18n="captureStart" disabled>Start capture</button>
-        <button id="capture-stop" type="button" data-i18n="captureStop" disabled>Stop capture</button>
+    <header class="subbar">
+      <div class="subbar-row">
+        <h1 id="workspace-title" data-i18n="history">HTTP history</h1>
+        <div class="subbar-actions">
+          <div id="capture-controls" class="capture-controls" role="group" data-aria="captureTitle" aria-label="Local HTTP capture" hidden>
+            <button id="capture-start" type="button" data-i18n="captureStart" disabled>Start capture</button>
+            <button id="capture-stop" type="button" data-i18n="captureStop" disabled>Stop capture</button>
+          </div>
+          <button id="proxy-settings-toggle" type="button" data-i18n="proxySettings" aria-controls="proxy-settings-panel" aria-expanded="false" hidden>Proxy settings</button>
+        </div>
       </div>
-      <div class="capture-feedback">
+      <div id="capture-feedback" class="capture-feedback" hidden>
         <div id="capture-status" data-state="idle">
           <span id="capture-state-label" role="status"></span>
           <code id="capture-address" hidden></code>
           <span id="capture-counts" class="muted" hidden></span>
         </div>
-        <span id="capture-help" class="muted" data-i18n="captureAfterStop">History refreshes when capture stops.</span>
+        <p id="capture-error" role="alert" hidden></p>
       </div>
-      <p id="capture-error" role="alert" hidden></p>
+    </header>
+    <section id="proxy-settings-panel" class="proxy-settings-panel" aria-labelledby="workspace-title" tabindex="-1" hidden>
+      <section class="surface proxy-settings-card" aria-labelledby="capture-title">
+        <h2 id="capture-title" data-i18n="captureTitle">Local HTTP capture</h2>
+        <div class="capture-settings-fields">
+          <label><span data-i18n="captureInterface">Interface</span>
+            <select id="capture-host">
+              <option value="127.0.0.1">127.0.0.1 (IPv4)</option>
+              <option value="::1">::1 (IPv6)</option>
+            </select>
+          </label>
+          <label><span data-i18n="capturePort">Port</span>
+            <input id="capture-port" type="number" inputmode="numeric" min="0" max="65535" step="1" value="0" aria-describedby="capture-port-hint" aria-errormessage="capture-port-error">
+          </label>
+          <span id="capture-port-hint" class="muted" data-i18n="captureAutomaticPort">0 = automatic</span>
+        </div>
+        <p id="capture-port-error" data-i18n="captureInvalidPort" role="alert" hidden>Enter a whole number from 0 to 65535.</p>
+        <p id="capture-settings-locked" class="muted" data-i18n="captureSettingsLocked" hidden>Stop capture to change the interface or port.</p>
+        <p class="muted" data-i18n="captureAfterStop">History refreshes when capture stops.</p>
+      </section>
     </section>
-    <div class="toolbar">
+    <div id="history-controls" class="toolbar">
       <label class="search"><span class="sr-only" data-i18n="search">Search HTTP history</span>
         <input id="search" type="search" autocomplete="off" data-placeholder="searchPlaceholder" placeholder="Search method, host, or path" disabled>
       </label>
@@ -66,7 +83,6 @@
       <output id="page-count" class="muted"></output>
       <button id="newer" type="button" data-i18n="newer" disabled>Newer</button>
       <button id="older" type="button" data-i18n="older" disabled>Older</button>
-      <button id="details-toggle" type="button" data-i18n="details" aria-pressed="true" aria-controls="details">Details</button>
     </div>
     <div id="workspace-body" class="split workspace-body">
       <aside id="resources-panel" class="surface resources" aria-labelledby="resources-title" hidden>
@@ -112,7 +128,9 @@
           </section>
           <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" data-aria="resizePair" aria-label="Resize request and response"></div>
           <section id="response-panel" class="surface editor" aria-labelledby="response-title">
-            <div class="panel-header"><h2 id="response-title" data-i18n="response">Response</h2><span class="spacer"></span><span id="response-size" class="muted"></span></div>
+            <div class="panel-header"><h2 id="response-title" data-i18n="response">Response</h2><span class="spacer"></span><span id="response-size" class="muted"></span>
+              <button id="details-toggle" type="button" data-i18n="details" aria-pressed="true" aria-controls="details">Details</button>
+            </div>
             <div class="message-modes" data-side="response" role="group" data-aria="responseMode" aria-label="Response display mode">
               <button type="button" data-mode="pretty" data-i18n="pretty" aria-pressed="true" disabled>Pretty</button>
               <button type="button" data-mode="raw" data-i18n="raw" aria-pressed="false" disabled>Raw</button>

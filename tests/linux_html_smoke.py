@@ -91,7 +91,11 @@ class WorkspaceSmoke:
         )
 
     def choose(self, path: Path | None, *, create: bool = False, passphrase: str | None = None) -> None:
-        self.click("#new-project" if create else "#open-project")
+        self.js("document.querySelector('#project-menu-toggle').click()")
+        self.wait_js("document.querySelector('#project-menu').open", "open project menu")
+        action = "#new-project" if create else "#open-project"
+        self.wait_js(f"document.querySelector({json.dumps(action)}).getClientRects().length > 0", "visible project action")
+        self.click(action)
         dialog = self.wait(
             lambda: next((window for window in self._dialogs() if window.get_name() == "project-chooser"), None),
             "native project chooser",
@@ -101,6 +105,7 @@ class WorkspaceSmoke:
         if path is None:
             dialog.response(Gtk.ResponseType.CANCEL)
             self.wait_js("!document.querySelector('#open-project').disabled", "canceled project selection")
+            assert self.js("!document.querySelector('#project-menu').open")
             return
         if create:
             assert dialog.set_current_folder(str(path.parent))
@@ -170,6 +175,45 @@ class WorkspaceSmoke:
             "saved note and bookmark read back in the workspace",
         )
 
+    def check_narrow_details(self) -> None:
+        self.desktop.window.resize(720, 480)
+        self.wait_js("innerWidth === 720", "minimum-width workspace")
+        assert self.js("""(() => {
+            const locale = document.querySelector('#locale');
+            const initialLocale = locale.value;
+            const button = document.querySelector('#details-toggle');
+            const panel = document.querySelector('#response-panel');
+            const handles = ['#resource-divider', '#work-area > .splitter', '#message-area > .splitter', '#message-pair > .splitter'];
+            const size = document.querySelector('#response-size');
+            const previousSize = size.textContent;
+            const key = value => new KeyboardEvent('keydown', { key: value, bubbles: true });
+            const setLocale = value => {
+                locale.value = value;
+                locale.dispatchEvent(new Event('change', { bubbles: true }));
+            };
+            document.querySelector('#workspace-target').click();
+            try {
+                for (const language of [...locale.options].map(option => option.value)) {
+                    setLocale(language);
+                    size.textContent = '1024 bytes';
+                    for (const side of ['Home', 'End']) {
+                        for (const handle of handles) document.querySelector(handle).dispatchEvent(key(side));
+                        const rect = button.getBoundingClientRect();
+                        const bounds = panel.getBoundingClientRect();
+                        if (!rect.width || rect.left < bounds.left || rect.right > bounds.right ||
+                            rect.top < bounds.top || rect.bottom > bounds.bottom) return false;
+                    }
+                }
+                return true;
+            } finally {
+                size.textContent = previousSize;
+                setLocale(initialLocale);
+                for (const handle of handles) document.querySelector(handle).dispatchEvent(key('Home'));
+                document.querySelector('#workspace-proxy').click();
+            }
+        })()"""), "Response Details must remain visible for every locale and splitter extreme"
+        self.desktop.window.resize(1200, 780)
+
     def run(self, folder: Path) -> None:
         self.wait(lambda: self.loaded and self.desktop.web_view.get_mapped(), "mapped GTK WebKit workspace")
         assert self.js("location.href === 'wiresift://desktop/index.html'")
@@ -177,6 +221,19 @@ class WorkspaceSmoke:
         assert self.js("typeof window.wiresiftLocales === 'object' && !!document.querySelector('#status-text').textContent"), (
             "The bundled workspace scripts did not initialize"
         )
+        assert self.js("document.querySelector('#response-panel').contains(document.querySelector('#details-toggle'))")
+        assert self.js("""(() => {
+            const toggle = document.querySelector('#project-menu-toggle');
+            toggle.click();
+            const open = document.querySelector('#open-project');
+            open.focus();
+            if (document.activeElement !== open) return false;
+            open.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            return true;
+        })()""")
+        self.wait_js("!document.querySelector('#project-menu').open && document.activeElement.id === 'project-menu-toggle'",
+                     "Escape closes the project menu and restores focus")
+        self.check_narrow_details()
 
         created = folder / "New inventory żółć.wiresift"
         self.choose(created, create=True)
@@ -229,10 +286,18 @@ class WorkspaceSmoke:
     def start_capture(self) -> int:
         assert self.js("window.wiresiftCapabilities?.capture === true")
         assert self.js("!document.querySelector('#capture-controls').hidden")
+        history_before = self.js("[document.querySelector('#search').value, document.querySelector('[data-selected=true]')?.dataset.rowId]")
+        self.click("#proxy-settings-toggle")
+        self.wait_js("!document.querySelector('#proxy-settings-panel').hidden && "
+                     "document.querySelector('#capture-host').getClientRects().length > 0 && "
+                     "document.querySelector('#capture-port').getClientRects().length > 0", "visible listener settings")
         self.js("""(() => {
             document.querySelector('#capture-host').value = '127.0.0.1';
             document.querySelector('#capture-port').value = '0';
         })()""")
+        self.click("#proxy-settings-toggle")
+        self.wait_js("document.querySelector('#proxy-settings-panel').hidden", "return to HTTP history")
+        assert self.js("[document.querySelector('#search').value, document.querySelector('[data-selected=true]')?.dataset.rowId]") == history_before
         self.click("#capture-start")
         self.wait_js("['running', 'error'].includes(document.querySelector('#capture-status').dataset.state)",
                      "Rust capture start result")
