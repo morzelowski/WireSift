@@ -51,8 +51,8 @@ The separate 100 requests/s run used 2 seconds of warm-up and 20 measured second
 | --- | --- |
 | Added request latency p50 ≤ 1 ms, p95 ≤ 3 ms, p99 ≤ 8 ms at 250 requests/s | Open. This run used short, fresh-connection trials. The registered fixture requires 60 seconds of warm-up and five minutes of measurement with connection reuse. |
 | Sustained throughput ≥ 80% of direct, at 32 clients with comparable capture | Open. See the measured ratios and missing records above. The prototype can forward exchanges without persisting all of them at this load. |
-| Eight-hour soak at 100 transactions/s, p95 total RSS ≤ 384 MiB and ≤ 32 MiB growth between hours two and eight | Pending. The [full desktop pilot](#full-desktop-stability-pilot) exercised sampling and reconciliation. |
-| Zero missing exchanges in the normal soak and accounted loss under overload | Pending. The baseline uses matched fixture IDs for loss measurement, with combined skip counters. |
+| Eight-hour soak at 100 transactions/s, p95 total RSS ≤ 384 MiB and ≤ 32 MiB growth between hours two and eight | The Ubuntu Rust run passed growth at −13.0 MiB. Six missing samples left the full-run memory criterion unevaluated. [Eight-hour result](#eight-hour-desktop-soak) |
+| Zero missing exchanges in the normal soak and accounted loss under overload | Ubuntu Rust persisted every successful exchange in the eight-hour run. The load generator missed 2,427 slots before sending, so strict completeness failed. The overload trial remains open. [Eight-hour result](#eight-hour-desktop-soak) |
 | Million-row search and timed UI workflows | An initial established-desktop search run measured warm p95 above the 250 ms candidate bar. Cold-cache, HTML live capture and paired desktop trials remain open. [History search](#million-row-history-search-during-capture) |
 | External comparison, TCP throughput, macOS and Windows | Pending matched comparative and platform runs. |
 
@@ -191,4 +191,18 @@ Harness commit [`0422d9a`](https://github.com/morzelowski/WireSift/commit/0422d9
 | macOS arm64 with Aqua Tk | Rust | 10/10 | 212.88 MiB |
 | Ubuntu 24.04 amd64 with Xvfb in Docker on Apple Silicon | Rust | 10/10 | 71.11 MiB |
 
-The pilots validate the measurement path. The full eight-hour Rust trial started on December 1, 2026 in an Ubuntu 24.04 container with Xvfb and amd64 translation. The container uses its own loopback network and the source tree from `0422d9a`. The Rust extension comes from the matching engine tree in the parent commit's package. The harness reached its first RSS checkpoint. The full result, normal loss and separate overload trial remain open. [Native package and checksums](https://github.com/morzelowski/WireSift/actions/runs/46724084171/artifacts/15529156041)
+The pilots validate the measurement path. The eight-hour run below used the same archived desktop and native capture mechanism.
+
+## Eight-hour desktop soak
+
+The release profile at `0422d9a` completed 28,800.009 seconds on the monotonic workload clock. Ubuntu 24.04 amd64 ran under Rosetta translation on the Apple Silicon host, within a network-isolated Docker VM. Its Tk window used Xvfb, and the same desktop process ran the Rust capture engine and SQLite writer. Each synthetic HTTP request used a fresh connection, a 1 KiB request body and a 16 KiB response. The run lasted about 19 hours and 13 minutes by UTC timestamps. The reason for the difference between UTC and monotonic elapsed time was unverified. [Reproduction](../benchmarks/README.md#desktop-memory-and-capture-soak) · [Measured data](../benchmarks/linux-x86_64-desktop-soak-v1.json) · [Native package](https://github.com/morzelowski/WireSift/actions/runs/46724084171/artifacts/15529156041)
+
+| Measurement | Result | Acceptance |
+| --- | ---: | --- |
+| Scheduled slots | 2,880,000 | 100/s for eight measured hours |
+| Successful responses and matching saved exchanges | 2,877,573 | Strict completeness failed |
+| Successful responses without a matching row, duplicate rows or unrecognized rows | 0 | All successful responses persisted |
+| Full-run RSS p95 | 73.51 MiB | Unevaluated with 28,794 of 28,800 samples |
+| RSS p95 in hour two and hour eight | 72.66 → 59.65 MiB | Passed growth at −13.01 MiB against a 32 MiB maximum |
+
+The supervisor missed 2,319 schedule slots and 108 worker slots before sending. The listener and capture queues reported zero drops and the writer reported zero failures. The harness exited with status 1 under the strict completeness criterion. The separate overload run, a repeat with a complete sample window and full runs on the other desktop platforms remain open.

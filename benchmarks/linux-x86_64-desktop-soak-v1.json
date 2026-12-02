@@ -1,0 +1,961 @@
+{
+  "capture": {
+    "failed": 0,
+    "listener_drops": 0,
+    "queue_drops": 0,
+    "saved": 2877573,
+    "skipped": 0,
+    "tls_failed": 0,
+    "write_failures": 0,
+    "writer_failed": false
+  },
+  "environment": {
+    "clock": "namespace(implementation='clock_gettime(CLOCK_MONOTONIC)', monotonic=True, adjustable=False, resolution=1e-09)",
+    "cpu": "VirtualApple @ 2.50GHz",
+    "filesystem": "overlay",
+    "git_commit": null,
+    "harness_sha256": "12d467bfdc4a6e6c7cb223490c697c9c542cc1c4f3fc9e338a5cf9a488c6432d",
+    "host_memory": "16394220 kB",
+    "logical_cpu_count": 10,
+    "machine": "x86_64",
+    "os": "Linux-7.0.14-linuxkit-x86_64-with-glibc2.39",
+    "product_file_sha256": {
+      "wiresift/__init__.py": "05e927a657a09fe89e2f40390bc9849849c8df11699214a95579305ebc2cf593",
+      "wiresift/__main__.py": "e637a87577ba2d3962d3421e5b5ee2b072c64230cedaa06be070eaa468cd0a92",
+      "wiresift/_native_capture.abi3.so": "1ac7ae831a3c3923372a2abda09892b210856e12be699f917568117ccfe2e685",
+      "wiresift/capture.py": "657fc3ea387d8442054854b5be81ae022e8ccacaf30097bddd39926b220462ce",
+      "wiresift/client_launch.py": "26162d845605e8108d7958368c409efc1ab6d7d9ae74babeab2a51dc38fe0b0b",
+      "wiresift/client_launch_ui.py": "5708637c04110a913d49e7690eb47408bd131c52d72f1c3550754d3f69485d77",
+      "wiresift/compare_ui.py": "a4855a315e1c20a6fc0bc3c4d7b2d841586757161e1b521175ea7c46914f714a",
+      "wiresift/desktop_theme.py": "120e843daf57bddaaf07179012e294e5b2debdb16599625c26d6d83f1ccedee0",
+      "wiresift/diagnostic_ui.py": "5a7b69bcaf7674799ac7d33388ebbca75069cb5f32ff8300b067614ada7a4989",
+      "wiresift/diagnostics.py": "f895b3477e0c71a0db4fe692c4496ad6f2b5b8f35e72cb4f62a6f1d39d00ce71",
+      "wiresift/evidence_ui.py": "b8ac5bec9cc7ac9ecea339e2c2f7d6ef34798e6e81462f0dc54ddaacdc5d1612",
+      "wiresift/http_evidence.py": "244db1f1daf64b957844545086acafeabefa3c16ed158793566c70b50ae3442a",
+      "wiresift/l10n.py": "517ae71dbd7902da7d653923c48e25ce6db8f5b583978abb5f5ae311f2924ce5",
+      "wiresift/mcp_app.py": "23fa1cd6c742f4ff7a52184aa57db5cf7ff62d520008b9f3b7f21526aab9a238",
+      "wiresift/mcp_history.py": "9d03621ebf1e03ca1365a6392e07204019a8e1881f241ee060e9904b8e51cde8",
+      "wiresift/mcp_stdio.py": "4d60ff9b8fe838972e7ef6a1f5225beeffd033fb9fbb3223166c30c7ec480b8c",
+      "wiresift/mcp_ui.py": "0229a60ba6c04809e0b69210d02a98f25ad4a2c619797542284699a4911070a4",
+      "wiresift/message_inspector.py": "ea74ea28a205289ed8d1a5b4732d9b0b7126dc1bc02b2e6d02b272f56be66991",
+      "wiresift/model.py": "9a406c9cf4a29efb3ddc487b16585c1e3b13f9764b1bd0a3a7ba57f896023990",
+      "wiresift/native_proxy.py": "364ab25d55b14b7782000e9b0c436783324fb85477a4394609f308be32dd2b53",
+      "wiresift/packet_archive.py": "0be4c4869a1f94fbc07a66a4877e4b48d99286352899056ff4d12cd58c7bc687",
+      "wiresift/packet_metadata.py": "1cc4194ef2327a85bb2c050fbef1a6f7139a16c865d321d89fb1b320591735db",
+      "wiresift/packet_ui.py": "ae3280954b314556a6c97355489b1c1d6004c35e235be664d5ef03684e068455",
+      "wiresift/pane_layout.py": "3a990f1d3261bd00644b5fa7918ba4587546b8a2f34fc1356456cc0decac56c8",
+      "wiresift/pcap.py": "c7807b31b513fbf80c75f98b5052d2e4b40421fa00574caf6a6d2f383f4938dd",
+      "wiresift/preview_geometry.py": "0b9b7e14578d9a365b49c7bebc6a45693afb731b67142c52dc3a2e8c452241ab",
+      "wiresift/project.py": "aa4b2b07970f580242d6b0e644242fa64bc265d43b718834fce9536bae6d24f0",
+      "wiresift/project_cipher.py": "b69cc17439e48a0820f2aa51f6de4c20e8a8602c2b1a9167460dab69d3ab756f",
+      "wiresift/project_copy.py": "1ed8f9c09280348faf0ba088327ff2a315d28757b47a8ba1b62f239f3cacead2",
+      "wiresift/project_unlock_ui.py": "6fc63fd0e77516c48087bba3e4d4857be2de136621c281e0948507670475b332",
+      "wiresift/proxy.py": "d91fe4d308c7fd962d9e180ec95ad3c430bcfc9e3290203c4a9434ce5bf60af3",
+      "wiresift/relay.py": "f016c480dfb7dc7014f8fb8f61e76417feb5658a5ebc7721c12ef33c69c0539e",
+      "wiresift/report_file.py": "2a9238a8cd9502065716db94fc1672cf8bb3ab45a88fc5d1632c001ccf996d7e",
+      "wiresift/runtime_check.py": "b82a6d901704e7611d1eb44350061c20c287653183bbbec4ae5b319bae888719",
+      "wiresift/tcp_reconstruction.py": "a04252ffb4ff617cd55d16e6ac8db70d9271a2dfef5da2377561cafa2f3ee783",
+      "wiresift/tcp_stream_ui.py": "88d7f4087eae4da56bb619d1d28f24a13e500f0baaf849ff3f22c10dac8bce58",
+      "wiresift/tcp_timeline_ui.py": "6964d2a9db5edd8338a50391f000f1a81ecd8cbf11a695c084fd97fc81b119fb",
+      "wiresift/traffic_preview.py": "62becd5801add5583fc146f90114602da0f1240231b413de729e8c1a768d5488",
+      "wiresift/ui.py": "98d04558120cdf8b734cb5d78b94b5f8161c13a4d0c82bb7b64048af5f059343"
+    },
+    "product_tree_status": null,
+    "python": "3.12.3",
+    "sqlite": "3.45.1"
+  },
+  "harness_sha256": {
+    "run.py": "12d467bfdc4a6e6c7cb223490c697c9c542cc1c4f3fc9e338a5cf9a488c6432d",
+    "soak.py": "8d746b16a9e939bc745f1bb7d8c057c08cfd7728b8fd12dfa75506ff1c5a78bb",
+    "soak_desktop.py": "deebc1909eae63c1fe21fcd87feea60b7508d4f43e0b76475406737ff2865d2d",
+    "soak_load.py": "66edaa130748577de20f96301fe3a94e01bd807c278e4e27ec83cb3e5d1521b6",
+    "soak_records.py": "9cc33cd7f0e5ffa36e77f34f2f78ed3eee17193327c7b719719239a5be82ef19"
+  },
+  "interrupted": false,
+  "interruptions": [],
+  "load": {
+    "admitted": 2877681,
+    "client_errors": {
+      "schedule missed slot": 2319,
+      "worker missed slot": 108
+    },
+    "completed": 2877573,
+    "elapsed_seconds": 28800.009223462,
+    "offered": 2880000
+  },
+  "load_ended_utc": "2026-12-02T14:51:22.787460+00:00",
+  "memory": {
+    "hour_eight": {
+      "expected_samples": 3600,
+      "missing_samples": 0,
+      "observed_samples": 3600,
+      "p95_kib": 61084
+    },
+    "hour_two": {
+      "expected_samples": 3600,
+      "missing_samples": 0,
+      "observed_samples": 3600,
+      "p95_kib": 74404
+    },
+    "hour_two_to_eight_growth_kib": -13320,
+    "max_kib": 76416,
+    "missing_slots": [
+      14001,
+      14002,
+      15456,
+      15457,
+      15458,
+      15459
+    ],
+    "resident_kib_frequency": {
+      "hour_eight": [
+        [
+          61016,
+          274
+        ],
+        [
+          61020,
+          480
+        ],
+        [
+          61080,
+          997
+        ],
+        [
+          61084,
+          1849
+        ]
+      ],
+      "hour_two": [
+        [
+          73468,
+          39
+        ],
+        [
+          73472,
+          166
+        ],
+        [
+          73476,
+          159
+        ],
+        [
+          73536,
+          35
+        ],
+        [
+          73540,
+          634
+        ],
+        [
+          73544,
+          365
+        ],
+        [
+          73572,
+          118
+        ],
+        [
+          73576,
+          57
+        ],
+        [
+          73604,
+          315
+        ],
+        [
+          73608,
+          216
+        ],
+        [
+          73660,
+          4
+        ],
+        [
+          73664,
+          2
+        ],
+        [
+          73668,
+          3
+        ],
+        [
+          73672,
+          15
+        ],
+        [
+          73676,
+          6
+        ],
+        [
+          73680,
+          15
+        ],
+        [
+          73684,
+          13
+        ],
+        [
+          73688,
+          16
+        ],
+        [
+          73692,
+          172
+        ],
+        [
+          73696,
+          82
+        ],
+        [
+          74088,
+          95
+        ],
+        [
+          74092,
+          66
+        ],
+        [
+          74200,
+          7
+        ],
+        [
+          74204,
+          4
+        ],
+        [
+          74208,
+          61
+        ],
+        [
+          74212,
+          47
+        ],
+        [
+          74216,
+          105
+        ],
+        [
+          74220,
+          352
+        ],
+        [
+          74224,
+          127
+        ],
+        [
+          74380,
+          7
+        ],
+        [
+          74384,
+          4
+        ],
+        [
+          74400,
+          62
+        ],
+        [
+          74404,
+          172
+        ],
+        [
+          74408,
+          59
+        ]
+      ],
+      "run": [
+        [
+          61016,
+          274
+        ],
+        [
+          61020,
+          480
+        ],
+        [
+          61080,
+          2459
+        ],
+        [
+          61084,
+          4186
+        ],
+        [
+          62196,
+          1
+        ],
+        [
+          69664,
+          1
+        ],
+        [
+          72280,
+          1
+        ],
+        [
+          72764,
+          1
+        ],
+        [
+          72804,
+          1
+        ],
+        [
+          72808,
+          1
+        ],
+        [
+          72816,
+          1
+        ],
+        [
+          72820,
+          2
+        ],
+        [
+          72824,
+          3
+        ],
+        [
+          72848,
+          1
+        ],
+        [
+          72872,
+          1
+        ],
+        [
+          72900,
+          1
+        ],
+        [
+          72932,
+          1
+        ],
+        [
+          72960,
+          1
+        ],
+        [
+          72992,
+          1
+        ],
+        [
+          73000,
+          1
+        ],
+        [
+          73032,
+          1
+        ],
+        [
+          73056,
+          1
+        ],
+        [
+          73100,
+          1
+        ],
+        [
+          73104,
+          1
+        ],
+        [
+          73108,
+          1
+        ],
+        [
+          73112,
+          1
+        ],
+        [
+          73116,
+          1
+        ],
+        [
+          73120,
+          2
+        ],
+        [
+          73124,
+          5
+        ],
+        [
+          73132,
+          1
+        ],
+        [
+          73136,
+          1
+        ],
+        [
+          73140,
+          1
+        ],
+        [
+          73144,
+          1
+        ],
+        [
+          73156,
+          3
+        ],
+        [
+          73164,
+          1
+        ],
+        [
+          73180,
+          2
+        ],
+        [
+          73188,
+          1
+        ],
+        [
+          73208,
+          1
+        ],
+        [
+          73212,
+          2
+        ],
+        [
+          73220,
+          1
+        ],
+        [
+          73224,
+          2
+        ],
+        [
+          73232,
+          5
+        ],
+        [
+          73236,
+          28
+        ],
+        [
+          73240,
+          26
+        ],
+        [
+          73244,
+          3
+        ],
+        [
+          73248,
+          15
+        ],
+        [
+          73252,
+          14
+        ],
+        [
+          73256,
+          35
+        ],
+        [
+          73260,
+          81
+        ],
+        [
+          73264,
+          61
+        ],
+        [
+          73268,
+          16
+        ],
+        [
+          73272,
+          62
+        ],
+        [
+          73276,
+          38
+        ],
+        [
+          73312,
+          1
+        ],
+        [
+          73316,
+          1
+        ],
+        [
+          73320,
+          93
+        ],
+        [
+          73324,
+          76
+        ],
+        [
+          73340,
+          14
+        ],
+        [
+          73344,
+          56
+        ],
+        [
+          73348,
+          17
+        ],
+        [
+          73352,
+          200
+        ],
+        [
+          73356,
+          111
+        ],
+        [
+          73360,
+          9
+        ],
+        [
+          73364,
+          242
+        ],
+        [
+          73368,
+          170
+        ],
+        [
+          73376,
+          17
+        ],
+        [
+          73380,
+          22
+        ],
+        [
+          73384,
+          26
+        ],
+        [
+          73388,
+          18
+        ],
+        [
+          73408,
+          437
+        ],
+        [
+          73412,
+          442
+        ],
+        [
+          73416,
+          35
+        ],
+        [
+          73428,
+          156
+        ],
+        [
+          73432,
+          275
+        ],
+        [
+          73436,
+          78
+        ],
+        [
+          73448,
+          11
+        ],
+        [
+          73452,
+          175
+        ],
+        [
+          73456,
+          116
+        ],
+        [
+          73468,
+          240
+        ],
+        [
+          73472,
+          334
+        ],
+        [
+          73476,
+          159
+        ],
+        [
+          73536,
+          35
+        ],
+        [
+          73540,
+          634
+        ],
+        [
+          73544,
+          365
+        ],
+        [
+          73572,
+          118
+        ],
+        [
+          73576,
+          57
+        ],
+        [
+          73604,
+          315
+        ],
+        [
+          73608,
+          216
+        ],
+        [
+          73660,
+          4
+        ],
+        [
+          73664,
+          2
+        ],
+        [
+          73668,
+          3
+        ],
+        [
+          73672,
+          15
+        ],
+        [
+          73676,
+          6
+        ],
+        [
+          73680,
+          15
+        ],
+        [
+          73684,
+          13
+        ],
+        [
+          73688,
+          16
+        ],
+        [
+          73692,
+          172
+        ],
+        [
+          73696,
+          82
+        ],
+        [
+          74088,
+          95
+        ],
+        [
+          74092,
+          66
+        ],
+        [
+          74200,
+          7
+        ],
+        [
+          74204,
+          4
+        ],
+        [
+          74208,
+          61
+        ],
+        [
+          74212,
+          47
+        ],
+        [
+          74216,
+          105
+        ],
+        [
+          74220,
+          352
+        ],
+        [
+          74224,
+          127
+        ],
+        [
+          74364,
+          1134
+        ],
+        [
+          74368,
+          2154
+        ],
+        [
+          74372,
+          73
+        ],
+        [
+          74380,
+          7
+        ],
+        [
+          74384,
+          4
+        ],
+        [
+          74400,
+          62
+        ],
+        [
+          74404,
+          185
+        ],
+        [
+          74408,
+          90
+        ],
+        [
+          74412,
+          9
+        ],
+        [
+          74416,
+          94
+        ],
+        [
+          74420,
+          46
+        ],
+        [
+          74428,
+          1609
+        ],
+        [
+          74432,
+          1639
+        ],
+        [
+          74756,
+          2
+        ],
+        [
+          74760,
+          2
+        ],
+        [
+          74840,
+          1
+        ],
+        [
+          74844,
+          2
+        ],
+        [
+          74848,
+          13
+        ],
+        [
+          74852,
+          3
+        ],
+        [
+          74856,
+          5
+        ],
+        [
+          75008,
+          1
+        ],
+        [
+          75024,
+          50
+        ],
+        [
+          75028,
+          151
+        ],
+        [
+          75032,
+          90
+        ],
+        [
+          75036,
+          53
+        ],
+        [
+          75136,
+          5
+        ],
+        [
+          75140,
+          5
+        ],
+        [
+          75216,
+          60
+        ],
+        [
+          75220,
+          220
+        ],
+        [
+          75224,
+          274
+        ],
+        [
+          75260,
+          19
+        ],
+        [
+          75264,
+          54
+        ],
+        [
+          75268,
+          1642
+        ],
+        [
+          75272,
+          3019
+        ],
+        [
+          75276,
+          315
+        ],
+        [
+          75284,
+          105
+        ],
+        [
+          75288,
+          231
+        ],
+        [
+          75488,
+          2
+        ],
+        [
+          75492,
+          5
+        ],
+        [
+          75788,
+          18
+        ],
+        [
+          75792,
+          38
+        ],
+        [
+          75808,
+          4
+        ],
+        [
+          75812,
+          16
+        ],
+        [
+          75816,
+          24
+        ],
+        [
+          75824,
+          6
+        ],
+        [
+          75828,
+          20
+        ],
+        [
+          76180,
+          3
+        ],
+        [
+          76184,
+          32
+        ],
+        [
+          76188,
+          14
+        ],
+        [
+          76196,
+          263
+        ],
+        [
+          76200,
+          575
+        ],
+        [
+          76412,
+          16
+        ],
+        [
+          76416,
+          34
+        ]
+      ]
+    },
+    "run": {
+      "expected_samples": 28800,
+      "missing_samples": 6,
+      "observed_samples": 28794,
+      "p95_kib": 75276
+    },
+    "scope": "mapped desktop, including its capture engine and writer",
+    "source": "ProcFS VmRSS"
+  },
+  "persistence": {
+    "persisted_duplicates": 0,
+    "persisted_measured_rows": 2877573,
+    "persisted_without_success": 0,
+    "successful_unpersisted": 0,
+    "unrecognized_rows": 0
+  },
+  "project_bytes": 53213597696,
+  "provenance": {
+    "container_image_id": "sha256:a9bae49244b23a72504a11e939ce51b7abfe8a035dbdd1544ab48b5cad5fcb91",
+    "container_os": "Ubuntu 24.04.5 LTS",
+    "development_package_sha256": {
+      "wiresift-native-capture_0.1.0~prototype1+native30+abi3_amd64.deb": "b406beb9abe54a7445659a00b156add50b639bd11ccfd70acb9ff5d3349c108f",
+      "wiresift_0.1.0~prototype1+native30_all.deb": "dfab71465d787e0e2cb51bdef9748e2247b730ae23479730610943eb8f479e6f"
+    },
+    "distribution_representation": "Frequency lists contain [resident_kib, number_of_samples] pairs. Missing slots are zero-indexed.",
+    "execution": "Docker Desktop Linux arm64 VM with amd64 Rosetta translation",
+    "native_package_source_commit": "b9a75d4954cf780d2a2e11f66a7c303337a254c4",
+    "native_packages_artifact_url": "https://github.com/morzelowski/WireSift/actions/runs/46724084171/artifacts/15529156041",
+    "network": "none (container loopback only)",
+    "raw_report_sha256": "af60c8a42c4c2b2386faa7e23460be686611f8fb19c2bedb96cab642c8607b84",
+    "rust_engine_tree": "8cd66d2a570f65375a0610c390f282ed35a2ee37",
+    "source_archive_sha256": "46af3f13902eaff5515189393ff0262bf9f315580e9a909dece638875696ed71",
+    "source_commit": "0422d9a72aef0b836573279eb7d92f041134c704"
+  },
+  "release_criteria": {
+    "request_and_capture_completeness": false,
+    "rss_growth": true,
+    "total_rss_p95": null
+  },
+  "schema_version": 1,
+  "settings": {
+    "duration_seconds": 28800,
+    "http_engine": "rust",
+    "preview_policy": "production",
+    "profile": "release",
+    "request_bytes": 1024,
+    "requests_per_second": 100,
+    "response_bytes": 16384,
+    "reuse_connections": false
+  },
+  "started_utc": "2026-12-01T19:38:50.960756+00:00"
+}
