@@ -1,0 +1,424 @@
+{
+  "schema_version": 1,
+  "fixture": "desktop-history-v1",
+  "desktop": "tk",
+  "seed_rows": 1000000,
+  "http_engine": "rust",
+  "environment": {
+    "os": "macOS-27.0.1-arm64-arm-64bit",
+    "machine": "arm64",
+    "python": "3.12.10",
+    "sqlite": "3.49.1",
+    "cpu": "arm",
+    "logical_cpu_count": 10,
+    "host_memory": null,
+    "filesystem": "/",
+    "git_commit": "59c2d6b5ef8ce4ba00061fd5d4d6eb94cfa26e60",
+    "product_tree_status": "M wiresift/project.py\n M wiresift/ui.py",
+    "product_file_sha256": {
+      "wiresift/__init__.py": "05e927a657a09fe89e2f40390bc9849849c8df11699214a95579305ebc2cf593",
+      "wiresift/__main__.py": "e637a87577ba2d3962d3421e5b5ee2b072c64230cedaa06be070eaa468cd0a92",
+      "wiresift/capture.py": "0844390ae8c2e07a3d34b589807a189e159ddc6764d24a4d8cbbcf3024c04fe4",
+      "wiresift/client_launch.py": "eeaa22af08fa1797282245fa0f5e34c8771cfac7769b51954567c0cdc3abaa44",
+      "wiresift/client_launch_ui.py": "5708637c04110a913d49e7690eb47408bd131c52d72f1c3550754d3f69485d77",
+      "wiresift/compare_ui.py": "a4855a315e1c20a6fc0bc3c4d7b2d841586757161e1b521175ea7c46914f714a",
+      "wiresift/desktop_capture.py": "c6c1e9eeaaef892b7df530e04df3052bc1bff9ed33e9c68bd8ef5cf3cdcf460e",
+      "wiresift/desktop_mcp.py": "2cc4d3747419442c216978f0032bcbc8ec0f361ed383a4b2a3abb10ec83406f5",
+      "wiresift/desktop_project.py": "407b02e6fc8c22f659e9937b373b3f48ccc3e30b741b688c4cc196ea953c17ae",
+      "wiresift/desktop_theme.py": "59aacfc575d3c6d2fbc33d2df023ed52f19a7e389ea76d1df1df41e7e4d4b654",
+      "wiresift/diagnostic_ui.py": "5a7b69bcaf7674799ac7d33388ebbca75069cb5f32ff8300b067614ada7a4989",
+      "wiresift/diagnostics.py": "f895b3477e0c71a0db4fe692c4496ad6f2b5b8f35e72cb4f62a6f1d39d00ce71",
+      "wiresift/evidence_ui.py": "b8ac5bec9cc7ac9ecea339e2c2f7d6ef34798e6e81462f0dc54ddaacdc5d1612",
+      "wiresift/history_filters_ui.py": "d152f787a5d4ef24400eb3af6089dfbcbc5fbd4f26e437575964f5ea7ca9e87c",
+      "wiresift/http_details_panel.py": "b0a491fe46386b7c9b7c4f6f517d9aad0815e8e0a39844380c28d770903a3f32",
+      "wiresift/http_evidence.py": "244db1f1daf64b957844545086acafeabefa3c16ed158793566c70b50ae3442a",
+      "wiresift/l10n.py": "13f2a80ca0b621e4cda87f8d5c384d7e1283329c944e57e791212f40e94c5092",
+      "wiresift/linux_capture.py": "856b081062d706fb8e1cf71edbd2f3e7095e0701632ea2773927d22ab30bc4b9",
+      "wiresift/linux_html.py": "a25976b3a173f04b742b92cb8ee9e2c169b7275dcfa7726d34a4ee1e9ed61c26",
+      "wiresift/linux_mcp.py": "052b5d2d1c0256752f9239943ebad7f627070a75cdbd63b833d4ab1b03ba7a2e",
+      "wiresift/linux_project_dialogs.py": "fd03e69404bea6cac4a8c86f434d51afa9db1cf05f18f58341ce4b4fb28dbad2",
+      "wiresift/mcp_app.py": "23fa1cd6c742f4ff7a52184aa57db5cf7ff62d520008b9f3b7f21526aab9a238",
+      "wiresift/mcp_consent_pipe.py": "738278b2852bbecf9a1c63d45de093d492698f7273d3e251e245796995b79ec4",
+      "wiresift/mcp_history.py": "85ef6f8f8c9fec5f970b1a05ac55c7ba50b52446d609114cae2ede17a1ba8359",
+      "wiresift/mcp_stdio.py": "55b12011e43a11bbc463c65ff3a485dc2eb4720a84db33fb5aceb293723acd7c",
+      "wiresift/mcp_ui.py": "0229a60ba6c04809e0b69210d02a98f25ad4a2c619797542284699a4911070a4",
+      "wiresift/message_inspector.py": "070f4547d3f2dbd6cd6596153d69bf1208d901b3b8d88e4284c11d5e176ae612",
+      "wiresift/message_preview.py": "ce6fb922cef7cce21249875b34773087fea69267bc654b98184cc5c8f35bbce1",
+      "wiresift/model.py": "f44acdc8553f2960641c729facb35eb4340d7906178b6e2ad9bc453aa3e393c4",
+      "wiresift/native_proxy.py": "db5592b882ec2e4ab0f0b97e08b210072494455c4e06013578ba5e8ea93f60eb",
+      "wiresift/packet_archive.py": "0be4c4869a1f94fbc07a66a4877e4b48d99286352899056ff4d12cd58c7bc687",
+      "wiresift/packet_metadata.py": "1cc4194ef2327a85bb2c050fbef1a6f7139a16c865d321d89fb1b320591735db",
+      "wiresift/packet_ui.py": "ae3280954b314556a6c97355489b1c1d6004c35e235be664d5ef03684e068455",
+      "wiresift/pane_layout.py": "3a50d4429adb31274abba90463c02d730c751ab4eecb3965a7814b5d5d414092",
+      "wiresift/pcap.py": "c7807b31b513fbf80c75f98b5052d2e4b40421fa00574caf6a6d2f383f4938dd",
+      "wiresift/preview_geometry.py": "0b9b7e14578d9a365b49c7bebc6a45693afb731b67142c52dc3a2e8c452241ab",
+      "wiresift/project.py": "bd410dc61ca71fcd97cafb92adfddbda1464d053c77e0a8ad55bf42bd0f63cc9",
+      "wiresift/project_cipher.py": "b69cc17439e48a0820f2aa51f6de4c20e8a8602c2b1a9167460dab69d3ab756f",
+      "wiresift/project_copy.py": "ebe9fd08d66af2cddd0492d847c159fcbe4c6f5769c4ede4b246f3c0172e0181",
+      "wiresift/project_file.py": "39c8db9a338c75349e90aa4db60ce7e16fe51ae95b115f646a8811e434269c45",
+      "wiresift/project_unlock_ui.py": "6fc63fd0e77516c48087bba3e4d4857be2de136621c281e0948507670475b332",
+      "wiresift/proxy.py": "3accad1d2ef3d4b5b21def3bb53ec759b3f55b7ea6edd43d04e33dde2d529150",
+      "wiresift/proxy_preferences.py": "edd7b27e4a1ebc9a20d7ff6cd5f3325452b45a0fe1e2ec72a9797684c5a527de",
+      "wiresift/proxy_settings_ui.py": "68006a205e5e361d68b52f1dd25e2bed1ea492bf55a08c25467acadb35088421",
+      "wiresift/relay.py": "f016c480dfb7dc7014f8fb8f61e76417feb5658a5ebc7721c12ef33c69c0539e",
+      "wiresift/report_file.py": "2a9238a8cd9502065716db94fc1672cf8bb3ab45a88fc5d1632c001ccf996d7e",
+      "wiresift/resource_map.py": "ee180f8a418d359814691aa4021e70538664dc449f1c60bcdacaa8bdb20c63e9",
+      "wiresift/resource_map_ui.py": "9f3ac2ec35b15cdfe1575f4a13d139cb32d6aefcf9453b71be3e91a5cca89e04",
+      "wiresift/runtime_check.py": "8818a0780477d36da67a1a73cf81701231ebf1bae93fa92383585fca63ec5bda",
+      "wiresift/tcp_reconstruction.py": "a04252ffb4ff617cd55d16e6ac8db70d9271a2dfef5da2377561cafa2f3ee783",
+      "wiresift/tcp_stream_ui.py": "88d7f4087eae4da56bb619d1d28f24a13e500f0baaf849ff3f22c10dac8bce58",
+      "wiresift/tcp_timeline_ui.py": "6964d2a9db5edd8338a50391f000f1a81ecd8cbf11a695c084fd97fc81b119fb",
+      "wiresift/traffic_preview.py": "5f22ee8415c2869dcea1242b715f27570608d0c66ec7d8a6063736ce5ce2d501",
+      "wiresift/ui.py": "0e55679ae75447b04d1bf7c8c2b470d9ca4eb1eca99d08542cec3738058dd780",
+      "wiresift/windows_mcp.py": "26e7f00828fb2fa1f76b1419b0a63fadc6b8711b85cf81addd900a5730225b96",
+      "wiresift/_native_capture.abi3.so": "091e0fd2fe71dc8df5e0b0497072870891cf7f576fce8d10e99b31d5226f6328"
+    },
+    "harness_sha256": "12d467bfdc4a6e6c7cb223490c697c9c542cc1c4f3fc9e338a5cf9a488c6432d",
+    "clock": "namespace(implementation='mach_absolute_time()', monotonic=True, adjustable=False, resolution=4.166666666666667e-08)"
+  },
+  "history_harness_sha256": "858f7b031ccc6c3ac130b4b6c6553cd617fc95c2e97b32196e91ae5d86369178",
+  "measurement": {
+    "keyword": {
+      "first_query": {
+        "exchange_id": 1,
+        "status": 503,
+        "entry_ms": 0.070375,
+        "result_ms": 596.206666,
+        "selection_ms": 1096.082
+      },
+      "warm_queries": [
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.083792,
+          "result_ms": 616.368292,
+          "selection_ms": 1116.189959
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.06675,
+          "result_ms": 608.396417,
+          "selection_ms": 1116.7245
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.072375,
+          "result_ms": 621.550375,
+          "selection_ms": 1134.17575
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.08425,
+          "result_ms": 632.437833,
+          "selection_ms": 1149.065583
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.080625,
+          "result_ms": 633.156667,
+          "selection_ms": 1150.051083
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.070375,
+          "result_ms": 634.215666,
+          "selection_ms": 1127.633
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.098667,
+          "result_ms": 639.153917,
+          "selection_ms": 1131.275334
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.086917,
+          "result_ms": 624.550083,
+          "selection_ms": 1124.979375
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.065084,
+          "result_ms": 617.733209,
+          "selection_ms": 1132.8415
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.087208,
+          "result_ms": 633.010667,
+          "selection_ms": 1149.828167
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.071334,
+          "result_ms": 620.455,
+          "selection_ms": 1114.185125
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.135958,
+          "result_ms": 635.99075,
+          "selection_ms": 1136.108542
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.067333,
+          "result_ms": 632.992333,
+          "selection_ms": 1125.788583
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.096208,
+          "result_ms": 641.416041,
+          "selection_ms": 1140.510708
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.070959,
+          "result_ms": 634.44,
+          "selection_ms": 1133.430375
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.063375,
+          "result_ms": 633.986292,
+          "selection_ms": 1133.413042
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.11425,
+          "result_ms": 617.2335,
+          "selection_ms": 1133.312083
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.069459,
+          "result_ms": 621.094542,
+          "selection_ms": 1133.366459
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.0735,
+          "result_ms": 633.386,
+          "selection_ms": 1150.015708
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.084208,
+          "result_ms": 633.409875,
+          "selection_ms": 1132.23825
+        }
+      ],
+      "warm_result_ms": {
+        "p50": 632.992333,
+        "p95": 639.153917,
+        "p99": 641.416041
+      },
+      "warm_entry_ms": {
+        "p50": 0.0735,
+        "p95": 0.11425,
+        "p99": 0.135958
+      },
+      "warm_selection_ms": {
+        "p50": 1133.312083,
+        "p95": 1150.015708,
+        "p99": 1150.051083
+      }
+    },
+    "keyword_in_5xx": {
+      "first_query": {
+        "exchange_id": 2,
+        "status": 502,
+        "entry_ms": 0.186917,
+        "result_ms": 186.393417,
+        "selection_ms": 303.81625
+      },
+      "warm_queries": [
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.0695,
+          "result_ms": 199.808208,
+          "selection_ms": 307.368958
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.083042,
+          "result_ms": 208.366917,
+          "selection_ms": 326.204584
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.067125,
+          "result_ms": 199.554125,
+          "selection_ms": 316.636625
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.062083,
+          "result_ms": 199.771708,
+          "selection_ms": 316.703375
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.070917,
+          "result_ms": 199.610625,
+          "selection_ms": 306.219917
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.085334,
+          "result_ms": 192.647,
+          "selection_ms": 310.247584
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.068166,
+          "result_ms": 199.54775,
+          "selection_ms": 306.413791
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.102209,
+          "result_ms": 192.601375,
+          "selection_ms": 310.182375
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.076542,
+          "result_ms": 199.841708,
+          "selection_ms": 316.614792
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.070833,
+          "result_ms": 199.95875,
+          "selection_ms": 317.127916
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.070458,
+          "result_ms": 199.489167,
+          "selection_ms": 305.220292
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.086959,
+          "result_ms": 210.26175,
+          "selection_ms": 327.776167
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.076083,
+          "result_ms": 199.608333,
+          "selection_ms": 316.539042
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.064875,
+          "result_ms": 199.611708,
+          "selection_ms": 306.456
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.083292,
+          "result_ms": 209.26875,
+          "selection_ms": 316.173542
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.080042,
+          "result_ms": 193.115375,
+          "selection_ms": 310.850417
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.072375,
+          "result_ms": 199.60475,
+          "selection_ms": 306.711416
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.08175,
+          "result_ms": 192.129125,
+          "selection_ms": 326.45725
+        },
+        {
+          "exchange_id": 1,
+          "status": 503,
+          "entry_ms": 0.068208,
+          "result_ms": 199.18425,
+          "selection_ms": 316.982416
+        },
+        {
+          "exchange_id": 2,
+          "status": 502,
+          "entry_ms": 0.065959,
+          "result_ms": 199.877709,
+          "selection_ms": 306.727292
+        }
+      ],
+      "warm_result_ms": {
+        "p50": 199.608333,
+        "p95": 209.26875,
+        "p99": 210.26175
+      },
+      "warm_entry_ms": {
+        "p50": 0.070917,
+        "p95": 0.086959,
+        "p99": 0.102209
+      },
+      "warm_selection_ms": {
+        "p50": 310.850417,
+        "p95": 326.45725,
+        "p99": 327.776167
+      }
+    },
+    "capture": {
+      "requests_per_second": 100,
+      "offered": 3061,
+      "client_completed": 3061,
+      "client_errors": {},
+      "persisted_successful": 3061,
+      "missing": 0,
+      "duplicate": 0,
+      "without_successful_response": 0
+    }
+  }
+}

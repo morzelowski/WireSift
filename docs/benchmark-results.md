@@ -172,6 +172,15 @@ The Rust listener saved all 2,928 offered exchanges. The driver found zero missi
 
 Both warm result series exceeded the 250 ms target. Cold-search acceptance requires controlled cache conditions and repeatable first-open trials. The HTML workspace's capture and search behavior, other desktop platforms, and the licensed desktop comparison require separate evidence.
 
+The follow-up uses the same harness and Rust extension. It reuses an applied HTTP history page on Enter when the query and project revision still match. The source checksums in the report identify the measured changes over branch base revision 59c2d6b. [Per-attempt follow-up results](../benchmarks/macos-arm64-history-million-v2.json)
+
+| Search mode | Warm p95 result, ms | Warm p95 selected result, ms | Warm p95 from result to selection, ms |
+| --- | ---: | ---: | ---: |
+| Keyword | 639.2 | 1,150.0 | 516.8 |
+| Keyword with 5xx filter | 209.3 | 326.5 | 117.8 |
+
+The capture saved all 3,061 offered exchanges with zero client errors, missing exchanges, duplicates or unrecognized rows. Ongoing commits invalidate the displayed revision. The rerun showed no improvement in selection timing during active capture. The unfiltered keyword result remained above the 250 ms candidate bar. In a separate local diagnostic with capture stopped, the same Tk widget timing placed the median from result to selection at 233.4 ms before the change and 16.9 ms afterward, with ten warm searches per version. The first result took about 367 ms in both versions.
+
 ## Full desktop stability pilot
 
 Harness commit [`0422d9a`](https://github.com/morzelowski/WireSift/commit/0422d9a72aef0b836573279eb7d92f041134c704) opened the regular desktop and drove its capture controls. Each 10-second pilot offered 1,000 loopback exchanges. Each platform and engine combination below completed and persisted every offered exchange, with zero client errors, missing exchanges or duplicate rows. [Harness and reproduction commands](../benchmarks/README.md#desktop-memory-and-capture-soak)

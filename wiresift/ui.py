@@ -82,11 +82,23 @@ class _HttpHistoryLocation:
     first_id: int
 
 
+@dataclass(frozen=True, slots=True)
+class _AppliedHttpHistoryQuery:
+    project: Project
+    pages: tuple[int | None, ...]
+    query: str
+    status_class: int
+    bookmarked_only: bool
+    language: str
+    revision: tuple[int, int]
+
+
 @dataclass(slots=True)
 class _HistoryPagination:
     pages: list[int | None] = field(default_factory=lambda: [None])
     next_page: int | None = None
     new_entries: bool = False
+    applied_query: _AppliedHttpHistoryQuery | None = None
 
 
 class WireSiftApp:
@@ -1686,8 +1698,11 @@ class WireSiftApp:
         return "break"
 
     def _focus_search_results(self, _event: tk.Event) -> str:
-        refresh = self._apply_search if self._search_job is not None else self._refresh_history
-        if refresh():
+        if self._search_job is not None:
+            refreshed = self._apply_search()
+        else:
+            refreshed = self._refresh_history(reuse_if_current=True)
+        if refreshed:
             self._focus_history_results()
         return "break"
 
@@ -1776,29 +1791,44 @@ class WireSiftApp:
                     tree.selection_set(rows[0])
 
     def _refresh_history(
-        self, *, incoming: bool = False, pages: list[int | None] | None = None,
+        self, *, incoming: bool = False, pages: list[int | None] | None = None, reuse_if_current: bool = False,
     ) -> bool:
         pagination = self._history_page
         requested = pagination.pages if pages is None else pages
         relay = self._relay_active
         tree = self.relay_history if relay else self.history
+        project = self._project
         query = self.search.get().strip()
+        bookmarked_only = not relay and self.bookmarked_only.get()
         status_class = 0 if relay else self._status_filter.current()
         if relay:
             query = next(
                 (outcome for outcome in RELAY_OUTCOMES if self.tr(f"relay_{outcome}").casefold() == query.casefold()),
                 query,
             )
+        checked_query = None
+        if project is not None and not relay and query:
+            revision = project.history_revision()
+            if revision is not None:
+                checked_query = _AppliedHttpHistoryQuery(
+                    project, tuple(requested), query, status_class, bookmarked_only, self.language, revision,
+                )
+                if reuse_if_current and not pagination.new_entries and checked_query == pagination.applied_query:
+                    return True
+        pagination.applied_query = None
         try:
             rows = []
-            if self._project is not None:
+            if project is not None:
                 filters = {"limit": PAGE_SIZE + 1, "before_id": requested[-1]}
                 if relay:
-                    rows = self._project.relay_history(query, **filters)
+                    rows = project.relay_history(query, **filters)
                 else:
-                    rows = self._project.history(
-                        query, bookmarked_only=self.bookmarked_only.get(), status_class=status_class or None, **filters,
+                    rows = project.history(
+                        query, bookmarked_only=bookmarked_only, status_class=status_class or None, **filters,
                     )
+                    # A commit during the read can leave this page behind the current revision.
+                    if checked_query is not None and checked_query.revision != project.history_revision():
+                        checked_query = None
         except PROJECT_ERRORS:
             self._show_notice("history_error")
             self._sync_history_paging()
@@ -1814,10 +1844,11 @@ class WireSiftApp:
         pagination.next_page = page[-1].id if len(rows) > PAGE_SIZE else None
         self._sync_history_paging()
         empty_key = "history_no_match" if query or status_class else ("relay_empty" if relay else "history_empty")
-        if not query and not status_class and not relay and self.bookmarked_only.get():
+        if not query and not status_class and bookmarked_only:
             empty_key = "bookmarks_empty"
         self._empty_label.configure(text="" if rows else self.tr(empty_key))
         if page == self._visible_rows.get(relay) and self.language == self._rendered_language.get(relay):
+            pagination.applied_query = checked_query
             return True
         self._visible_rows[relay] = page
         self._rendered_language[relay] = self.language
@@ -1846,6 +1877,7 @@ class WireSiftApp:
             tree.yview_moveto(viewport)
         else:
             self._inspect(relay=relay)
+        pagination.applied_query = checked_query
         return True
 
     def _sync_history_paging(self) -> None:

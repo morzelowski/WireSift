@@ -2,6 +2,8 @@
 
 ## Current checkpoint
 
+The established Aqua Tk workspace reuses a completed HTTP history page on Enter when its filter, cursor and project revision still match. The keyboard regression exercises writes from both the app and a separate connection, a commit during the query and held capture arrivals. With capture stopped, ten warm keyword selections over a million rows measured 16.9 ms median from result to selection, down from 233.4 ms. During 100 synthetic requests per second, the keyword result still took 639.2 ms p95 and all 3,061 offered exchanges persisted. Next, expose committed history through the HTML capture helper and measure the first search separately. [Measurement](docs/benchmark-results.md#million-row-history-search-during-capture)
+
 ### Bundled HTML workspace
 
 Bundled HTML, CSS and JavaScript are the desktop frontend. AppKit and WKWebView render the workspace on macOS, GTK and WebKitGTK on Linux, and WinForms and WebView2 on Windows. The desktop bridge creates empty plain projects through the system save dialog, reads current-format closed projects, and writes notes and bookmarks to existing plain and encrypted projects. Apple Silicon and Linux HTML start and stop a Rust local HTTP listener. The standalone HTML workspace provides read-only MCP with native consent on all three platforms. Installed Windows HTML MCP verification is pending. The established capture workspace provides the other capture modes. The HTML packages exclude Tk. Retire Tk once live capture, project creation and editing, older project migration, MCP consent, and keyboard and accessibility workflows pass in the installed desktop on macOS, Windows and Linux.

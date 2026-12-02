@@ -507,6 +507,18 @@ class Project:
             )
             return cursor.rowcount == 1
 
+    def history_revision(self) -> tuple[int, int] | None:
+        """Return a revision for comparing history reads on this connection."""
+        try:
+            if not self._db.in_transaction:
+                # data_version tracks other connections. total_changes tracks this one.
+                version = self._db.execute("PRAGMA main.data_version").fetchone()[0]
+                return version, self._db.total_changes
+        except PROJECT_ERRORS:
+            # A revision failure should only disable reuse of a previous read.
+            pass
+        return None
+
     def history(
         self,
         query: str = "",

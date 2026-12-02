@@ -309,8 +309,83 @@ def reopen_filters(path: Path) -> None:
     print("Reopened, applied and removed a named project filter, preserving the live controls and project boundaries.")
 
 
+
+def check_search_enter_freshness(path: Path) -> None:
+    path = path.with_name("history-enter.wiresift")
+    seed_project(path)
+    with closing(Desktop()) as desktop, closing(Project(path, create=False)) as writer:
+        app, root = desktop.app, desktop.root
+        open_project(desktop, path)
+        entry, history, project = app._search_entry, app.history, app._project
+        real_search = project.history
+
+        def search(query: str) -> None:
+            entry.delete(0, "end")
+            entry.insert(0, query)
+            desktop.until(lambda: app._search_job is None, "debounced HTTP history renders")
+
+        def enter() -> None:
+            root.focus_force()
+            app._view_menu.invoke(0)
+            desktop.until(lambda: root.focus_get() == entry, "HTTP search entry owns focus")
+            entry.event_generate("<Return>")
+            desktop.until(lambda: root.focus_get() == history, "Enter transfers focus to HTTP history")
+
+        def append_match(suffix: str) -> str:
+            return str(writer.append(Exchange(
+                1, 0, "GET", f"http://127.0.0.1/{QUERY}/{suffix}", 503, (), (), b"", b"", 0, 0,
+            )))
+
+        search(QUERY)
+        original = history.get_children()[-1]
+        history.selection_set(original)
+        with patch.object(project, "history", wraps=real_search) as read:
+            enter()
+            read.assert_not_called()
+        assert history.selection() == (original,) and history.focus() == original
+
+        committed = append_match("new-connection")
+        assert not history.exists(committed)
+        with patch.object(project, "history", wraps=real_search) as read:
+            enter()
+            read.assert_called_once()
+        assert history.get_children()[0] == committed
+
+        project.save_annotation(int(original), Annotation(bookmarked=False))
+        with patch.object(project, "history", wraps=real_search) as read:
+            enter()
+            read.assert_called_once()
+        assert not history.set(original, "bookmark")
+
+        during_read = None
+
+        def commit_during_search(*args, **kwargs):
+            nonlocal during_read
+            rows = real_search(*args, **kwargs)
+            during_read = append_match("commit-during-scan")
+            return rows
+
+        with patch.object(project, "history", side_effect=commit_during_search) as read:
+            search(QUERY + "/")
+            read.assert_called_once()
+        assert during_read is not None and not history.exists(during_read)
+        with patch.object(project, "history", wraps=real_search) as read:
+            enter()
+            read.assert_called_once()
+        assert history.get_children()[0] == during_read
+
+        withheld = append_match("incoming-with-selection")
+        assert history.selection() and app._refresh_history(incoming=True)
+        assert not history.exists(withheld) and app._history_page.new_entries
+        with patch.object(project, "history", wraps=real_search) as read:
+            enter()
+            read.assert_called_once()
+        assert history.get_children()[0] == withheld and not app._history_page.new_entries
+    print("Enter reused an unchanged history page and refreshed after commits or withheld arrivals.")
+
+
 def main() -> None:
-    phases = {"record": record_filters, "reopen": reopen_filters}
+    phases = {"record": record_filters, "reopen": reopen_filters, "search-enter": check_search_enter_freshness}
     if len(sys.argv) > 1:
         run_phase(phases[sys.argv[1]], Path(sys.argv[2]))
         return
