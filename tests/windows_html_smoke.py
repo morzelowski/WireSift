@@ -319,21 +319,27 @@ class _CaptureOrigin(SyntheticOrigin):
         self.wfile.write(_LARGE_RESPONSE)
 
 
-def _wait_capture_closed(fixture: Path, port: int) -> None:
+def _wait_capture_closed(fixture: Path, port: int, mode: str) -> None:
     deadline = monotonic() + 10
     winsock_refused = getattr(errno, "WSAECONNREFUSED", errno.ECONNREFUSED)
-    while monotonic() < deadline:
+    status = None
+    settled = False
+    while (remaining := deadline - monotonic()) > 0:
         with socket.socket() as client:
-            client.settimeout(0.2)
+            # Winsock can take about two seconds to report that a closed loopback port refused the connection.
+            client.settimeout(min(4.0, remaining))
             status = client.connect_ex(("127.0.0.1", port))
-        if status in (errno.ECONNREFUSED, winsock_refused):
-            try:
-                closed_project_signature(fixture)
-                return
-            except ProjectBusyError:
-                pass
+        try:
+            closed_project_signature(fixture)
+        except ProjectBusyError:
+            settled = False
+        else:
+            settled = True
+        if status in (errno.ECONNREFUSED, winsock_refused) and settled:
+            return
         sleep(0.05)
-    raise AssertionError("Capture listener or writer remained open after the installed window closed")
+    raise AssertionError(f"Installed {mode} ({fixture.suffix}) did not settle on close "
+                         f"(loopback status {status}, project closed: {settled})")
 
 
 def _capture_projects(windows: DesktopWindows, launcher: Path, environment: dict[str, str], folder: Path) -> None:
@@ -368,7 +374,7 @@ def _capture_projects(windows: DesktopWindows, launcher: Path, environment: dict
                     assert process.returncode == 0, f"Installed {mode} failed at {_reported_stage(diagnostics)}"
                 ports = [match[1] for line in out.splitlines() if (match := _CAPTURE_PORT.fullmatch(line))]
                 assert len(ports) == 1 and 1 <= int(ports[0]) <= 65535
-                _wait_capture_closed(project_path, int(ports[0]))
+                _wait_capture_closed(project_path, int(ports[0]), mode)
                 assert set(temp_root.glob("WireSift-Chromium-*")).issubset(previous_browser_profiles), (
                     "A disposable Chromium profile remained after the installed window closed"
                 )
