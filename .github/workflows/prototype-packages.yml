@@ -120,6 +120,7 @@ jobs:
           if-no-files-found: error
           retention-days: 2
       - name: Build unsigned Windows installer with SQLCipher and native capture
+        id: windows-installer
         shell: pwsh
         run: |
           $notices = Join-Path $env:RUNNER_TEMP 'wiresift-native-capture-notices'
@@ -127,7 +128,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./packaging/windows/build.ps1 -IncludeNativeCapture -NativeCaptureNotices $notices `
             -SqlcipherWheel dist/windows-sqlcipher/sqlcipher3-0.6.5-cp313-cp313-win_amd64.whl
-      - name: Install, check encryption, capture, comparison and MCP consent, and remove Windows prototype
+      - name: Set up the pinned MCP SDK for installer smoke tests
+        id: windows-mcp-sdk
         shell: pwsh
         run: |
           $mcpVenv = Join-Path $env:RUNNER_TEMP 'wiresift-mcp-windows-sdk'
@@ -136,16 +138,6 @@ jobs:
           $mcpClient = Join-Path $mcpVenv 'Scripts/python.exe'
           & $mcpClient -m pip install --only-binary=:all: 'mcp==2.3.0'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./packaging/windows/smoke.ps1 -RequireEncryptedProjects -RequireNativeCapture `
-            -McpSdkPython $mcpClient `
-            -Installer dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wiresift-windows-x64-prototype
-          path: |
-            dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
-            dist/windows/SHA256SUMS
-          if-no-files-found: error
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.404'
@@ -185,6 +177,21 @@ jobs:
           ./packaging/windows/smoke-html.ps1 -Installer dist/windows-html/WireSift-HTML-Setup-0.1.5-windows-x64.exe `
             -McpSdkPython $mcpClient `
             -LegacyInstaller dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
+      - name: Install, check encryption, capture, comparison and MCP consent, and remove Windows prototype
+        if: ${{ !cancelled() && steps.windows-installer.outcome == 'success' && steps.windows-mcp-sdk.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $mcpClient = Join-Path $env:RUNNER_TEMP 'wiresift-mcp-windows-sdk/Scripts/python.exe'
+          ./packaging/windows/smoke.ps1 -RequireEncryptedProjects -RequireNativeCapture `
+            -McpSdkPython $mcpClient `
+            -Installer dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wiresift-windows-x64-prototype
+          path: |
+            dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
+            dist/windows/SHA256SUMS
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: wiresift-windows-x64-html-workspace

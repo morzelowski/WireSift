@@ -237,8 +237,14 @@ async def exercise_base64(desktop: CompareDesktop, window: int, fixture_name: st
     await verify_tabbed_copy(
         desktop, transform, lambda copied: copied == source, "Base64 response source", tab=reverse_tab,
     )
-    # From the source field, Tab traverses the recorded body, Encode, and Decode.
-    desktop.keys(transform, (VK_TAB,), (VK_TAB,), (VK_TAB,), (VK_SPACE,))
+    await verify_tabbed_copy(
+        desktop, transform, lambda copied: copied.splitlines() == [BASE64_PAYLOAD.decode("ascii")],
+        "literal Base64 recorded response",
+    )
+    # Start at the verified body preview and recheck window ownership on every key gesture.
+    desktop.keys(transform, (VK_TAB,))  # Encode
+    desktop.keys(transform, (VK_TAB,))  # Decode
+    desktop.keys(transform, (VK_SPACE,))
     await verify_tabbed_copy(
         desktop, transform, lambda copied: copied.splitlines() == [BASE64_DECODED], "literal Base64 decoded response",
     )
