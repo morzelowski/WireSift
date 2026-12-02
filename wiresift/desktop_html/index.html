@@ -9,6 +9,7 @@
   <script defer src="locales.js"></script>
   <script defer src="comparison.js"></script>
   <script defer src="decoder.js"></script>
+  <script defer src="traffic-statistics.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body data-theme="dark">
@@ -42,6 +43,7 @@
     <button id="workspace-organizer" type="button" class="tool" data-i18n="organizer" aria-controls="organizer-panel">Organizer</button>
     <button id="workspace-decoder" type="button" class="tool" data-i18n="decoder" aria-controls="decoder-panel">Decoder</button>
     <button id="workspace-comparer" type="button" class="tool" data-i18n="comparerTitle" aria-controls="comparison-input-panel comparison-panel">Comparer</button>
+    <button id="workspace-statistics" type="button" class="tool" data-i18n="trafficStatisticsTitle" aria-controls="traffic-statistics-panel">Statistics</button>
     <button id="workspace-activity" type="button" class="tool" data-i18n="activity" aria-controls="activity-panel">Activity</button>
     <button id="workspace-settings" type="button" class="tool" data-i18n="settings" aria-controls="proxy-settings-panel">Settings</button>
   </nav>
@@ -75,6 +77,7 @@
           <button id="workbench-back" type="button" data-i18n="settingsBackHistory" hidden>Back to HTTP history</button>
           <button id="organizer-back" type="button" data-i18n="settingsBackHistory" hidden>Back to HTTP history</button>
           <button id="decoder-back" type="button" data-i18n="settingsBackHistory" hidden>Back to HTTP history</button>
+          <button id="traffic-statistics-back" type="button" data-i18n="projectSearchBack" hidden>Back to workspace</button>
           <button id="activity-back" type="button" data-i18n="settingsBackHistory" hidden>Back to HTTP history</button>
           <button id="project-search-back" type="button" data-i18n="projectSearchBack" hidden>Back to workspace</button>
           <button id="settings-back" type="button" data-i18n="settingsBackHistory" hidden>Back to HTTP history</button>
@@ -89,6 +92,60 @@
         <p id="capture-error" role="alert" hidden></p>
       </div>
     </header>
+    <section id="traffic-statistics-panel" class="traffic-statistics-panel" aria-labelledby="workspace-title" hidden>
+      <form id="traffic-statistics-form" class="surface traffic-statistics-tools">
+        <label class="traffic-statistics-source"><span data-i18n="historySource">Source</span>
+          <select id="traffic-statistics-source">
+            <option value="" data-i18n="historyAnySource">Any source</option>
+            <option value="recorded" data-i18n="historyProxySource">Proxy</option>
+            <option value="har" data-i18n="historyHarSource">HAR import</option>
+          </select>
+        </label>
+        <label class="scope-checkbox"><input id="traffic-statistics-scope" type="checkbox">
+          <span data-i18n="scopeOnly">In scope only</span>
+        </label>
+        <button id="traffic-statistics-run" type="submit" data-i18n="trafficStatisticsRun" disabled>Analyze sample</button>
+        <button id="traffic-statistics-cancel" type="button" data-i18n="projectSearchCancel" hidden>Cancel</button>
+        <p id="traffic-statistics-notice" class="muted" role="status"></p>
+      </form>
+      <div id="traffic-statistics-results" class="traffic-statistics-results" tabindex="0" role="region" data-aria="trafficStatisticsResults" aria-label="Sample results" hidden>
+        <section class="surface traffic-statistics-card" aria-labelledby="traffic-statistics-status-title">
+          <header class="panel-header"><h2 id="traffic-statistics-status-title" data-i18n="trafficStatisticsStatus">HTTP status</h2></header>
+          <table class="traffic-statistics-table" aria-labelledby="traffic-statistics-status-title">
+            <thead><tr>
+              <th scope="col" data-i18n="trafficStatisticsCode">Code</th>
+              <th scope="col" data-i18n="trafficStatisticsCount">Count</th>
+              <th scope="col" data-i18n="trafficStatisticsShare">Share</th>
+            </tr></thead>
+            <tbody id="traffic-statistics-status-rows"></tbody>
+          </table>
+        </section>
+        <section class="surface traffic-statistics-card" aria-labelledby="traffic-statistics-duration-title">
+          <header class="panel-header"><h2 id="traffic-statistics-duration-title" data-i18n="trafficStatisticsDuration">Recorded duration</h2></header>
+          <p id="traffic-statistics-duration-summary" class="traffic-statistics-summary muted"></p>
+          <table class="traffic-statistics-table" aria-labelledby="traffic-statistics-duration-title" aria-describedby="traffic-statistics-duration-summary">
+            <thead><tr>
+              <th scope="col" data-i18n="trafficStatisticsInterval">Range</th>
+              <th scope="col" data-i18n="trafficStatisticsCount">Count</th>
+              <th scope="col" data-i18n="trafficStatisticsShare">Share</th>
+            </tr></thead>
+            <tbody id="traffic-statistics-duration-rows"></tbody>
+          </table>
+        </section>
+        <section class="surface traffic-statistics-card" aria-labelledby="traffic-statistics-size-title">
+          <header class="panel-header"><h2 id="traffic-statistics-size-title" data-i18n="trafficStatisticsSize">Response body size</h2></header>
+          <p id="traffic-statistics-size-summary" class="traffic-statistics-summary muted"></p>
+          <table class="traffic-statistics-table" aria-labelledby="traffic-statistics-size-title" aria-describedby="traffic-statistics-size-summary">
+            <thead><tr>
+              <th scope="col" data-i18n="trafficStatisticsInterval">Range</th>
+              <th scope="col" data-i18n="trafficStatisticsCount">Count</th>
+              <th scope="col" data-i18n="trafficStatisticsShare">Share</th>
+            </tr></thead>
+            <tbody id="traffic-statistics-size-rows"></tbody>
+          </table>
+        </section>
+      </div>
+    </section>
     <section id="activity-panel" class="activity-panel" aria-labelledby="workspace-title" hidden>
       <nav class="target-tabs" data-aria="activity" aria-label="Activity">
         <button id="activity-recent-tab" type="button" data-i18n="activityRecent" aria-controls="activity-recent" aria-current="page">Recent</button>

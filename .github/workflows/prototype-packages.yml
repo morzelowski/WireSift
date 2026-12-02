@@ -87,7 +87,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 35
     env:
-      WIRESIFT_HTML_VERSION: '0.1.44'
+      WIRESIFT_HTML_VERSION: '0.1.45'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

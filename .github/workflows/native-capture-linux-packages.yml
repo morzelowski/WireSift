@@ -73,7 +73,7 @@ jobs:
         if: matrix.distribution == 'ubuntu2404'
         run: |
           output=dist/native-capture/html
-          version="0.1.44+native${GITHUB_RUN_NUMBER}"
+          version="0.1.45+native${GITHUB_RUN_NUMBER}"
           browser="$RUNNER_TEMP/wiresift-chromium"
           notices="$RUNNER_TEMP/wiresift-native-capture-notices"
           python3 packaging/prepare-chromium.py linux-amd64 "$browser"

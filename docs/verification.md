@@ -338,6 +338,8 @@ A signed WKWebView probe clicked **Open browser** in normal Proxy, loaded a synt
 
 The installed Debian amd64 package launched Chromium 158.0.8127.88 from GTK Proxy and recorded a synthetic HTTP exchange. Stop removed its temporary Guest profile. The test used the native HTML capture companion and a container that allowed Chromium's user namespaces. The Windows x64 cross-build and the staging check against the pinned Windows archive passed. The Windows package workflow checks installed launch and shutdown on a native runner. [Linux Chromium release](https://github.com/ungoogled-software/ungoogled-chromium-portablelinux/releases/tag/158.0.8127.88-1) · [Windows Chromium release](https://github.com/ungoogled-software/ungoogled-chromium-windows/releases/tag/158.0.8127.88-1.1)
 
+The macOS 0.1.44 packaged engine rejected a browser-style `CONNECT google.com:443` with HTTP 405 and a plain HTTP proxy request for the domain with HTTP 400. The same listener forwarded a synthetic request to a loopback service, returned HTTP 201 and saved the response. The project reopened with that exchange after the listener stopped. These results confirm the current local HTTP routing behavior.
+
 ### Searching saved HTTP messages
 
 The HTML workspace searches literal text in request headers, request body previews, response headers, response body previews and exchange notes. It can match case or apply the saved project scope. Results identify matching fields and open the stored request and response inline. Users can resize the results and message areas and adjust the width of each message pane. Search uses the read-only project helper while capture is stopped.
@@ -419,6 +421,12 @@ The Apple Silicon bundle passed the native project smoke. The independent Chromi
 Each side can select a request or response from the current HTTP history page or accept pasted input. The message inspector can place its selected request or response into either slot. Choosing both sides of one exchange uses one stamped read. Results retain the source ID and direction, display recorded status and elapsed time where available, and distinguish incomplete previews from complete bodies. The Headers view compares recorded fields in their original order and preserves repeated fields. Metrics show available bytes and comparable size and duration deltas. Swapping the result sides reverses those deltas without changing the configured inputs.
 
 Chromium used the real project helper and ordinary and SQLCipher fixtures at 720 × 480. It verified the inspector shortcut, per-side source selection, repeated headers, mixed inputs, shared exchange reads, metric focus, language labels, unavailable records, and clearing on project change. Existing pasted and Workbench comparisons passed. The probes sent no HTTP requests and left the project bytes unchanged. The Apple Silicon 0.1.44 bundle passed the native project smoke, including its ordinary and encrypted project checks.
+
+### Statistics for saved HTTP exchanges
+
+**Statistics** reads up to ten stamped history pages for a sample of at most 500 entries. Source and project scope apply before paging. Counts and shares use the selected sample, and p50 and p95 use nearest rank over available values. A captured zero is a measurement. A missing duration or incomplete imported response size appears separately. The response columns summarize recorded duration and body size.
+
+Chromium used the project helper for ordinary and SQLCipher projects. A fixture with more than 500 exchanges verified the page cap, counts, percentiles, selection by source and scope, and cancellation before a delayed response returned. Changing projects reset the sample and filters. Native GTK/WebKit from the Debian amd64 package verified both project formats, including an incomplete HAR entry and a recorded zero. The Apple Silicon 0.1.45 WKWebView smoke opened Statistics, verified the HTTP status share, and restored the selected history record in both project formats. These analysis checks made no network requests and preserved the project files. The Windows x64 cross-publish included the new renderer asset. Installed WebView2 interaction is pending.
 
 ### Global Settings in the HTML workspace
 

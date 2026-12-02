@@ -157,6 +157,7 @@
   let api = apiState();
   let review = reviewState();
   let projectSearch = projectSearchState();
+  const trafficStatistics = { open: false, attempt: null, sample: null, notice: "" };
   let resourceAnalysis = resourceAnalysisState();
   const mapCompare = {
     open: false, pending: false, baseline: null, current: null, rows: [], filter: "all", page: 0,
@@ -3819,6 +3820,143 @@
     if (takeFocus) focusWorkspace({ preventScroll: true });
   }
 
+  const statisticsPageSize = 50;
+  const statisticsPageLimit = 10;
+  const statisticsSourceLabels = new Map([["", "historyAnySource"], ["recorded", "historyProxySource"], ["har", "historyHarSource"]]);
+
+  function syncTrafficStatistics() {
+    const { attempt, sample, notice } = trafficStatistics;
+    const blocked = !state.project || workspaceLocked();
+    for (const control of ["source", "scope", "run"]) $(`traffic-statistics-${control}`).disabled = blocked || Boolean(attempt);
+    $("traffic-statistics-cancel").hidden = !attempt;
+    const results = $("traffic-statistics-results");
+    results.setAttribute("aria-busy", String(Boolean(attempt)));
+    results.hidden = !sample?.summary.count;
+    const status = $("traffic-statistics-notice");
+    const sampleText = sample ? [
+      sample.summary.count ? tr("trafficStatisticsSample", {
+        count: humanNumber(sample.summary.count), source: tr(statisticsSourceLabels.get(sample.source)),
+      }) : tr(sample.limited ? "trafficStatisticsNoUsable" : "trafficStatisticsEmpty"),
+      sample.limited ? tr("trafficStatisticsCapped", { limit: humanNumber(statisticsPageSize * statisticsPageLimit) }) : "",
+      sample.scopeOnly ? tr("trafficStatisticsScoped") : "",
+    ].filter(Boolean).join(" ") : "";
+    const key = !state.project ? "openPrompt" : captureLocked() ? "trafficStatisticsStopCapture"
+      : attempt ? "trafficStatisticsRunning" : notice || "trafficStatisticsReady";
+    const message = sampleText || tr(key);
+    if (status.textContent !== message) status.textContent = message;
+    status.dataset.error = String(notice === "trafficStatisticsFailed" || errorCodes.has(notice));
+  }
+
+  function renderTrafficStatistics() {
+    const summary = trafficStatistics.sample?.summary;
+    const percent = new Intl.NumberFormat(state.locale, { style: "percent", maximumFractionDigits: 1 });
+    const missing = tr("inspectorUnavailableValue");
+    const frequencyRow = (label, count) => {
+      const row = node("tr");
+      const heading = node("th", label);
+      heading.scope = "row";
+      row.append(heading);
+      cell(row, humanNumber(count));
+      const share = count / summary.count;
+      const meter = node("meter", "", "traffic-statistics-meter");
+      meter.value = share;
+      meter.setAttribute("aria-hidden", "true");
+      cell(row, percent.format(share)).append(meter);
+      return row;
+    };
+    $("traffic-statistics-status-rows").replaceChildren(...(summary?.statuses ?? []).map(({ value, count }) =>
+      frequencyRow(value ?? missing, count)));
+    for (const [section, unit, decimals] of [["duration", "trafficStatisticsDurationValue", 2], ["size", "trafficStatisticsBytesValue", 0]]) {
+      const distribution = summary?.[section];
+      const format = value => tr(unit, { value: humanNumber(value, decimals) });
+      const details = $(`traffic-statistics-${section}-summary`);
+      const rows = [];
+      details.textContent = distribution?.known ? tr("trafficStatisticsSummary", {
+        known: humanNumber(distribution.known), missing: humanNumber(distribution.missing), min: format(distribution.min),
+        p50: format(distribution.p50), p95: format(distribution.p95), max: format(distribution.max),
+      }) : distribution ? tr("trafficStatisticsMissing", { count: humanNumber(distribution.missing) }) : "";
+      if (distribution?.known) {
+        for (const { min, max, count } of distribution.buckets) {
+          const label = section === "size" && max === 1 ? format(0)
+            : max === null ? tr("trafficStatisticsAtLeast", { min: format(min) })
+              : tr("trafficStatisticsRange", { min: format(min), max: format(max) });
+          rows.push(frequencyRow(label, count));
+        }
+      }
+      if (distribution?.missing) rows.push(frequencyRow(missing, distribution.missing));
+      $(`traffic-statistics-${section}-rows`).replaceChildren(...rows);
+    }
+    syncTrafficStatistics();
+  }
+
+  function readStatisticsPage(result, project, before) {
+    if (!usablePage(result) || result.project !== project || result.rows.length > statisticsPageSize) return false;
+    let previous = before;
+    for (const row of result.rows) {
+      if (!validProjectId(row?.id) || (previous !== null && BigInt(row.id) >= BigInt(previous))) return false;
+      previous = row.id;
+    }
+    const next = result.nextBefore;
+    return next === null || (validProjectId(next) && (before === null || BigInt(next) < BigInt(before))
+      && (previous === null || BigInt(next) <= BigInt(previous)));
+  }
+
+  async function runTrafficStatistics() {
+    const run = $("traffic-statistics-run");
+    if (!trafficStatistics.open || run.disabled) return;
+    const project = state.project;
+    const source = $("traffic-statistics-source").value;
+    const scopeOnly = $("traffic-statistics-scope").checked;
+    const attempt = {};
+    const restoreFocus = document.activeElement === run;
+    Object.assign(trafficStatistics, { attempt, sample: null, notice: "" });
+    syncTrafficStatistics();
+    const cancel = $("traffic-statistics-cancel");
+    if (restoreFocus) cancel.focus({ preventScroll: true });
+    const currentAttempt = () => trafficStatistics.attempt === attempt;
+    const canRead = () => currentAttempt() && state.project === project && !workspaceLocked();
+    const rows = [];
+    let before = null;
+    for (let page = 0; page < statisticsPageLimit; page++) {
+      const request = { action: "history", query: "", before };
+      if (source) request.source = source;
+      if (scopeOnly) request.scopeOnly = true;
+      const result = await send(request, canRead, "traffic-statistics-history");
+      if (!currentAttempt()) return;
+      if (!canRead() || !readStatisticsPage(result, project, before)) {
+        trafficStatistics.notice = reportedError(result, "trafficStatisticsFailed");
+        break;
+      }
+      rows.push(...result.rows.map(({ status, durationMs, bodyBytes }) => ({ status, durationMs, bodyBytes })));
+      before = result.nextBefore;
+      if (before === null) break;
+    }
+    const returnFocus = document.activeElement === cancel;
+    trafficStatistics.attempt = null;
+    if (!trafficStatistics.notice) trafficStatistics.sample = {
+      source, scopeOnly, limited: before !== null, summary: window.WireSiftTrafficStatistics.summarize(rows),
+    };
+    renderTrafficStatistics();
+    if (returnFocus) {
+      const result = $("traffic-statistics-results");
+      (result.hidden ? (run.disabled ? $("traffic-statistics-back") : run) : result).focus({ preventScroll: true });
+    }
+  }
+
+  function clearTrafficStatistics(notice = "") {
+    Object.assign(trafficStatistics, { sample: null, attempt: null, notice });
+    renderTrafficStatistics();
+  }
+
+  function closeTrafficStatistics(takeFocus = true) {
+    if (!trafficStatistics.open) return;
+    trafficStatistics.open = false;
+    if (trafficStatistics.attempt) clearTrafficStatistics("trafficStatisticsCancelled");
+    syncControls();
+    $("history-scroll").scrollTop = current().scrollTop;
+    if (takeFocus) focusWorkspace({ preventScroll: true });
+  }
+
   function resourceAnalysisState(selection = null) {
     return { selection, pending: false, error: "", summary: null, parameter: null, record: null, report: null };
   }
@@ -5041,11 +5179,13 @@
   function closeStandaloneTools() {
     if (variants.open) closeVariants(false);
     if (comparisonInput.open) closeComparisonInput(false);
+    closeTrafficStatistics(false);
   }
 
   function openStandaloneTool(tool) {
     if ($(`workspace-${tool}`).disabled) return;
-    if (tool === "variants" ? variants.open : comparisonInput.open) {
+    const alreadyOpen = { variants: variants.open, comparer: comparisonInput.open, statistics: trafficStatistics.open };
+    if (alreadyOpen[tool]) {
       if (comparison) closeComparison();
       else focusWorkspace({ preventScroll: true });
       return;
@@ -5060,7 +5200,12 @@
     closeSettings(false);
     current().scrollTop = $("history-scroll").scrollTop;
     if (tool === "variants") openVariants();
-    else openComparisonInput();
+    else if (tool === "comparer") openComparisonInput();
+    else {
+      trafficStatistics.open = true;
+      syncControls();
+      focusWorkspace({ preventScroll: true });
+    }
   }
 
   function syncSubview() {
@@ -5075,7 +5220,8 @@
     const editing = workbench.open && !comparingDraft;
     const organizing = organizer.open;
     const searching = projectSearch.open;
-    const standalone = variants.open || comparisonInput.open;
+    const statistics = trafficStatistics.open;
+    const standalone = variants.open || comparisonInput.open || statistics;
     const overWorkspace = open || comparing || decoding || editing || organizing || activity.open || searching || standalone;
     const targetNav = state.view === "target" && !overWorkspace;
     const scopeOpen = targetNav && scope.open;
@@ -5094,6 +5240,7 @@
     workspace.dataset.organizer = String(organizing);
     workspace.dataset.activity = String(activity.open);
     workspace.dataset.projectSearch = String(searching);
+    workspace.dataset.statistics = String(statistics);
     workspace.dataset.scope = String(scopeOpen);
     workspace.dataset.api = String(apiOpen);
     workspace.dataset.review = String(reviewOpen);
@@ -5129,6 +5276,7 @@
     $("organizer-panel").hidden = !organizing;
     $("activity-panel").hidden = !activity.open;
     $("project-search-panel").hidden = $("project-search-back").hidden = !searching;
+    $("traffic-statistics-panel").hidden = $("traffic-statistics-back").hidden = !statistics;
     $("history-controls").hidden = $("workspace-body").hidden = overWorkspace
       || scopeOpen || apiOpen || reviewOpen || mapCompareOpen || analysisOpen;
     if ($("workspace-body").hidden && !evidence?.saving) evidence = null;
@@ -5136,11 +5284,11 @@
       har = null;
       renderHARRows();
     }
-    const activeWorkspace = searching ? "search" : activity.open ? "activity" : organizing ? "organizer"
+    const activeWorkspace = statistics ? "statistics" : searching ? "search" : activity.open ? "activity" : organizing ? "organizer"
       : variants.open ? "variants" : comparisonInput.open ? "comparer"
       : editing || comparingDraft ? "workbench"
       : decoding ? "decoder" : open ? "settings" : state.view;
-    for (const name of ["proxy", "search", "target", "workbench", "variants", "organizer", "decoder", "comparer", "activity", "settings"]) {
+    for (const name of ["proxy", "search", "target", "workbench", "variants", "organizer", "decoder", "comparer", "statistics", "activity", "settings"]) {
       const button = $(`workspace-${name}`);
       if (activeWorkspace === name) button.setAttribute("aria-current", "page");
       else button.removeAttribute("aria-current");
@@ -5149,7 +5297,8 @@
     const blocked = state.projectAction !== null || pendingAnnotation !== null || evidence?.saving === true
       || harBusy() || api.pending || review.pending || savingReport || mapCompare.pending || historyDisplay.saving || listenerSettings.saving;
     $("workspace-settings").disabled = $("workspace-decoder").disabled = $("workspace-workbench").disabled = $("workspace-organizer").disabled
-      = $("workspace-search").disabled = $("workspace-variants").disabled = $("workspace-comparer").disabled = blocked;
+      = $("workspace-search").disabled = $("workspace-variants").disabled = $("workspace-comparer").disabled
+      = $("workspace-statistics").disabled = blocked;
     $("workspace-activity").disabled = state.projectAction !== null || pendingAnnotation !== null || evidence?.saving === true || savingReport;
     const toggle = $("proxy-settings-toggle");
     toggle.hidden = !captureAvailable || state.view !== "proxy" || (overWorkspace && !fromProxy);
@@ -5178,7 +5327,7 @@
 
     const title = $("workspace-title");
     title.classList.toggle("sr-only", targetNav);
-    const key = searching ? "projectSearchTitle" : activity.open ? "activity" : organizing ? "organizer"
+    const key = statistics ? "trafficStatisticsTitle" : searching ? "projectSearchTitle" : activity.open ? "activity" : organizing ? "organizer"
       : variants.open ? "variantsTitle" : comparisonInput.open ? "comparerTitle"
       : comparingDraft ? "compareDraftTitle" : editing ? "workbench"
       : decoding ? "decoder" : comparing ? "compareTitle" : open ? (fromProxy ? "proxySettings" : "settings")
@@ -5520,7 +5669,7 @@
     const inSettings = settings.source !== null;
     const comparing = Boolean(comparison);
     $("capture-controls").hidden = !inProxy || inSettings || comparing || decoder.open || workbench.open || organizer.open
-      || activity.open || projectSearch.open || comparisonInput.open || variants.open;
+      || activity.open || projectSearch.open || comparisonInput.open || variants.open || trafficStatistics.open;
     syncBrowserControls();
     const hostPreset = $("capture-host");
     const hostInput = $("capture-custom-host");
@@ -5536,7 +5685,7 @@
     $("capture-port").disabled = locked;
     const cannotStart = !state.project || locked || comparing || Boolean(workbench.pending)
       || workbench.storage.saving || organizer.saving || annotationReadingPage();
-    $("capture-start").disabled = cannotStart || inSettings || projectSearch.open;
+    $("capture-start").disabled = cannotStart || inSettings || projectSearch.open || trafficStatistics.open;
     $("listener-start-capture").disabled = cannotStart || !inProxy;
     $("capture-stop").disabled = $("listener-stop-capture").disabled = !active || Boolean(capture.pending);
     const { snapshot, error } = capture;
@@ -5563,7 +5712,7 @@
     $("capture-counts").textContent = captureCounts(snapshot);
     const warning = (listenerFieldErrors.has(error) ? "" : error) || (snapshot?.writerFailed ? "captureWriterFailed" : "")
       || (inSettings ? "" : listenerSettings.error);
-    $("capture-feedback").hidden = !inProxy || activity.open || projectSearch.open || comparisonInput.open || variants.open
+    $("capture-feedback").hidden = !inProxy || activity.open || projectSearch.open || comparisonInput.open || variants.open || trafficStatistics.open
       || !(capture.pending || capture.uncertain || snapshot || warning);
     const alert = $("capture-error");
     alert.hidden = !warning;
@@ -5590,7 +5739,7 @@
     copy.title = captureLocked() ? tr("projectCopyStopCapture") : "";
     $("resource-search").disabled = !target.loaded || locked;
     for (const view of ["proxy", "target"]) {
-      $(`workspace-${view}`).disabled = locked && !((decoder.open || workbench.open || organizer.open || activity.open
+      $(`workspace-${view}`).disabled = locked && !((decoder.open || workbench.open || organizer.open || activity.open || trafficStatistics.open
         || projectSearch.open || variants.open || comparisonInput.open) && view === state.view);
     }
     $("details-toggle").disabled = $("close-details").disabled = Boolean(pendingAnnotation);
@@ -5632,6 +5781,7 @@
     syncResourceAnalysisControls();
     syncHistoryFilterControls();
     if (projectSearch.open) syncProjectSearchControls();
+    if (trafficStatistics.open) syncTrafficStatistics();
     syncCaptureControls();
     if (activity.open) syncActivityControls();
     syncScopeControls();
@@ -5665,6 +5815,7 @@
     renderResourceAnalysis();
     renderHistoryPresets();
     renderProjectSearch();
+    renderTrafficStatistics();
     renderActivityRows();
     renderComparison();
     renderDecoder();
@@ -5711,8 +5862,8 @@
 
   async function readNext() {
     if (nativeReading || bridgeQueue.size === 0) return;
-    const job = bridgeQueue.values().next().value;
-    bridgeQueue.delete(job.data.action);
+    const [queueKey, job] = bridgeQueue.entries().next().value;
+    bridgeQueue.delete(queueKey);
     nativeReading = true;
     // Keep at most one waiting request of each kind; the native bridge admits one active operation.
     const result = job.isCurrent() ? await callNative(job.data) : { ok: false, error: "busy" };
@@ -5735,6 +5886,10 @@
         || (job.data.action === "harImport" && result.imported > 0))) invalidateReview(true);
     if (result.ok === true && (["annotate", "scopeSave", "captureStart"].includes(job.data.action)
         || (job.data.action === "harImport" && result.imported > 0))) invalidateProjectSearch();
+    if (result.ok === true && (trafficStatistics.sample || trafficStatistics.attempt)
+        && (["scopeSave", "captureStart"].includes(job.data.action) || (job.data.action === "harImport" && result.imported > 0))) {
+      clearTrafficStatistics("trafficStatisticsChanged");
+    }
     if (result.ok === true && resourceAnalysis.selection && (["scopeSave", "captureStart"].includes(job.data.action)
         || (job.data.action === "harImport" && result.imported > 0))) {
       clearResourceAnalysis();
@@ -5745,10 +5900,10 @@
     queueMicrotask(readNext);
   }
 
-  function send(data, isCurrent = () => true) {
+  function send(data, isCurrent = () => true, queueKey = data.action) {
     return new Promise(resolve => {
-      bridgeQueue.get(data.action)?.resolve({ ok: false, error: "busy" });
-      bridgeQueue.set(data.action, { data, isCurrent, resolve });
+      bridgeQueue.get(queueKey)?.resolve({ ok: false, error: "busy" });
+      bridgeQueue.set(queueKey, { data, isCurrent, resolve });
       void readNext();
     });
   }
@@ -6046,6 +6201,9 @@
     $("project-search-location").value = "all";
     $("project-search-case").checked = $("project-search-scope").checked = false;
     renderProjectSearch();
+    $("traffic-statistics-source").value = "";
+    $("traffic-statistics-scope").checked = false;
+    clearTrafficStatistics();
     $("history-filter-name").value = "";
     renderHistoryPresets();
     renderHARRows();
@@ -6356,6 +6514,11 @@
       focusComparisonInput(options);
       return;
     }
+    if (trafficStatistics.open) {
+      const source = $("traffic-statistics-source");
+      (source.disabled ? $("traffic-statistics-back") : source).focus(options);
+      return;
+    }
     if (projectSearch.open) {
       const query = $("project-search-query");
       (query.disabled ? $("project-search-back") : query).focus(options);
@@ -6414,7 +6577,7 @@
   }
 
   function switchWorkspace(view) {
-    if ((variants.open || comparisonInput.open) && view === state.view) {
+    if ((variants.open || comparisonInput.open || trafficStatistics.open) && view === state.view) {
       closeStandaloneTools();
       focusWorkspace({ preventScroll: true });
       return;
@@ -6545,6 +6708,7 @@
   const paletteCommands = [
     { ...controlCommand("workspace-proxy", "history"), alias: "proxy" },
     controlCommand("workspace-search", "projectSearchTitle"),
+    controlCommand("workspace-statistics", "trafficStatisticsTitle"),
     targetCommand("target-site-map", "siteMap"),
     controlCommand("workspace-workbench", "workbench"),
     controlCommand("workspace-variants", "variantsTitle"),
@@ -6987,6 +7151,17 @@
     reportRowNeighbor(event, "data-project-search-exchange")?.focus();
   });
   $("project-search-record-close").addEventListener("click", closeProjectSearchRecord);
+  $("workspace-statistics").addEventListener("click", () => openStandaloneTool("statistics"));
+  $("traffic-statistics-back").addEventListener("click", () => closeTrafficStatistics());
+  $("traffic-statistics-form").addEventListener("submit", event => {
+    event.preventDefault();
+    void runTrafficStatistics();
+  });
+  $("traffic-statistics-form").addEventListener("change", () => clearTrafficStatistics("trafficStatisticsChanged"));
+  $("traffic-statistics-cancel").addEventListener("click", () => {
+    clearTrafficStatistics("trafficStatisticsCancelled");
+    focusWorkspace({ preventScroll: true });
+  });
   $("workspace-activity").addEventListener("click", openActivity);
   $("activity-back").addEventListener("click", () => closeActivity());
   $("activity-recent-tab").addEventListener("click", () => selectActivityTab("recent"));
@@ -7704,6 +7879,12 @@
       if (projectSearch.attempt) cancelProjectSearch();
       else if (projectSearch.record) closeProjectSearchRecord();
       else closeProjectSearch();
+      return;
+    }
+    if (event.key === "Escape" && trafficStatistics.open && !event.defaultPrevented && !event.isComposing) {
+      event.preventDefault();
+      if (trafficStatistics.attempt) $("traffic-statistics-cancel").click();
+      else closeTrafficStatistics();
       return;
     }
     if (event.key === "Escape" && activity.open && !event.defaultPrevented) {

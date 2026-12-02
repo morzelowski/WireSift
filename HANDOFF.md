@@ -8,6 +8,8 @@ The Ubuntu Rust/Tk release-profile soak at 0422d9a completed eight hours by the 
 
 ### Bundled HTML workspace
 
+Development build 0.1.45 adds the Statistics workspace for HTTP status, duration and response body size. It uses the approved project history read and reports a 500-entry sample cap, scope, source and unavailable measurements. Native Apple Silicon WKWebView, Debian WebKitGTK and Chromium checked ordinary and encrypted projects. The Windows x64 host cross-publish included the new asset. [Statistics verification](docs/verification.md#statistics-for-saved-http-exchanges)
+
 Development build 0.1.44 extends Comparer with independent saved request and response inputs, a shortcut from each message inspector, and dedicated headers and metrics views. The renderer reuses the approved project read and keeps pasted data available as another source. Ordinary and encrypted project probes verified side swapping, ordered repeated headers, metric accuracy and selection clearing on a project change. [Comparison verification](docs/verification.md#saved-messages-and-metrics-in-comparer)
 
 Development build 0.1.43 adds bundled Chromium launch and packaging for macOS ARM64, Linux amd64 and Windows x64. The Apple Silicon package keeps the browser's original Developer ID signature, source record, license and credits. Proxy uses a temporary Guest session, connects it to the selected listener and closes it with capture or the workspace. The native macOS probe recorded a local page request and verified browser and profile cleanup without a Safe Storage lookup. The Linux package and Windows x64 build include the pinned browser payload. [Browser verification](docs/verification.md#launching-the-bundled-browser-on-macos)

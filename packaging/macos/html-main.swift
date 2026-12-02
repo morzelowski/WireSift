@@ -995,7 +995,7 @@ private final class DesktopResources: NSObject, WKURLSchemeHandler {
     private static let types = [
         "/index.html": "text/html", "/styles.css": "text/css",
         "/app.js": "text/javascript", "/locales.js": "text/javascript", "/comparison.js": "text/javascript",
-        "/decoder.js": "text/javascript",
+        "/decoder.js": "text/javascript", "/traffic-statistics.js": "text/javascript",
     ]
     private static let policy = """
         default-src 'none'; script-src wiresift:; style-src 'unsafe-inline' wiresift:;
@@ -1681,6 +1681,16 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
             proxy.click();
             if (!await waitFor(() => search.value === 'synthetic-query-marker' && only(id) &&
                                      rows()[0].dataset.selected === 'true')) return false;
+            find('#workspace-statistics')?.click();
+            const statistics = find('#traffic-statistics-results');
+            const analyze = find('#traffic-statistics-run');
+            if (!statistics || !analyze || analyze.disabled) return false;
+            analyze.click();
+            if (!await waitFor(() => !statistics.hidden)) return false;
+            const frequency = find('#traffic-statistics-status-rows tr');
+            if (frequency?.cells[0]?.textContent !== '200' || frequency?.querySelector('meter')?.value !== 1) return false;
+            find('#traffic-statistics-back')?.click();
+            if (!find('#traffic-statistics-panel')?.hidden || !only(id) || rows()[0].dataset.selected !== 'true') return false;
             if (verifyAnnotation) return true;
 
             const pin = find('#compare-set-baseline');

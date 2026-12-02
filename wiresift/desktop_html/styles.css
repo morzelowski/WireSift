@@ -265,7 +265,7 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accen
   background: var(--accent);
 }
 .workspace { display: grid; grid-template-rows: auto auto minmax(0, 1fr); min-width: 0; min-height: 0; }
-.workspace:is([data-settings-open="true"], [data-comparing="true"], [data-comparer="true"], [data-variants="true"], [data-decoding="true"], [data-workbench="true"], [data-organizer="true"], [data-activity="true"], [data-scope="true"], [data-api="true"], [data-review="true"], [data-map-compare="true"], [data-project-search="true"], [data-resource-analysis="true"]) { grid-template-rows: auto minmax(0, 1fr); }
+.workspace:is([data-settings-open="true"], [data-comparing="true"], [data-comparer="true"], [data-variants="true"], [data-decoding="true"], [data-workbench="true"], [data-organizer="true"], [data-activity="true"], [data-scope="true"], [data-api="true"], [data-review="true"], [data-map-compare="true"], [data-project-search="true"], [data-resource-analysis="true"], [data-statistics="true"]) { grid-template-rows: auto minmax(0, 1fr); }
 .subbar {
   display: grid;
   gap: 5px;
@@ -397,6 +397,55 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accen
   box-shadow: inset 0 -2px var(--accent);
   color: var(--text);
 }
+.traffic-statistics-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  padding: 10px 12px;
+}
+.traffic-statistics-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 7px 10px; padding: 8px 10px; }
+.traffic-statistics-tools .scope-checkbox { min-height: 31px; }
+.traffic-statistics-source { display: grid; gap: 3px; min-width: 0; }
+.traffic-statistics-source select { min-width: 0; }
+#traffic-statistics-run:not(:disabled) { color: var(--accent-text); background: var(--accent); }
+#traffic-statistics-run:hover:not(:disabled) { filter: brightness(1.09); }
+#traffic-statistics-run:focus-visible { outline-color: var(--accent-text); }
+#traffic-statistics-notice { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+#traffic-statistics-notice:empty { display: none; }
+#traffic-statistics-notice[data-error="true"] { color: var(--danger); }
+.traffic-statistics-results {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 208px), 1fr));
+  align-content: start;
+  align-items: start;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+.traffic-statistics-card { min-width: 0; }
+.traffic-statistics-summary { margin: 0; padding: 7px 9px; font-size: 11px; }
+.traffic-statistics-summary:empty { display: none; }
+.traffic-statistics-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.traffic-statistics-table :is(th, td) { padding: var(--table-row-padding) 6px; text-align: start; }
+.traffic-statistics-table thead th { background: var(--raised); color: var(--muted); font-size: 11px; font-weight: 600; }
+.traffic-statistics-table tbody th { font-weight: 500; }
+.traffic-statistics-table tr + tr > :is(th, td) { border-top: 1px solid var(--border); }
+.traffic-statistics-table tr > :nth-child(n + 2) { white-space: nowrap; text-align: end; }
+.traffic-statistics-meter {
+  display: block;
+  width: 3.5em;
+  max-width: 100%;
+  height: 6px;
+  margin: 2px 0 1px auto;
+  accent-color: var(--accent);
+}
+.traffic-statistics-meter::-webkit-meter-bar { background: var(--raised); border: 0; }
+.traffic-statistics-meter::-webkit-meter-optimum-value { background: var(--accent); }
+.traffic-statistics-meter::-moz-meter-bar { background: var(--accent); }
+
 .activity-panel, .activity-diagnostics { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px; min-height: 0; min-width: 0; }
 .activity-panel { padding: 10px 12px; }
 .activity-recent { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 275px), 1fr)); gap: 8px; align-content: start; overflow: auto; }

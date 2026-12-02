@@ -45,6 +45,7 @@ _ASSETS = {
     "locales.js": "text/javascript",
     "comparison.js": "text/javascript",
     "decoder.js": "text/javascript",
+    "traffic-statistics.js": "text/javascript",
 }
 _POLICY = (
     "default-src 'none'; script-src wiresift:; style-src 'unsafe-inline' wiresift:; "

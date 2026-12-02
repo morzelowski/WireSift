@@ -69,7 +69,8 @@ internal sealed class MainForm : Form
         "X-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n";
     private static readonly (string Name, string Mime)[] AssetNames =
         [("index.html", "text/html"), ("styles.css", "text/css"), ("app.js", "text/javascript"),
-         ("locales.js", "text/javascript"), ("comparison.js", "text/javascript"), ("decoder.js", "text/javascript")];
+         ("locales.js", "text/javascript"), ("comparison.js", "text/javascript"), ("decoder.js", "text/javascript"),
+         ("traffic-statistics.js", "text/javascript")];
 
     // The adapter uses only WebView2's JSON message channel. It has no project data or native objects.
     private static string Adapter(bool captureAvailable, bool browserAvailable, string preferences) => $$"""

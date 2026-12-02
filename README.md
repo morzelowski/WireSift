@@ -131,6 +131,10 @@ Open **Comparer** from the main tool row. For each side, paste up to 4,096 bytes
 
 **Compare** opens the side-by-side result. **Words** compares displayed text and **Body bytes** compares exact available bytes. **Headers** isolates the recorded header fields in their original order, including repeated fields. **Metrics** shows sizes and recorded response statuses and timings where available. **Swap sides** reverses the results and their deltas. **Back to inputs** keeps the two original source choices available for editing. The window clears the inputs and selections when another project opens.
 
+## Analyze saved HTTP statistics
+
+Open **Statistics** in the main tool row with capture stopped. Choose an HTTP history source, optionally apply the project scope, and select **Analyze sample**. Statistics summarizes the newest 500 matching exchanges at most. It shows status counts, duration and response body size distributions, and the p50 and p95 of available measurements. Missing measurements appear separately from zero. The analysis reads the selected project without sending requests or writing results to it.
+
 ## Organize recorded exchanges
 
 In the HTML desktop app, select an exchange in HTTP history or the Site map and choose **Add to Organizer**. Create a named collection, then move or copy an Inbox item to it. Each item has its own note and review status.

@@ -1017,6 +1017,11 @@ class Project:
 
     def har_imported_duration_flags(self, exchange_ids: Sequence[int]) -> dict[int, bool]:
         """Find imported entries and their duration availability for one existing page."""
+        return {exchange_id: duration_known for exchange_id, (duration_known, _) in
+                self.har_imported_history_flags(exchange_ids).items()}
+
+    def har_imported_history_flags(self, exchange_ids: Sequence[int]) -> dict[int, tuple[bool, bool]]:
+        """Find the duration and response size availability of imported history entries."""
         if len(exchange_ids) > HISTORY_PAGE_SIZE + 1:
             raise ValueError("The HAR provenance query exceeds one history page")
         if not exchange_ids or not _has_har_import_table(self._db):
@@ -1024,16 +1029,17 @@ class Project:
         placeholders = ", ".join("?" for _ in exchange_ids)
         rows = self._db.execute(
             f"""
-            SELECT exchange_id, CASE typeof(duration_known) WHEN 'integer' THEN duration_known END
+            SELECT exchange_id, CASE typeof(duration_known) WHEN 'integer' THEN duration_known END,
+                   CASE typeof(response_incomplete) WHEN 'integer' THEN response_incomplete END
             FROM main.{_HAR_IMPORT_TABLE} WHERE exchange_id IN ({placeholders})
             """,
             tuple(exchange_ids),
         )
         flags = {}
-        for exchange_id, duration_known in rows:
-            if duration_known not in (0, 1):
-                raise ProjectFormatError("Invalid HAR duration flag")
-            flags[exchange_id] = bool(duration_known)
+        for exchange_id, duration_known, response_incomplete in rows:
+            if duration_known not in (0, 1) or response_incomplete not in (0, 1):
+                raise ProjectFormatError("Invalid HAR history flags")
+            flags[exchange_id] = bool(duration_known), not response_incomplete
         return flags
 
     def annotation(self, exchange_id: int) -> Annotation:

@@ -163,19 +163,21 @@ def _history(
     )
     visible = []
     page = rows[:_PAGE_SIZE]
-    imported = project.har_imported_duration_flags([row.id for row in page])
+    imported = project.har_imported_history_flags([row.id for row in page])
     for row in page:
         if type(row.status) is not int or not 100 <= row.status <= 599:
             continue
         host, target, _ = history_address(row.url, limit=1024)
-        duration = None if imported.get(row.id) is False else _count(row.duration_ns)
+        duration_known, size_known = imported.get(row.id, (True, True))
+        duration = _count(row.duration_ns) if duration_known else None
         started = ""
         if type(row.started_ns) is int and 0 <= row.started_ns <= _SQLITE_ID_MAX:
             started = datetime.fromtimestamp(row.started_ns / 1e9, timezone.utc).isoformat(timespec="milliseconds")
         record = {
             "id": str(row.id), "method": visible_text(_clip(row.method, 80), multiline=False),
             "host": host, "path": target, "status": row.status,
-            "bodyBytes": _count(row.response_bytes), "durationMs": None if duration is None else duration / 1e6,
+            "bodyBytes": _count(row.response_bytes) if size_known else None,
+            "durationMs": None if duration is None else duration / 1e6,
             "startedAt": started, "bookmarked": row.bookmarked,
             "source": "har" if row.id in imported else "recorded",
         }

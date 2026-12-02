@@ -80,7 +80,7 @@ if [ "$package_name" = "wiresift-html" ]; then
         install -D -m 0644 -- "$source_dir/wiresift/$module.py" \
             "$package_dir/usr/lib/wiresift-html/wiresift/$module.py"
     done
-    for asset in index.html styles.css app.js locales.js comparison.js decoder.js; do
+    for asset in index.html styles.css app.js locales.js comparison.js decoder.js traffic-statistics.js; do
         install -D -m 0644 -- "$source_dir/wiresift/desktop_html/$asset" \
             "$package_dir/usr/lib/wiresift-html/wiresift/desktop_html/$asset"
     done

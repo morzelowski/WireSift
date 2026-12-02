@@ -168,6 +168,7 @@ class HistoryFilterBridgeTest(unittest.TestCase):
         legacy = read(source="recorded")
         self.assertEqual(legacy, read())
         self.assertEqual([(row["id"], row["source"]) for row in legacy["rows"]], [(str(first), "recorded")])
+        self.assertEqual(legacy["rows"][0]["bodyBytes"], recorded.response_bytes)
         self.assertEqual(read(source="har")["rows"], [])
         self.assertEqual(path.read_bytes(), before)
 
@@ -182,8 +183,8 @@ class HistoryFilterBridgeTest(unittest.TestCase):
 
         archived_ids = list(map(str, range(first + 51, first, -1)))
         page = read(source="har", query="api/", statusClass=5)
-        self.assertEqual([(row["id"], row["source"], row["durationMs"]) for row in page["rows"]],
-                         [(entry, "har", None) for entry in archived_ids[:50]])
+        self.assertEqual([(row["id"], row["source"], row["durationMs"], row["bodyBytes"]) for row in page["rows"]],
+                         [(entry, "har", None, None) for entry in archived_ids[:50]])
         self.assertEqual(page["nextBefore"], archived_ids[49])
         last = read(source="har", query="api/", statusClass=5, before=page["nextBefore"])
         self.assertEqual([row["id"] for row in last["rows"]], archived_ids[50:])

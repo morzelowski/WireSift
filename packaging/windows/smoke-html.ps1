@@ -54,7 +54,7 @@ try {
     $requiredFiles = @(
         'WireSiftHtml.exe', 'Runtime\WireSiftProject.exe', 'LICENSE.txt', 'NOTICES.txt', 'PYTHON-LICENSE.txt',
         'Assets\index.html', 'Assets\styles.css', 'Assets\app.js', 'Assets\locales.js', 'Assets\comparison.js',
-        'Assets\decoder.js',
+        'Assets\decoder.js', 'Assets\traffic-statistics.js',
         'licenses\DOTNET-LICENSE.txt', 'licenses\DOTNET-THIRD-PARTY-NOTICES.txt',
         'licenses\DOTNET-WINDOWS-DESKTOP-LICENSE.txt', 'licenses\WEBVIEW2-SDK-LICENSE.txt',
         'licenses\WEBVIEW2-SDK-NOTICE.txt'
