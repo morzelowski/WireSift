@@ -4,12 +4,18 @@ param(
     [string] $Version = '0.1.0-prototype1',
     [string] $OutputDirectory = 'dist/windows',
     [string] $SqlcipherWheel,
+    [switch] $HtmlWorkspace,
     [switch] $IncludeNativeCapture,
     [string] $NativeCaptureNotices
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+if ($HtmlWorkspace) {
+    if ($IncludeNativeCapture) { throw 'The HTML preview packages the project helper only.' }
+    if (-not $PSBoundParameters.ContainsKey('OutputDirectory')) { $OutputDirectory = 'dist/windows-html' }
+}
 
 $repo = git rev-parse --show-toplevel
 if ($LASTEXITCODE -ne 0) { throw 'Run this script from the WireSift checkout.' }
@@ -85,15 +91,39 @@ if ($IncludeNativeCapture) {
 }
 
 $dist = Join-Path $work 'frozen'
-$payload = Join-Path $dist 'WireSift'
 $freezerArguments = @(
     '-m', 'PyInstaller', '--clean', '--noconfirm', '--distpath', $dist, '--workpath', (Join-Path $work 'analysis'),
     (Join-Path $PSScriptRoot 'WireSift.spec'), '--'
 )
 if ($SqlcipherWheel) { $freezerArguments += '--sqlcipher' }
 if ($IncludeNativeCapture) { $freezerArguments += @('--stable-python-dll', $stablePythonDll) }
+if ($HtmlWorkspace) { $freezerArguments += '--project-helper' }
 & $python @freezerArguments
 if ($LASTEXITCODE -ne 0) { throw 'Freezing WireSift failed.' }
+
+$outputName = 'WireSift-Setup'
+$noticePath = Join-Path $PSScriptRoot 'NOTICES.txt'
+$payload = Join-Path $dist 'WireSift'
+$launchers = @((Join-Path $payload 'WireSift.exe'), (Join-Path $payload 'WireSiftMCP.exe'))
+if ($HtmlWorkspace) {
+    $outputName = 'WireSift-HTML-Setup'
+    $noticePath = Join-Path $PSScriptRoot 'html\NOTICES.txt'
+    $projectHelper = Join-Path $dist 'WireSiftProject'
+    $tkRuntime = @(Get-ChildItem -LiteralPath $projectHelper -Recurse | Where-Object {
+        $_.Name -match '^(_tkinter\.pyd|tcl\d+.*\.dll|tk\d+.*\.dll|_tcl_data|_tk_data)$'
+    })
+    if ($tkRuntime.Count -ne 0) { throw 'The HTML preview unexpectedly contains Tk.' }
+    $payload = Join-Path $work 'html-payload'
+    $project = Join-Path $PSScriptRoot 'html\WireSiftHtml.csproj'
+    $dotnetArtifacts = Join-Path $work 'dotnet'
+    dotnet publish $project --configuration Release --output $payload --artifacts-path $dotnetArtifacts `
+        "-p:Version=$Version"
+    if ($LASTEXITCODE -ne 0) { throw 'Publishing the WireSift HTML host failed.' }
+    $runtime = Join-Path $payload 'Runtime'
+    Copy-Item -LiteralPath $projectHelper -Destination $runtime -Recurse
+    $launchers = @((Join-Path $payload 'WireSiftHtml.exe'), (Join-Path $runtime 'WireSiftProject.exe'))
+}
+
 $launcherProbe = @'
 import sys
 import pefile
@@ -103,8 +133,8 @@ for path, subsystem in zip(sys.argv[1:], (2, 3), strict=True):
         if binary.FILE_HEADER.Machine != 0x8664 or binary.OPTIONAL_HEADER.Subsystem != subsystem:
             raise SystemExit("The frozen Windows launchers have unexpected architecture or subsystems.")
 '@
-& $python -c $launcherProbe (Join-Path $payload 'WireSift.exe') (Join-Path $payload 'WireSiftMCP.exe')
-if ($LASTEXITCODE -ne 0) { throw 'Verifying the frozen desktop and MCP launchers failed.' }
+& $python -c $launcherProbe @launchers
+if ($LASTEXITCODE -ne 0) { throw 'Verifying the Windows GUI and console launchers failed.' }
 if ($SqlcipherWheel) {
     $frozenExtensions = @(Get-ChildItem -LiteralPath $payload -Filter '_sqlite3*.pyd' -File -Recurse |
         Where-Object { $_.Directory.Name -ceq 'sqlcipher3' })
@@ -147,19 +177,26 @@ $pythonLicense = & $python -c "from pathlib import Path; import sys; print(Path(
 if ($LASTEXITCODE -ne 0) { throw 'Locating the CPython redistribution notice failed.' }
 Copy-Item -LiteralPath $pythonLicense -Destination (Join-Path $payload 'PYTHON-LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $payload 'LICENSE.txt')
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'NOTICES.txt') -Destination $payload
+Copy-Item -LiteralPath $noticePath -Destination $payload
 
 $licenseSource = Join-Path $PSScriptRoot 'licenses'
 $licenseDestination = New-Item -ItemType Directory -Force -Path (Join-Path $payload 'licenses')
 $licenseChecksums = Join-Path $licenseSource 'SHA256SUMS'
-foreach ($line in Get-Content -LiteralPath $licenseChecksums) {
+$licenseEntries = @(Get-Content -LiteralPath $licenseChecksums | Where-Object {
+    -not $HtmlWorkspace -or $_ -notmatch '  (Tcl|Tk)-'
+})
+foreach ($line in $licenseEntries) {
     $expected, $name = $line -split '  ', 2
     $license = Join-Path $licenseSource $name
     $actual = (Get-FileHash -LiteralPath $license -Algorithm SHA256).Hash
     if ($actual -ne $expected) { throw "Dependency license checksum mismatch for $name." }
     Copy-Item -LiteralPath $license -Destination $licenseDestination.FullName
 }
-Copy-Item -LiteralPath $licenseChecksums -Destination $licenseDestination.FullName
+if ($HtmlWorkspace) {
+    $licenseEntries | Set-Content -Encoding ascii (Join-Path $licenseDestination.FullName 'SHA256SUMS')
+} else {
+    Copy-Item -LiteralPath $licenseChecksums -Destination $licenseDestination.FullName
+}
 if ($IncludeNativeCapture) {
     $installedNotices = Join-Path $licenseDestination.FullName 'RustCapture'
     Copy-Item -LiteralPath $captureNotices -Destination $installedNotices -Recurse
@@ -168,11 +205,12 @@ if ($IncludeNativeCapture) {
     }
 }
 
-& $compiler '/Qp' "/O$($output.FullName)" "/DWireSiftVersion=$Version" "/DWireSiftPayload=$payload" `
-    (Join-Path $PSScriptRoot 'WireSift.iss')
+$installerArguments = @('/Qp', "/O$($output.FullName)", "/DWireSiftVersion=$Version", "/DWireSiftPayload=$payload")
+if ($HtmlWorkspace) { $installerArguments += '/DWireSiftHtml=1' }
+& $compiler @installerArguments (Join-Path $PSScriptRoot 'WireSift.iss')
 if ($LASTEXITCODE -ne 0) { throw 'Building WireSift Setup failed.' }
 
-$installer = Join-Path $output.FullName "WireSift-Setup-$Version-windows-x64.exe"
+$installer = Join-Path $output.FullName "$outputName-$Version-windows-x64.exe"
 if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw 'Installer is missing from the output directory.' }
 $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
 "$hash  $([IO.Path]::GetFileName($installer))" | Set-Content -Encoding ascii (Join-Path $output.FullName 'SHA256SUMS')

@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeFrameworkVersion>10.0.15</RuntimeFrameworkVersion>
+    <SelfContained>true</SelfContained>
+    <DebugType>none</DebugType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="[1.0.4370.26]" GeneratePathProperty="true" />
+    <Content Include="../../../wiresift/desktop_html/index.html;../../../wiresift/desktop_html/styles.css;../../../wiresift/desktop_html/app.js;../../../wiresift/desktop_html/locales.js">
+      <Link>Assets/%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+  <Target Name="RemoveUnusedWebView2WpfReference" BeforeTargets="ResolveAssemblyReferences">
+    <!-- The WebView2 SDK adds both desktop controls even for a WinForms project. -->
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
+  <Target Name="PublishThirdPartyNotices" AfterTargets="Publish">
+    <PropertyGroup>
+      <CoreRuntimePack>$(NuGetPackageRoot)/microsoft.netcore.app.runtime.$(RuntimeIdentifier)/$(RuntimeFrameworkVersion)</CoreRuntimePack>
+      <DesktopRuntimePack>$(NuGetPackageRoot)/microsoft.windowsdesktop.app.runtime.$(RuntimeIdentifier)/$(RuntimeFrameworkVersion)</DesktopRuntimePack>
+    </PropertyGroup>
+    <ItemGroup>
+      <RuntimeNotice Include="$(CoreRuntimePack)/LICENSE.TXT" Name="DOTNET-LICENSE.txt" />
+      <RuntimeNotice Include="$(CoreRuntimePack)/THIRD-PARTY-NOTICES.TXT" Name="DOTNET-THIRD-PARTY-NOTICES.txt" />
+      <RuntimeNotice Include="$(DesktopRuntimePack)/LICENSE" Name="DOTNET-WINDOWS-DESKTOP-LICENSE.txt" />
+      <RuntimeNotice Include="$(PkgMicrosoft_Web_WebView2)/LICENSE.txt" Name="WEBVIEW2-SDK-LICENSE.txt" />
+      <RuntimeNotice Include="$(PkgMicrosoft_Web_WebView2)/NOTICE.txt" Name="WEBVIEW2-SDK-NOTICE.txt" />
+    </ItemGroup>
+    <Copy SourceFiles="@(RuntimeNotice)" DestinationFiles="@(RuntimeNotice->'$(PublishDir)licenses/%(Name)')" />
+  </Target>
+</Project>

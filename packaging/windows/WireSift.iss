@@ -5,19 +5,33 @@
   #error WireSiftPayload must be supplied by build.ps1
 #endif
 
+#ifdef WireSiftHtml
+  #define ProductId "morzelowski.WireSift.Html"
+  #define ProductName "WireSift HTML"
+  #define ProductFolder "WireSift HTML"
+  #define ProductExe "WireSiftHtml.exe"
+  #define ProductOutput "WireSift-HTML-Setup"
+#else
+  #define ProductId "morzelowski.WireSift"
+  #define ProductName "WireSift"
+  #define ProductFolder "WireSift"
+  #define ProductExe "WireSift.exe"
+  #define ProductOutput "WireSift-Setup"
+#endif
+
 [Setup]
-AppId=morzelowski.WireSift
-AppName=WireSift
+AppId={#ProductId}
+AppName={#ProductName}
 AppVersion={#WireSiftVersion}
 AppPublisher=WireSift
 AppPublisherURL=https://github.com/morzelowski/WireSift
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\WireSift
+DefaultDirName={localappdata}\Programs\{#ProductFolder}
 DisableProgramGroupPage=yes
-UninstallDisplayIcon={app}\WireSift.exe
-OutputBaseFilename=WireSift-Setup-{#WireSiftVersion}-windows-x64
+UninstallDisplayIcon={app}\{#ProductExe}
+OutputBaseFilename={#ProductOutput}-{#WireSiftVersion}-windows-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -33,4 +47,4 @@ Name: pt_BR; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 Source: "{#WireSiftPayload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{userprograms}\WireSift"; Filename: "{app}\WireSift.exe"; WorkingDir: "{app}"
+Name: "{userprograms}\{#ProductName}"; Filename: "{app}\{#ProductExe}"; WorkingDir: "{app}"

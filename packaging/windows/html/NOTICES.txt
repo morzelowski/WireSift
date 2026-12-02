@@ -1,0 +1,38 @@
+WireSift HTML workspace for Windows
+
+LICENSE.txt contains the WireSift Free Use License 1.0, which governs
+WireSift's own code.
+https://github.com/morzelowski/WireSift/blob/main/LICENSE
+
+The installed app contains the .NET runtime, Windows Desktop runtime
+and Microsoft WebView2 SDK redistributable components. Their original
+licenses and notices are in the licenses directory. Windows supplies
+the separately serviced Microsoft Edge WebView2 Evergreen Runtime.
+https://dotnet.microsoft.com/
+https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution
+
+The project helper contains CPython and its bundled components.
+PYTHON-LICENSE.txt is copied from the build's official Python installation.
+The official Windows binaries use Microsoft Distributable Code.
+https://docs.python.org/3.13/license.html
+https://github.com/python/cpython/blob/v3.13.17/PC/crtlicense.txt
+
+The CPython runtime references OpenSSL 3.5.9. Its license is installed
+in the licenses directory. The SQLite core is in the public domain.
+https://github.com/openssl/openssl/blob/openssl-3.5.9/LICENSE.txt
+https://www.sqlite.org/copyright.html
+
+With encrypted project support, the helper includes sqlcipher3 0.6.5,
+SQLCipher Community 4.20.0 and statically linked OpenSSL 3.5.9. This
+product includes software developed by Zetetic LLC (https://www.zetetic.net/).
+The original license notices are in the licenses directory.
+https://pypi.org/project/sqlcipher3/0.6.5/
+https://github.com/sqlcipher/sqlcipher/blob/v4.20.0/LICENSE.md
+
+PyInstaller 6.22.3 uses GPL 2.0 with a bootloader exception for bundled
+applications and Apache 2.0 for certain files.
+https://pyinstaller.org/en/stable/license.html
+
+Inno Setup builds the Windows installer. Its maintainers request that
+commercial users purchase a license, including automated CI use.
+https://jrsoftware.org/isorder.php

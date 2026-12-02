@@ -120,4 +120,22 @@ Use x64 CPython 3.13.17 and Inno Setup 6.7.1. From the repository root in PowerS
 
 The prototype is a per-user installer with five language options. Verification used the default English installer in silent mode and a native Windows Server 2025 window. Authenticode signing, upgrades and clean consumer Windows desktop testing remain open.
 
+### HTML workspace on Windows
+
+Install the per-user **WireSift HTML** x64 development preview alongside the capture workspace and its MCP launcher. The preview opens its bundled HTML in a WinForms window using the installed Microsoft Edge WebView2 Evergreen Runtime. The installer includes the x64 .NET runtime and the project helper. It works offline when Windows already has WebView2 Evergreen. If it is missing, install Microsoft's Evergreen Runtime first. [Microsoft WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
+
+Use the .NET 10.0.404 SDK alongside the existing Windows build prerequisites. Build with the checksummed SQLCipher wheel from the approved Windows runtime build for encrypted project support. [Build the SQLCipher wheel](encryption.md)
+
+```powershell
+./packaging/windows/build.ps1 -HtmlWorkspace -Version 0.1.5 `
+  -SqlcipherWheel dist/windows-sqlcipher/sqlcipher3-0.6.5-cp313-cp313-win_amd64.whl
+```
+
+Open `dist/windows-html/WireSift-HTML-Setup-0.1.5-windows-x64.exe` and then select **WireSift HTML** in the Start menu. To exercise installation, project operations and removal in an isolated graphical Windows account, run the smoke below with the same SQLCipher runtime installed in the testing Python.
+
+```powershell
+./packaging/windows/smoke-html.ps1 -Installer dist/windows-html/WireSift-HTML-Setup-0.1.5-windows-x64.exe `
+  -LegacyInstaller dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
+```
+
 See the [license inventory](licenses.md), [platform verification report](verification.md) and [feature matrix](feature-matrix.md).
