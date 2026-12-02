@@ -26,6 +26,7 @@ from tests.windows_html_smoke import DesktopWindows
 _BM_CLICK = 0x00F5
 _FILE_NAME_INPUT = r"""
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $window = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr][long]$env:WIRESIFT_SMOKE_PICKER)
 $ownerId = [int]$env:WIRESIFT_SMOKE_PICKER_PID
@@ -33,20 +34,50 @@ if ($window.Current.ProcessId -ne $ownerId -or $window.Current.ClassName -ne '#3
     throw 'The chooser does not belong to the bundled approval peer.'
 }
 $scope = [System.Windows.Automation.TreeScope]::Descendants
-$id = [System.Windows.Automation.AutomationElement]::AutomationIdProperty
-$nameHostId = [System.Windows.Automation.PropertyCondition]::new($id, 'FileNameControlHost')
-$editId = [System.Windows.Automation.PropertyCondition]::new($id, '1001')
+$editCondition = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Edit
+)
+$walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+$fieldIds = @('1148', '1152')  # Win32 cmb13 and edt1.
+$hostIds = @('FileNameControlHost', '1148')
+$fieldLabel = '^\s*&?File\s+&?name\s*:?\s*$'
 $deadline = [Diagnostics.Stopwatch]::StartNew()
 do {
-    $nameHost = $window.FindFirst($scope, $nameHostId)
-    $edit = if ($null -ne $nameHost) { $nameHost.FindFirst($scope, $editId) }
-    if ($null -ne $edit -and $edit.Current.IsEnabled) { break }
+    $enabledEdits = @($window.FindAll($scope, $editCondition) | Where-Object {
+        $state = $_.Current
+        $state.ProcessId -eq $ownerId -and $state.IsEnabled -and -not $state.IsOffscreen
+    })
+    $fields = @(foreach ($candidate in $enabledEdits) {
+        $state = $candidate.Current
+        if ($state.AutomationId -in $fieldIds -or $state.Name -match $fieldLabel -or
+            ($state.LabeledBy -and $state.LabeledBy.Current.Name -match $fieldLabel)) {
+            $candidate
+            continue
+        }
+        for ($parent = $walker.GetParent($candidate); $parent -and -not $parent.Equals($window);
+             $parent = $walker.GetParent($parent)) {
+            if ($parent.Current.ProcessId -ne $ownerId) { break }
+            if ($parent.Current.AutomationId -in $hostIds) {
+                $candidate
+                break
+            }
+        }
+    })
+    if ($fields.Count -gt 1) { throw 'More than one filename field matched the owned chooser.' }
+    if ($fields.Count -eq 1) { break }
+    if ($enabledEdits.Count -eq 1 -and $enabledEdits[0].Current.AutomationId -eq '1001') {
+        $fields = $enabledEdits
+        break
+    }
     Start-Sleep -Milliseconds 50
 } while ($deadline.Elapsed.TotalSeconds -lt 5)
-if ($null -eq $edit -or $edit.Current.ProcessId -ne $ownerId -or
-    $edit.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit -or
-    -not $edit.Current.IsEnabled -or $edit.Current.IsOffscreen) {
-    throw 'Could not identify the modern chooser filename field.'
+if ($fields.Count -ne 1) {
+    throw "Could not identify a filename field in the owned chooser ($($enabledEdits.Count) visible editable controls)."
+}
+$edit = $fields[0]
+if ($edit.Current.ProcessId -ne $ownerId -or -not $edit.Current.IsEnabled -or $edit.Current.IsOffscreen) {
+    throw 'The verified filename field changed before selection.'
 }
 $value = $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
 $value.SetValue($env:WIRESIFT_SMOKE_PROJECT)
@@ -115,8 +146,17 @@ def _button(desktop: InstalledWindows, owner: int, name: str) -> int | None:
     return matches[0] if matches else None
 
 
+def _shows_project(desktop: InstalledWindows, owner: int, name: str) -> bool:
+    label = ctypes.create_unicode_buffer(256)
+    for child in desktop._visible_windows(owner):
+        desktop._text(child, WM_GETTEXT, len(label), label)
+        if label.value == name:
+            return True
+    return False
+
+
 def _set_picker_filename(pid: int, picker: int, fixture: Path) -> None:
-    # The modern shell dialog exposes a UI Automation edit, independent of legacy Win32 IDs.
+    # UI Automation exposes different filename roles across Windows chooser providers.
     powershell = Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     command = b64encode(_FILE_NAME_INPUT.encode("utf-16-le")).decode("ascii")
     result = subprocess.run(
@@ -141,9 +181,11 @@ async def _approve(console, gui: Path, fixture: Path, passphrase: str | None, pe
     windows = DesktopWindows()
     process = SimpleNamespace(pid=pid, returncode=None, poll=lambda: console.returncode)
     picker = await wait_for(lambda: windows._find(pid, approval, prompt=False), "owned native file picker")
+    assert desktop.window(MESSAGES_EN["project_open"], "#32770") == picker
     await asyncio.to_thread(_set_picker_filename, pid, picker, fixture)
     windows.accept_picker(process, approval, picker)
     allow = await wait_for(lambda: _button(desktop, approval, MESSAGES_EN["mcp_allow"]), "explicit Allow")
+    assert _shows_project(desktop, approval, fixture.name), "Consent does not name the synthetic selection"
     assert not pending.done(), "Selecting a file granted access without approval"
     desktop.user.SetForegroundWindow(approval)
     desktop.post(allow, _BM_CLICK)
@@ -154,7 +196,8 @@ async def _approve(console, gui: Path, fixture: Path, passphrase: str | None, pe
 
 
 async def _verify(launcher: Path, directory: Path, password: str | None) -> None:
-    fixture = directory / ("Synthetic project.wiresift" if password is None else "Synthetic project.wiresiftx")
+    suffix = ".wiresift" if password is None else ".wiresiftx"
+    fixture = directory / f"Synthetic project {directory.name}{suffix}"
     create_fixture(fixture, password)
     original = fixture.read_bytes()
     preference = directory / "profile" / "WireSift" / "preferences.json"
