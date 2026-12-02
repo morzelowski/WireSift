@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Thread
+from tkinter import TclError
 from unittest.mock import patch
 
 from tests.gui_smoke import Desktop, run_phase
@@ -21,6 +22,7 @@ from tests.http_fixture import NumericHTTPServer
 PAGE_TITLE = "WireSift graphical browser smoke"
 PAGE_BODY = "Synthetic loopback navigation from WireSift."
 PAGE = f"<!doctype html><title>{PAGE_TITLE}</title><p>{PAGE_BODY}</p>".encode("utf-8")
+WINDOW_DIAGNOSTIC_LIMIT = 256
 
 
 class BrowserOrigin(BaseHTTPRequestHandler):
@@ -78,24 +80,54 @@ def windows_window_probe():
     user32.IsWindowVisible.restype = wintypes.BOOL
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
 
-    def owns_window(pid: int) -> bool:
+    def owns_window(pid: int, *, counts: dict[str, int] | None = None) -> bool:
         found = False
         title = ctypes.create_unicode_buffer(256)
+        if counts is not None:
+            counts.update(dict.fromkeys((
+                "examined", "limit_reached", "visible", "owned", "owned_visible", "owned_fixture_title",
+                "visible_fixture_title", "owned_visible_chromium_class", "matches",
+            ), 0))
+            class_name = ctypes.create_unicode_buffer(64)
 
         @callback
         def find_window(window, _data):
             nonlocal found
+            if counts is not None and counts["examined"] >= WINDOW_DIAGNOSTIC_LIMIT:
+                counts["limit_reached"] = 1
+                return False
             owner = wintypes.DWORD()
             user32.GetWindowThreadProcessId(window, ctypes.byref(owner))
-            if owner.value != pid or not user32.IsWindowVisible(window):
+            owned = owner.value == pid
+            if counts is None and not owned:
                 return True
-            if user32.GetWindowTextW(window, title, len(title)) and title.value.startswith(PAGE_TITLE):
-                found = True
-                return False
+            visible = bool(user32.IsWindowVisible(window))
+            if counts is None and not visible:
+                return True
+            fixture_title = (
+                (owned or visible) and bool(user32.GetWindowTextW(window, title, len(title)))
+                and title.value.startswith(PAGE_TITLE)
+            )
+            matching = owned and visible and fixture_title
+            found = found or matching
+            if counts is None:
+                return not matching
+            counts["examined"] += 1
+            counts["visible"] += visible
+            counts["owned"] += owned
+            counts["owned_visible"] += owned and visible
+            counts["owned_fixture_title"] += owned and fixture_title
+            counts["visible_fixture_title"] += visible and fixture_title
+            counts["matches"] += matching
+            if owned and visible and user32.GetClassNameW(window, class_name, len(class_name)):
+                counts["owned_visible_chromium_class"] += class_name.value == "Chrome_WidgetWin_1"
             return True
 
-        if not user32.EnumWindows(find_window, 0) and not found:
+        completed = user32.EnumWindows(find_window, 0)
+        if not completed and not found and not (counts and counts["limit_reached"]):
             raise ctypes.WinError(ctypes.get_last_error())
         return found
 
@@ -113,18 +145,19 @@ def browser_window_probe():
     raise RuntimeError(f"No native browser window check for {sys.platform}")
 
 
-def inspect_navigation(desktop: Desktop, origin: str):
+def _navigation_row(desktop: Desktop, origin: str) -> str | None:
     history = desktop.app.history
+    return next((row for row in history.get_children() if (
+        history.set(row, "method") == "GET"
+        and history.set(row, "url") == f"{origin}/"
+        and str(history.set(row, "status")) == "200"
+    )), None)
 
-    def matching_row():
-        return next((row for row in history.get_children() if (
-            history.set(row, "method") == "GET"
-            and history.set(row, "url") == f"{origin}/"
-            and str(history.set(row, "status")) == "200"
-        )), None)
 
+def inspect_navigation(desktop: Desktop, origin: str):
+    matching_row = partial(_navigation_row, desktop, origin)
     desktop.until(matching_row, "local browser GET 200 in history")
-    history.selection_set(matching_row())
+    desktop.app.history.selection_set(matching_row())
     desktop.until(
         lambda: PAGE_BODY in desktop.app.response_text.get("1.0", "end"),
         "browser response in the inspector",
@@ -164,7 +197,25 @@ def record_project(path: Path, origin: str, executable: Path):
                 assert process.poll() is None, f"Browser exited before showing a window ({process.returncode})"
                 return owns_window(process.pid)
 
-            desktop.until(window_is_visible, "visible native window owned by the launched browser", timeout=20)
+            try:
+                desktop.until(window_is_visible, "visible native window owned by the launched browser", timeout=20)
+            except (AssertionError, OSError) as error:
+                try:
+                    navigation_seen = _navigation_row(desktop, origin) is not None
+                except TclError:
+                    error.add_note("WireSift history was unavailable while diagnosing browser navigation.")
+                else:
+                    error.add_note(f"Synthetic GET 200 visible in WireSift history: {navigation_seen}.")
+                if sys.platform == "win32":
+                    counts: dict[str, int] = {}
+                    try:
+                        owns_window(process.pid, counts=counts)
+                    except OSError as diagnostic_error:
+                        code = getattr(diagnostic_error, "winerror", None)
+                        error.add_note(f"Win32 window counts unavailable (error {code}).")
+                    else:
+                        error.add_note(f"Win32 window counts, up to {WINDOW_DIAGNOSTIC_LIMIT} examined: {counts}.")
+                raise
             inspect_navigation(desktop, origin)
         finally:
             if process.poll() is None:
