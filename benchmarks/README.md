@@ -17,6 +17,17 @@ The baseline profile uses three alternating direct/proxy pairs, a 2-second warm-
 
 The extended profile lengthens the latency script to the specified release timing and keeps the same fresh-connection transport. See the [registered candidate criteria](../docs/research.md#candidate-benchmarks-and-release-thresholds) for the connection reuse, long soak, memory, search and UI requirements. For each completed trial the JSON records warm-up and measured counts, successful latency percentiles and buckets, capture counters, missing or duplicate persisted IDs, and the environment. The [Linux results](../docs/benchmark-results.md) describe the first baseline.
 
+## Desktop history search during capture
+
+```sh
+python -m benchmarks.history --profile smoke --http-engine rust
+python -m benchmarks.history --profile million --http-engine rust > history-million.json
+```
+
+Run from a graphical session or use `xvfb-run -a` on Linux. The harness writes a disposable project through the ordinary project API, opens the established Tk workspace and starts 100 synthetic loopback requests per second. It searches for two known exchanges near the oldest end, first by keyword and then with the 5xx status filter. The million-row profile records the first query and twenty warm repetitions per mode. It verifies the returned status, selects the row with Enter and reconciles every successfully completed capture. Use `--scratch` to choose the filesystem for the disposable project.
+
+The report includes the entry update through Tk's idle queue, first matching widget row, and selected row. Display presentation requires separate instrumentation. The first keyword query starts after opening the seeded project. Activating 5xx filters the previous term before the first timed query in that mode. The OS page cache is left alone. [Measured results](../docs/benchmark-results.md#million-row-history-search-during-capture)
+
 ## Desktop memory and capture soak
 
 The soak command opens a mapped WireSift workspace and uses its normal Start and Stop Capture actions. The project is plaintext and disposable. The app process includes the capture engine and SQLite writer. A separate supervisor runs the loopback origin, sends the requests, samples memory and reconciles the saved rows. Its memory and the X server are outside the app sample. The harness uses the selected production capture engine and its normal preview policy.

@@ -53,7 +53,7 @@ The separate 100 requests/s run used 2 seconds of warm-up and 20 measured second
 | Sustained throughput ≥ 80% of direct, at 32 clients with comparable capture | Open. See the measured ratios and missing records above. The prototype can forward exchanges without persisting all of them at this load. |
 | Eight-hour soak at 100 transactions/s, p95 total RSS ≤ 384 MiB and ≤ 32 MiB growth between hours two and eight | Pending. The [full desktop pilot](#full-desktop-stability-pilot) exercised sampling and reconciliation. |
 | Zero missing exchanges in the normal soak and accounted loss under overload | Pending. The baseline uses matched fixture IDs for loss measurement, with combined skip counters. |
-| Million-row search and timed UI workflows | Pending. |
+| Million-row search and timed UI workflows | An initial established-desktop search run measured warm p95 above the 250 ms candidate bar. Cold-cache, HTML live capture and paired desktop trials remain open. [History search](#million-row-history-search-during-capture) |
 | External comparison, TCP throughput, macOS and Windows | Pending matched comparative and platform runs. |
 
 ## Recheck with batched HTTP persistence
@@ -158,6 +158,19 @@ Application commit [`9b6fd68`](https://github.com/morzelowski/WireSift/commit/9b
 | Direct client errors at 32 clients | 6,302 | 14,464 |
 
 Both engines retained all completed exchanges at either load. In one saturated Python trial the project contained two rows for requests without recorded client success. The direct and proxied fresh-connection trials reported thousands of `EADDRNOTAVAIL` errors, consistent with ephemeral port pressure. Saturated throughput varied sharply with the direct denominator, so these runs leave the release throughput criterion open. The 20-second RSS sample covers the capture subprocess. The registered eight-hour run still needs total app and engine RSS. The registered latency trial also needs connection reuse.
+
+## Million-row history search during capture
+
+On Apple M5 arm64 with 32 GiB RAM and macOS 27.0.1, the established Aqua Tk workspace at `893f4d8` opened a one-million-row project. The Rust listener captured synthetic loopback traffic at an offered rate of 100 requests per second while the search alternated between two unique terms near the oldest end of history. Each mode recorded one first query and 20 warm queries. The independent Ubuntu soak remained active on the same host. [Reproduction](../benchmarks/README.md#desktop-history-search-during-capture) · [Per-attempt results](../benchmarks/macos-arm64-history-million-v1.json)
+
+| Search mode | First result, ms | Warm p50 result, ms | Warm p95 result, ms | Warm p95 selected result, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Keyword | 587.5 | 600.2 | 618.6 | 1,116.5 |
+| Keyword with 5xx filter | 221.8 | 233.9 | 250.2 | 316.3 |
+
+The Rust listener saved all 2,928 offered exchanges. The driver found zero missing, duplicate or unrecognized captures. The Tk input update through the idle queue took 0.18 ms warm p95 for the keyword alone and 0.12 ms with 5xx. Those measurements cover the widget. The query result timings start when the term is entered and include the normal debounce. Enter triggers another query through the established search action, as reflected in the time to select the result.
+
+Both warm result series exceeded the 250 ms target. Cold-search acceptance requires controlled cache conditions and repeatable first-open trials. The HTML workspace's capture and search behavior, other desktop platforms, and the licensed desktop comparison require separate evidence.
 
 ## Full desktop stability pilot
 
