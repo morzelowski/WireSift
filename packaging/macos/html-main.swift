@@ -594,9 +594,12 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             const proxy = find('#workspace-proxy');
             const target = find('#workspace-target');
             const search = find('#search');
+            const settings = find('#workspace-settings');
+            const settingsBack = find('#settings-back');
+            const settingsPanel = find('#proxy-settings-panel');
             const rows = () => [...document.querySelectorAll('#history-rows tr[data-row-id]')];
             const only = rowId => rows().length === 1 && rows()[0].dataset.rowId === rowId;
-            if (!alternate || !proxy || !target || !search) return false;
+            if (![alternate, proxy, target, search, settings, settingsBack, settingsPanel].every(Boolean)) return false;
             search.value = 'synthetic-query-marker';
             search.dispatchEvent(new Event('input', { bubbles: true }));
             if (!await waitFor(() => only(id))) return false;
@@ -610,6 +613,13 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             if (!pretty) return false;
             pretty.click();
             if (!await waitFor(() => response.textContent.includes('alternate'))) return false;
+            origin().focus();
+            settings.click();
+            if (settingsPanel.hidden || settingsBack.hidden || find('#settings-appearance').hidden ||
+                settings.getAttribute('aria-current') !== 'page' || document.activeElement?.id !== 'settings-theme') return false;
+            settingsBack.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            if (!settingsPanel.hidden || !only(alternate.id) || target.getAttribute('aria-current') !== 'page' ||
+                document.activeElement !== origin()) return false;
             proxy.click();
             if (!await waitFor(() => search.value === 'synthetic-query-marker' && only(id) &&
                                      rows()[0].dataset.selected === 'true')) return false;
@@ -626,6 +636,8 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             search.value = '/catalog';
             search.dispatchEvent(new Event('input', { bubbles: true }));
             if (!await waitFor(() => only(alternate.id) && !compare.disabled)) return false;
+            const selectedRow = rows()[0].querySelector('.row-button');
+            selectedRow.focus();
             compare.click();
             if (!await waitFor(() => !find('#comparison-pair').hidden &&
                                      baseline.textContent.includes('/inventory?synthetic-query-marker=1') &&
@@ -634,9 +646,11 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             if (!baseline.textContent.includes('inventory') || !selected.textContent.includes('alternate')) return false;
             find('[data-comparison-mode="hex"]').click();
             if (baseline.textContent !== message.response.hex) return false;
-            back.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-            return find('#comparison-panel').hidden && search.value === '/catalog' && only(alternate.id) &&
-                   rows()[0].dataset.selected === 'true' && document.activeElement === rows()[0].querySelector('.row-button');
+            settings.click();
+            if (settingsPanel.hidden || !find('#comparison-panel').hidden) return false;
+            settingsBack.click();
+            return settingsPanel.hidden && search.value === '/catalog' && only(alternate.id) && !compare.disabled &&
+                   rows()[0].dataset.selected === 'true' && document.activeElement === selectedRow;
             """, arguments: ["expectedError": selfTest.expectedError ?? "", "testAction": selfTest.action.rawValue,
                              "testFilename": selfTest.project.lastPathComponent, "verifyAnnotation": selfTest.verifyAnnotation],
                 in: nil, in: .page) { [weak self] result in

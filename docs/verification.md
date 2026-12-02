@@ -170,6 +170,16 @@ Ubuntu 24.04 and Debian 13 x64 installed the 0.1.9 HTML DEB with the verified 0.
 
 The Windows x64 Release build compiled the WebView2 comparison check with zero warnings. The installed WebView2 regression awaits Windows execution. [Windows smoke](../tests/windows_html_smoke.py)
 
+### Global Settings in the HTML workspace
+
+**Settings** opens in the main window from Proxy and Target. Escape and the back button restore the underlying filter, selection and focus. Opening settings during a comparison keeps the pinned baseline so the same pair can be reopened. **Proxy settings** still opens the listener editor directly on hosts with local capture. Appearance is available through the global route on every host.
+
+The 0.1.10 Apple Silicon development image passed from a read-only mount and a separate installed copy on macOS 27.0.1. The native WKWebView smoke opened Settings from Target and comparison, restored the selected resource and exchange, and confirmed the comparison action remained available. The existing active capture and encrypted project checks passed in both copies. [Installed smoke](../packaging/macos/smoke-html-app.py)
+
+Ubuntu 24.04 and Debian 13 x64 installed the 0.1.10 DEB with the same verified Rust and SQLCipher companions. WebKitGTK verified Settings from filtered Target, a paginated comparison and active capture. It restored selection, filters, scroll position and keyboard focus, including the Stop button during capture. Both systems passed plain and encrypted project checks, local capture and package removal. [Linux smoke](../tests/linux_html_smoke.py)
+
+The Windows x64 Release build compiled the new WebView2 check with zero warnings. The check covers Appearance, theme application and return to the same filtered exchange on the host without HTML capture. Installed Windows execution remains open for this version. [Windows smoke](../tests/windows_html_smoke.py)
+
 ### Installed preview restoration
 
 The Ubuntu development DEB from `192bcf4` ran `/usr/bin/wiresift` as an unprivileged user on private Xvfb in a network-disabled Ubuntu 24.04.5 amd64 container. The package SHA-256 `d1af4097c3dfcf19b04906eb0bd2e9829c61b36a1235298ebfb808773c8a2a40` matched the manifest. The later `cf564a8` commit changes only the source GUI test. [Ubuntu artifact and manifest](https://github.com/morzelowski/WireSift/actions/runs/46705488583/artifacts/15519395325) · [Package job](https://github.com/morzelowski/WireSift/actions/runs/46705488583/job/142850342469)

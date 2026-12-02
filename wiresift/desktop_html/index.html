@@ -30,6 +30,7 @@
   <nav class="tools" data-aria="workspace" aria-label="Workspace">
     <button id="workspace-target" type="button" class="tool" data-i18n="target">Target</button>
     <button id="workspace-proxy" type="button" class="tool" aria-current="page" data-i18n="proxy">Proxy</button>
+    <button id="workspace-settings" type="button" class="tool" data-i18n="settings" aria-controls="proxy-settings-panel">Settings</button>
   </nav>
   <main class="workspace" data-view="proxy">
     <header class="subbar">
@@ -42,6 +43,7 @@
           </div>
           <button id="proxy-settings-toggle" type="button" data-i18n="proxySettings" aria-controls="proxy-settings-panel" aria-expanded="false" hidden>Proxy settings</button>
           <button id="compare-back" type="button" data-i18n="backToHistory" hidden>Back to history</button>
+          <button id="settings-back" type="button" data-i18n="settingsBackHistory" hidden>Back to HTTP history</button>
         </div>
       </div>
       <div id="capture-feedback" class="capture-feedback" hidden>
@@ -54,12 +56,12 @@
       </div>
     </header>
     <section id="proxy-settings-panel" class="proxy-settings-panel" aria-labelledby="workspace-title" tabindex="-1" hidden>
-      <nav id="settings-nav" class="surface settings-nav" data-aria="proxySettings" aria-label="Proxy settings">
-        <button id="settings-listeners-nav" type="button" class="settings-nav-button" data-i18n="proxyListeners" aria-controls="settings-listeners" aria-current="page">Proxy listeners</button>
-        <button id="settings-appearance-nav" type="button" class="settings-nav-button" data-i18n="appearance" aria-controls="settings-appearance">Appearance</button>
+      <nav id="settings-nav" class="surface settings-nav" data-aria="settings" aria-label="Settings">
+        <button id="settings-listeners-nav" type="button" class="settings-nav-button" data-i18n="proxyListeners" aria-controls="settings-listeners" hidden>Proxy listeners</button>
+        <button id="settings-appearance-nav" type="button" class="settings-nav-button" data-i18n="appearance" aria-controls="settings-appearance" aria-current="page">Appearance</button>
       </nav>
       <div class="settings-content">
-        <section id="settings-listeners" aria-labelledby="settings-listeners-title">
+        <section id="settings-listeners" aria-labelledby="settings-listeners-title" hidden>
           <header class="settings-title">
             <h2 id="settings-listeners-title" data-i18n="proxyListeners">Proxy listeners</h2>
             <p data-i18n="listenerDescription">Choose the loopback address and port for local HTTP capture.</p>
@@ -108,7 +110,7 @@
           </section>
           <p class="muted settings-hint" data-i18n="captureAfterStop">History refreshes when capture stops.</p>
         </section>
-        <section id="settings-appearance" aria-labelledby="settings-appearance-title" hidden>
+        <section id="settings-appearance" aria-labelledby="settings-appearance-title">
           <header class="settings-title"><h2 id="settings-appearance-title" data-i18n="appearance">Appearance</h2></header>
           <section class="surface settings-card appearance-card">
             <label for="settings-theme" data-i18n="theme">Theme</label>

@@ -206,6 +206,12 @@ internal sealed class SelfTest(
                 """);
             if (mode == "read-note")
             {
+                const string SelectedHistory = """
+                    document.querySelector('#search').value === 'other' &&
+                    document.querySelectorAll('#history-rows tr').length === 1 &&
+                    document.activeElement ===
+                        document.querySelector('#history-rows tr[data-row-id="2"][data-selected="true"] .row-button')
+                    """;
                 await Wait("comparison baseline", "!document.querySelector('#compare-set-baseline').disabled");
                 await Script("document.querySelector('#compare-set-baseline').click()");
                 stage = "comparison search";
@@ -227,11 +233,38 @@ internal sealed class SelfTest(
                     document.querySelector('#selected-message').textContent.includes('{"fixture":"other"}')
                     """);
                 await Script("document.querySelector('#compare-back').click()");
-                await Wait("comparison return", """
+                await Wait("comparison return", $$"""
                     document.querySelector('#comparison-panel').hidden &&
-                    document.querySelector('#search').value === 'other' &&
-                    document.activeElement ===
-                        document.querySelector('#history-rows tr[data-row-id="2"][data-selected="true"] .row-button')
+                    ({{SelectedHistory}})
+                    """);
+
+                await Script("document.querySelector('#workspace-settings').click()");
+                await Wait("global settings", """
+                    document.querySelector('#workspace-settings').getAttribute('aria-current') === 'page' &&
+                    document.querySelector('#settings-appearance').getClientRects().length > 0 &&
+                    document.activeElement === document.querySelector('#settings-theme') &&
+                    document.querySelector('#settings-listeners-nav').hidden &&
+                    document.querySelector('#capture-host').getClientRects().length === 0 &&
+                    document.querySelector('#proxy-settings-toggle').hidden &&
+                    document.querySelector('#capture-controls').hidden
+                    """);
+                stage = "appearance theme";
+                await Script("""
+                    (() => {
+                        const theme = document.querySelector('#settings-theme');
+                        theme.value = 'light';
+                        theme.dispatchEvent(new Event('change', { bubbles: true }));
+                    })()
+                    """);
+                await Wait("appearance applied", """
+                    document.body.dataset.theme === 'light' &&
+                    document.querySelector('#theme').value === 'light'
+                    """);
+                await Script("document.querySelector('#settings-back').click()");
+                await Wait("settings return", $$"""
+                    document.querySelector('#proxy-settings-panel').hidden &&
+                    document.querySelector('#workspace-proxy').getAttribute('aria-current') === 'page' &&
+                    ({{SelectedHistory}})
                     """);
             }
             return true;

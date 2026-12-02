@@ -212,6 +212,11 @@ class WorkspaceSmoke:
                 return table.scrollTop;
             })()""")
             assert history > 0
+            assert self.js(f"""(() => {{
+                const row = document.querySelector({json.dumps(selected_button)});
+                row.focus({{ preventScroll: true }});
+                return document.activeElement === row;
+            }})()""")
 
             self.js("""(() => {
                 document.querySelector('#compare-open').click();
@@ -226,6 +231,24 @@ class WorkspaceSmoke:
                          "both saved requests in the comparison workspace")
             assert self.js("document.querySelector('#workspace-body').hidden && "
                            "document.activeElement.id === 'compare-back'")
+            if password is None:
+                self.click("#workspace-settings")
+                self.wait_js("""!document.querySelector('#proxy-settings-panel').hidden &&
+                             document.querySelector('#comparison-panel').hidden &&
+                             document.querySelector('#workspace-settings').getAttribute('aria-current') === 'page' &&
+                             document.querySelector('#settings-back').dataset.i18n === 'settingsBackHistory'""",
+                             "global Settings replaces comparison in the same window")
+                self.click("#settings-back")
+                self.wait_js(f"""document.querySelector('#proxy-settings-panel').hidden &&
+                             document.querySelector('#comparison-panel').hidden &&
+                             document.querySelector('#workspace-proxy').getAttribute('aria-current') === 'page' &&
+                             document.querySelector('#search').value === 'comparison' &&
+                             document.querySelector('#history-scroll').scrollTop === {history} &&
+                             !document.querySelector('#compare-open').disabled &&
+                             document.activeElement === document.querySelector({json.dumps(selected_button)})""",
+                             "global Settings restores comparison history, baseline and row focus")
+                self.click("#compare-open")
+                self.wait_js("!document.querySelector('#comparison-pair').hidden", "reopened comparison after Settings")
             self.click('[data-comparison-side="response"]')
             self.click('[data-comparison-mode="hex"]')
             assert self.js("""document.querySelector('#baseline-message').textContent.includes('00 ff 72 65 66') &&
@@ -388,6 +411,40 @@ class WorkspaceSmoke:
             self.wait_project(path, 2)
             self.inspect(exchange_id)
             self.check_note()
+            if password is None:
+                self.check_global_settings_from_target()
+
+    def check_global_settings_from_target(self) -> None:
+        self.click("#workspace-target")
+        self.wait_js("!document.querySelector('#resource-search').disabled", "loaded Target before Settings")
+        assert self.js("""(() => {
+            const search = document.querySelector('#resource-search');
+            search.value = 'inventory';
+            search.dispatchEvent(new Event('input', { bubbles: true }));
+            search.focus();
+            return document.activeElement === search;
+        })()""")
+        self.wait_js("""!!document.querySelector('#resource-tree [aria-selected=true]') &&
+                     !!document.querySelector('#history-rows tr[data-selected=true]')""",
+                     "filtered Target resource and exchange before Settings")
+        target_selection = """[document.querySelector('#resource-search').value,
+                             document.querySelector('#resource-tree [aria-selected=true]').dataset.resourceKey,
+                             document.querySelector('#history-rows tr[data-selected=true]').dataset.rowId]"""
+        before = self.js(target_selection)
+        self.click("#workspace-settings")
+        self.wait_js("""!document.querySelector('#settings-appearance').closest('[hidden]') &&
+                     document.querySelector('#workspace-settings').getAttribute('aria-current') === 'page' &&
+                     document.querySelector('#settings-back').dataset.i18n === 'settingsBackTarget' &&
+                     document.querySelector('#workspace-body').hidden && document.activeElement.id === 'settings-theme'""",
+                     "Target opens same-window global Settings and Appearance focus")
+        self.js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))")
+        self.wait_js("""document.querySelector('#proxy-settings-panel').hidden &&
+                     document.querySelector('#workspace-target').getAttribute('aria-current') === 'page' &&
+                     !document.querySelector('#workspace-body').hidden &&
+                     document.activeElement.id === 'resource-search'""",
+                     "Escape restores the Target filter focus")
+        assert self.js(target_selection) == before
+        self.click("#workspace-proxy")
 
     def history_selection(self):
         return self.js("""[document.querySelector('#search').value,
@@ -498,6 +555,18 @@ class WorkspaceSmoke:
         self.click("#proxy-settings-toggle")
         self.wait_js("""document.querySelector('#proxy-settings-panel').hidden &&
                      !document.querySelector('#capture-stop').disabled""", "return to running capture controls")
+        assert self.history_selection() == history_before
+        self.js("document.querySelector('#capture-stop').focus()")
+        self.click("#workspace-settings")
+        self.wait_js(f"""document.querySelector('#workspace-settings').getAttribute('aria-current') === 'page' &&
+                     !document.querySelector('#settings-listeners').closest('[hidden]') &&
+                     document.querySelector('#listener-endpoint').textContent.trim() === '127.0.0.1:{port}' &&
+                     document.querySelector('#capture-edit').disabled""",
+                     "global Settings exposes the same read-only running listener")
+        self.click("#settings-back")
+        self.wait_js("""document.querySelector('#proxy-settings-panel').hidden &&
+                     document.querySelector('#capture-status').dataset.state === 'running' &&
+                     document.activeElement.id === 'capture-stop'""", "global Settings restores active capture focus")
         assert self.history_selection() == history_before
 
     def start_capture(self) -> int:

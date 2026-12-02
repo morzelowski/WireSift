@@ -36,8 +36,8 @@
     return { roots: new Map(), items: new Map(), selected: null, focus: null, expanded: new Set(), omittedCount: 0, visible: [] };
   }
 
-  const state = { locale: "en", project: "", view: "proxy", proxySettings: false, projectAction: null, pendingQuery: false, error: "" };
-  const settings = { category: "listeners", editorOpen: true };
+  const state = { locale: "en", project: "", view: "proxy", projectAction: null, pendingQuery: false, error: "" };
+  const settings = { source: null, category: "appearance", editorOpen: true };
   let proxy = workspaceState();
   let target = workspaceState();
   let resources = resourceState();
@@ -315,7 +315,7 @@
 
   function syncComparisonActions() {
     const available = Boolean(state.project) && state.view === "proxy";
-    const ready = available && !state.proxySettings && !comparison && !workspaceLocked()
+    const ready = available && !settings.source && !comparison && !workspaceLocked()
       && !annotationReadingPage() && Boolean(proxy.message);
     $("comparison-actions").hidden = !available;
     $("compare-set-baseline").disabled = !ready || comparisonBaseline === proxy.selected;
@@ -499,17 +499,46 @@
     renderDetails();
   }
 
-  function syncProxySubview() {
-    const open = state.proxySettings;
+  function syncSubview() {
+    const open = settings.source !== null;
+    const fromProxy = settings.source === "proxy";
     const comparing = Boolean(comparison);
     const workspace = document.querySelector(".workspace");
-    workspace.dataset.proxySettings = String(open);
+    workspace.dataset.settingsOpen = String(open);
     workspace.dataset.comparing = String(comparing);
     $("proxy-settings-panel").hidden = !open;
     $("comparison-panel").hidden = $("compare-back").hidden = !comparing;
     $("history-controls").hidden = $("workspace-body").hidden = open || comparing;
+    const activeWorkspace = open ? "settings" : state.view;
+    for (const name of ["proxy", "target", "settings"]) {
+      const button = $(`workspace-${name}`);
+      if (activeWorkspace === name) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    }
+
+    const blocked = state.projectAction !== null || pendingAnnotation !== null;
+    $("workspace-settings").disabled = blocked;
+    const toggle = $("proxy-settings-toggle");
+    toggle.hidden = !captureAvailable || state.view !== "proxy" || comparing || (open && !fromProxy);
+    toggle.disabled = blocked;
+    toggle.setAttribute("aria-expanded", String(fromProxy));
+    const toggleKey = fromProxy ? "history" : "proxySettings";
+    if (toggle.dataset.i18n !== toggleKey) {
+      toggle.dataset.i18n = toggleKey;
+      toggle.textContent = tr(toggleKey);
+    }
+
+    const back = $("settings-back");
+    back.hidden = settings.source !== "global";
+    const backKey = state.view === "target" ? "settingsBackTarget" : "settingsBackHistory";
+    if (back.dataset.i18n !== backKey) {
+      back.dataset.i18n = backKey;
+      back.textContent = tr(backKey);
+    }
+
     const title = $("workspace-title");
-    const key = comparing ? "compareTitle" : state.view === "target" ? "siteMap" : open ? "proxySettings" : "history";
+    const key = comparing ? "compareTitle" : open ? (fromProxy ? "proxySettings" : "settings")
+      : state.view === "target" ? "siteMap" : "history";
     if (title.dataset.i18n !== key) {
       title.dataset.i18n = key;
       title.textContent = tr(key);
@@ -549,17 +578,8 @@
     const active = captureActive();
     const locked = workspaceLocked();
     const inProxy = state.view === "proxy";
-    const inSettings = state.proxySettings;
+    const inSettings = settings.source !== null;
     const comparing = Boolean(comparison);
-    const toggle = $("proxy-settings-toggle");
-    const toggleKey = inSettings ? "history" : "proxySettings";
-    toggle.hidden = !inProxy || comparing;
-    toggle.disabled = state.projectAction !== null || pendingAnnotation !== null;
-    toggle.setAttribute("aria-expanded", String(inSettings));
-    if (toggle.dataset.i18n !== toggleKey) {
-      toggle.dataset.i18n = toggleKey;
-      toggle.textContent = tr(toggleKey);
-    }
     $("capture-controls").hidden = !inProxy || inSettings || comparing;
     $("capture-host").disabled = $("capture-port").disabled = locked;
     $("capture-start").disabled = !state.project || locked || inSettings || comparing || annotationReadingPage();
@@ -618,7 +638,7 @@
     $("status-text").textContent = status;
     syncAnnotationControls();
     syncComparisonActions();
-    syncProxySubview();
+    syncSubview();
     syncCaptureControls();
   }
 
@@ -760,7 +780,7 @@
       const config = listenerConfig();
       if (!config) {
         capture.error = "captureInvalidPort";
-        showProxySettings(true, false);
+        openSettings("proxy", false);
         $("capture-port").focus();
         return;
       }
@@ -1009,40 +1029,49 @@
     else queryTimer = setTimeout(submit, 160);
   }
 
-  function focusProxySettings() {
+  function focusSettings() {
     const control = settings.category === "appearance" ? $("settings-theme")
       : $("capture-host").disabled || !settings.editorOpen ? $("settings-listeners-nav") : $("capture-host");
     control.focus({ preventScroll: true });
   }
 
   function showSettingsCategory(category) {
-    settings.category = category;
+    settings.category = captureAvailable ? category : "appearance";
     for (const name of ["listeners", "appearance"]) {
-      const current = name === category;
+      const current = name === settings.category;
       $(`settings-${name}`).hidden = !current;
       const button = $(`settings-${name}-nav`);
+      button.hidden = name === "listeners" && !captureAvailable;
       if (current) button.setAttribute("aria-current", "page");
       else button.removeAttribute("aria-current");
     }
   }
 
-  function showProxySettings(open, takeFocus = true) {
-    if (!captureAvailable || state.view !== "proxy" || state.proxySettings === open) return;
-    if (open) {
-      proxy.scrollTop = $("history-scroll").scrollTop;
-      settings.editorOpen = true;
-      showSettingsCategory("listeners");
-    }
-    state.proxySettings = open;
+  function openSettings(source, takeFocus = true) {
+    if (settings.source || (source === "proxy" && (!captureAvailable || state.view !== "proxy"))) return;
+    closeComparison(false);
+    current().scrollTop = $("history-scroll").scrollTop;
+    settings.source = source;
+    if (source === "proxy") settings.editorOpen = true;
+    showSettingsCategory(source === "proxy" ? "listeners" : settings.category);
     syncControls();
-    if (!open) $("history-scroll").scrollTop = proxy.scrollTop;
-    if (takeFocus && open) focusProxySettings();
-    if (takeFocus && !open) $("proxy-settings-toggle").focus({ preventScroll: true });
+    if (takeFocus) focusSettings();
   }
 
-  function focusWorkspace() {
-    if (state.proxySettings) {
-      focusProxySettings();
+  function closeSettings(takeFocus = true) {
+    const source = settings.source;
+    if (!source) return;
+    settings.source = null;
+    syncControls();
+    $("history-scroll").scrollTop = current().scrollTop;
+    if (!takeFocus) return;
+    if (source === "proxy") $("proxy-settings-toggle").focus({ preventScroll: true });
+    else focusWorkspace({ preventScroll: true });
+  }
+
+  function focusWorkspace(options) {
+    if (settings.source) {
+      focusSettings();
       return;
     }
     const space = current();
@@ -1053,29 +1082,28 @@
       control = space === target ? resources.visible.find(entry => entry.button.tabIndex === 0)?.button ?? $("resource-tree")
         : rowButtons.get(space.selected) ?? (state.project ? $("search") : $("project-menu-toggle"));
     }
-    control.focus();
+    if (control.disabled) {
+      const stop = $("capture-stop");
+      control = !stop.disabled && !stop.closest("[hidden]") ? stop : $("workspace-settings");
+    }
+    control.focus(options);
   }
 
   function switchWorkspace(view) {
     if (workspaceLocked()) return;
     closeComparison(view === state.view);
     if (view === state.view) {
-      if (state.proxySettings) showProxySettings(false);
+      if (settings.source) closeSettings();
       return;
     }
     const leaving = current();
-    if (!state.proxySettings) leaving.scrollTop = $("history-scroll").scrollTop;
-    state.proxySettings = false;
+    if (!settings.source) leaving.scrollTop = $("history-scroll").scrollTop;
+    settings.source = null;
     leaving.readingMessage = false;
     ++messageVersion;
     state.view = view;
     const isTarget = view === "target";
     document.querySelector(".workspace").dataset.view = view;
-    for (const name of ["proxy", "target"]) {
-      const control = $(`workspace-${name}`);
-      if (name === view) control.setAttribute("aria-current", "page");
-      else control.removeAttribute("aria-current");
-    }
     for (const id of ["history-panel", "history-scroll"]) {
       const area = $(id);
       area.dataset.aria = isTarget ? "resourceMatches" : "history";
@@ -1086,7 +1114,7 @@
     showPage(true);
     $("history-scroll").scrollTop = current().scrollTop;
     if (isTarget && state.project && !target.loaded && !target.readingPage) void readPage(target, [null]);
-    focusWorkspace();
+    focusWorkspace({ preventScroll: true });
   }
 
   function chooseResource(item) {
@@ -1155,11 +1183,19 @@
 
   $("new-project").addEventListener("click", () => void selectProject("create"));
   $("open-project").addEventListener("click", () => void selectProject("open"));
+  $("workspace-settings").addEventListener("click", () => {
+    if (settings.source) closeSettings();
+    else openSettings("global");
+  });
+  $("settings-back").addEventListener("click", () => closeSettings());
+  for (const category of ["listeners", "appearance"]) {
+    $(`settings-${category}-nav`).addEventListener("click", () => showSettingsCategory(category));
+  }
   if (captureAvailable) {
-    $("proxy-settings-toggle").addEventListener("click", () => showProxySettings(!state.proxySettings));
-    for (const category of ["listeners", "appearance"]) {
-      $(`settings-${category}-nav`).addEventListener("click", () => showSettingsCategory(category));
-    }
+    $("proxy-settings-toggle").addEventListener("click", () => {
+      if (settings.source) closeSettings();
+      else openSettings("proxy");
+    });
     $("capture-edit").addEventListener("click", () => {
       if (settings.editorOpen && !listenerConfig()) {
         capture.error = "captureInvalidPort";
@@ -1169,7 +1205,7 @@
       }
       settings.editorOpen = !settings.editorOpen;
       syncCaptureControls();
-      if (settings.editorOpen) focusProxySettings();
+      if (settings.editorOpen) focusSettings();
     });
     $("capture-host").addEventListener("change", syncCaptureControls);
     $("capture-port").addEventListener("input", () => {
@@ -1244,7 +1280,7 @@
   });
   document.querySelector(".workspace").addEventListener("focusin", event => {
     const control = event.target;
-    if (control.closest("#proxy-settings-panel, #proxy-settings-toggle, #comparison-panel, #compare-back")) return;
+    if (control.closest("#proxy-settings-panel, #proxy-settings-toggle, #settings-back, #comparison-panel, #compare-back")) return;
     if (control.closest("[data-row-id]")) current().focus = "row";
     else if (control.closest("#resource-tree")) current().focus = "tree";
     else current().focus = control;
@@ -1307,9 +1343,9 @@
       $("project-menu-toggle").focus();
       return;
     }
-    if (event.key === "Escape" && state.proxySettings && !event.defaultPrevented) {
+    if (event.key === "Escape" && settings.source && !event.defaultPrevented) {
       event.preventDefault();
-      showProxySettings(false);
+      closeSettings();
       return;
     }
     if (event.key === "Escape" && comparison && !event.defaultPrevented) {
@@ -1325,7 +1361,7 @@
       const search = $(state.view === "proxy" ? "search" : "resource-search");
       if (search.disabled) return;
       event.preventDefault();
-      if (state.proxySettings) showProxySettings(false, false);
+      if (settings.source) closeSettings(false);
       closeComparison(false);
       search.focus();
       search.select();

@@ -315,7 +315,7 @@ def main() -> None:
         _projects(launcher, environment, scratch)
         if arguments.native_accept:
             _native_accept(windows, launcher, environment, scratch)
-    print("Installed WebView2 opened normally, canceled a native chooser, and verified annotations and read-only comparison.")
+    print("Installed WebView2 verified native launch and chooser cancellation, annotations, comparison, and Appearance.")
 
 
 if __name__ == "__main__":
