@@ -1,13 +1,31 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 2 ]; then
-    echo "Usage: $0 VERSION OUTPUT_DIRECTORY" >&2
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ] || { [ "$#" -eq 3 ] && [ "$3" != "--html" ]; }; then
+    echo "Usage: $0 VERSION OUTPUT_DIRECTORY [--html]" >&2
     exit 2
 fi
 
 version=$1
 output_dir=$2
+case "${3-}" in
+    --html)
+        package_name=wiresift-html
+        dependencies='python3 (>= 3.12), python3-gi, gir1.2-gtk-3.0, gir1.2-webkit2-4.1 (>= 2.40)'
+        description='HTML desktop workspace for recorded local network traffic
+ Inspect recorded HTTP exchanges and edit project annotations in a native
+ desktop window.'
+        copyright_file=copyright-html
+        ;;
+    *)
+        package_name=wiresift
+        dependencies='python3 (>= 3.12), python3-tk'
+        description='desktop workspace for authorized local network traffic
+ WireSift captures and inspects HTTP and TCP traffic from explicitly
+ configured local test clients and saves it in a searchable project.'
+        copyright_file=copyright
+        ;;
+esac
 maintainer=${WIRESIFT_DEB_MAINTAINER:?Set the Debian maintainer name and email}
 if [ "$(printf '%s' "$maintainer" | wc -l)" -ne 0 ]; then
     echo "The maintainer must be a single line." >&2
@@ -27,30 +45,50 @@ trap 'rm -rf -- "$package_dir"' EXIT
 
 mkdir -p "$package_dir/DEBIAN" "$package_dir/usr/bin"
 cat > "$package_dir/DEBIAN/control" <<EOF_CONTROL
-Package: wiresift
+Package: $package_name
 Version: $version
 Architecture: all
 Maintainer: $maintainer
-Depends: python3 (>= 3.12), python3-tk
+Depends: $dependencies
 Section: net
 Priority: optional
 Homepage: https://github.com/morzelowski/WireSift
-Description: desktop workspace for authorized local network traffic
- WireSift captures and inspects HTTP and TCP traffic from explicitly
- configured local test clients and saves it in a searchable project.
+Description: $description
 EOF_CONTROL
 
-(
-    cd -- "$source_dir"
-    find wiresift -type f -name '*.py' -exec sh -ec '
-        destination=$1
-        shift
-        for source do
-            install -D -m 0644 -- "$source" "$destination/$source"
-        done
-    ' sh "$package_dir/usr/lib/wiresift" {} +
-)
-cat > "$package_dir/usr/bin/wiresift" <<'EOF_LAUNCHER'
+if [ "$package_name" = "wiresift-html" ]; then
+    for module in __init__ desktop_project linux_html message_preview model packet_archive \
+        packet_metadata pcap project project_cipher project_file resource_map; do
+        install -D -m 0644 -- "$source_dir/wiresift/$module.py" \
+            "$package_dir/usr/lib/wiresift-html/wiresift/$module.py"
+    done
+    for asset in index.html styles.css app.js locales.js; do
+        install -D -m 0644 -- "$source_dir/wiresift/desktop_html/$asset" \
+            "$package_dir/usr/lib/wiresift-html/wiresift/desktop_html/$asset"
+    done
+    cat > "$package_dir/usr/bin/wiresift-html" <<'EOF_HTML_LAUNCHER'
+#!/usr/bin/python3 -I
+import sys
+from pathlib import Path
+
+lib = Path(__file__).resolve().parents[1] / "lib"
+sys.path[:0] = [str(lib / "wiresift-html"), str(lib / "wiresift")]
+from wiresift.linux_html import main
+
+main()
+EOF_HTML_LAUNCHER
+else
+    (
+        cd -- "$source_dir"
+        find wiresift -type f -name '*.py' ! -path 'wiresift/linux_html.py' -exec sh -ec '
+            destination=$1
+            shift
+            for source do
+                install -D -m 0644 -- "$source" "$destination/$source"
+            done
+        ' sh "$package_dir/usr/lib/wiresift" {} +
+    )
+    cat > "$package_dir/usr/bin/wiresift" <<'EOF_LAUNCHER'
 #!/usr/bin/python3
 import runpy
 import sys
@@ -59,11 +97,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib" / "wiresift"))
 runpy.run_module("wiresift", run_name="__main__")
 EOF_LAUNCHER
-chmod 0755 "$package_dir/usr/bin/wiresift"
-install -D -m 0644 -- "$packaging_dir/wiresift.desktop" "$package_dir/usr/share/applications/wiresift.desktop"
-install -D -m 0644 -- "$packaging_dir/copyright" "$package_dir/usr/share/doc/wiresift/copyright"
-install -D -m 0644 -- "$source_dir/LICENSE" "$package_dir/usr/share/doc/wiresift/LICENSE"
+fi
+chmod 0755 "$package_dir/usr/bin/$package_name"
+install -D -m 0644 -- "$packaging_dir/$package_name.desktop" "$package_dir/usr/share/applications/$package_name.desktop"
+install -D -m 0644 -- "$packaging_dir/$copyright_file" "$package_dir/usr/share/doc/$package_name/copyright"
+install -D -m 0644 -- "$source_dir/LICENSE" "$package_dir/usr/share/doc/$package_name/LICENSE"
 chmod 0755 "$package_dir"
 find "$package_dir" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 
-dpkg-deb --build --root-owner-group "$package_dir" "$output_dir/wiresift_${version}_all.deb"
+dpkg-deb --build --root-owner-group "$package_dir" "$output_dir/${package_name}_${version}_all.deb"

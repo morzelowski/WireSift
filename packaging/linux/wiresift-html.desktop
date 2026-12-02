@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=WireSift HTML
+Comment=Review recorded local network traffic
+Comment[de]=Aufgezeichneten lokalen Netzwerkverkehr prüfen
+Comment[fr]=Examiner le trafic réseau local enregistré
+Comment[pl]=Przeglądaj zapisany lokalny ruch sieciowy
+Comment[pt_BR]=Revise o tráfego de rede local gravado
+Exec=wiresift-html
+Terminal=false
+Categories=Network;
+StartupNotify=true

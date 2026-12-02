@@ -1,0 +1,10 @@
+WireSift HTML is a development preview. The WireSift Free Use License 1.0
+governs the WireSift code and bundled workspace assets. The full text is
+installed alongside this notice as LICENSE.
+https://github.com/morzelowski/WireSift/blob/main/LICENSE
+
+The system Python, SQLite, PyGObject, GTK and WebKitGTK are installed
+separately by the distribution and covered by their own notices.
+See /usr/share/doc/python3/copyright, /usr/share/doc/libsqlite3-0/copyright,
+/usr/share/doc/python3-gi/copyright, /usr/share/doc/libgtk-3-0t64/copyright,
+and /usr/share/doc/libwebkit2gtk-4.1-0/copyright where installed.

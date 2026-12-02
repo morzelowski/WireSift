@@ -73,7 +73,7 @@ Package: $package_name
 Version: $version
 Architecture: $architecture
 Maintainer: $maintainer
-Depends: wiresift (>= $base_version), python3 (>= $base_abi), python3 (<< $next_abi), $native_dependencies
+Depends: wiresift (>= $base_version) | wiresift-html (>= $base_version), python3 (>= $base_abi), python3 (<< $next_abi), $native_dependencies
 Section: net
 Priority: optional
 Description: native encrypted project runtime for WireSift
