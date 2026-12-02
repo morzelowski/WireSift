@@ -128,6 +128,12 @@ In the Apple Silicon 0.1.3 app, activate **New project…**, choose a folder and
 
 The DMG and its installed copy independently passed the bridge smoke. Its test entry supplies the destination without opening the save panel. It activates the New project button, checks the empty history and resource view, verifies that a duplicate name preserves the file and directory, then writes a fixture using the ordinary project writer and reopens it in HTML. The storage tests distinguish early failure from an error after publication, check the settled project stamp after temporary cleanup and cover a destination claimed just before the no-replace publish. [Package smoke](../packaging/macos/smoke-html-app.py) · [Storage tests](../tests/test_desktop_project.py)
 
+### Saving notes in the packaged HTML workspace
+
+In Apple Silicon build 0.1.4, **Details → Note and bookmark** edits the selected recorded exchange. The normal system picker and secure passphrase field opened a disposable encrypted project. The installed window saved a Unicode note and bookmark. The history marker updated immediately and both values reappeared after reopening. The normal project reader confirmed the exact values, the project remained encrypted, and its directory contained only the project file.
+
+The package smoke runs the Save control in the actual WebKit window for plaintext and encrypted fixtures from both a mounted DMG and an installed copy. It checks immediate readback, preserved selection, and persistence through the ordinary reader. Source tests cover an active writer, a replaced destination, invalid notes, a changed schema, and the maximum escaped annotation and encryption input. The Linux tests use the same helper and storage code. [Package smoke](../packaging/macos/smoke-html-app.py) · [Storage tests](../tests/test_desktop_project.py)
+
 ### Installed preview restoration
 
 The Ubuntu development DEB from `192bcf4` ran `/usr/bin/wiresift` as an unprivileged user on private Xvfb in a network-disabled Ubuntu 24.04.5 amd64 container. The package SHA-256 `d1af4097c3dfcf19b04906eb0bd2e9829c61b36a1235298ebfb808773c8a2a40` matched the manifest. The later `cf564a8` commit changes only the source GUI test. [Ubuntu artifact and manifest](https://github.com/morzelowski/WireSift/actions/runs/46705488583/artifacts/15519395325) · [Package job](https://github.com/morzelowski/WireSift/actions/runs/46705488583/job/142850342469)
