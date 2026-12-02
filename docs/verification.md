@@ -160,6 +160,16 @@ The Ubuntu 24.04 source smoke exercised the new controls at the minimum window w
 
 Apple Silicon macOS 27.0.1 opened the 0.1.8 app from the read-only DMG and a separate installed copy. WKWebView exercised category navigation, the theme selection state, the editor disclosure and history return. Both copies also passed the 11 project bridge cases and local HTTP recording into plain and encrypted projects, including listener release after closing the window. [Installed smoke](../packaging/macos/smoke-html-app.py)
 
+### Offline comparison in the HTML workspace
+
+HTTP history pins a baseline by exchange ID. Search and paging remain available while selecting the second exchange. The comparison reads both records through the existing desktop bridge and presents bounded Raw and Hex previews of each request or response. It labels incomplete headers, body data and request targets, including two distinct long URLs with identical visible prefixes. Escape or **Back to history** restores the filter, page, scroll position and selected row.
+
+Apple Silicon macOS 27.0.1 opened the 0.1.9 app from the read-only disk image and a separate installed copy. WKWebView compared two records in each project format, switched directions and checked Hex, then returned focus to the selected history row. The smoke verified unchanged project bytes and directory contents. Both copies also passed Rust capture in plain and encrypted projects. A direct probe of the bundled project helper confirmed the incomplete flag for identical displayed prefixes in both formats. [Installed smoke](../packaging/macos/smoke-html-app.py)
+
+Ubuntu 24.04 and Debian 13 x64 installed the 0.1.9 HTML DEB with the verified 0.1.6 Rust and 0.1.5 SQLCipher companions. WebKitGTK ran unprivileged under Xvfb without external network access. The smoke compared records on different history pages, marked equal clipped previews incomplete in Raw and Hex, and checked all five locales at 720 px. Settings and comparison returned to the same history context and left each project file byte-identical. Both systems also passed local capture, project reopen and package removal. [Installed smoke](../tests/linux_html_smoke.py)
+
+The Windows x64 Release build compiled the WebView2 comparison check with zero warnings. The installed WebView2 regression awaits Windows execution. [Windows smoke](../tests/windows_html_smoke.py)
+
 ### Installed preview restoration
 
 The Ubuntu development DEB from `192bcf4` ran `/usr/bin/wiresift` as an unprivileged user on private Xvfb in a network-disabled Ubuntu 24.04.5 amd64 container. The package SHA-256 `d1af4097c3dfcf19b04906eb0bd2e9829c61b36a1235298ebfb808773c8a2a40` matched the manifest. The later `cf564a8` commit changes only the source GUI test. [Ubuntu artifact and manifest](https://github.com/morzelowski/WireSift/actions/runs/46705488583/artifacts/15519395325) · [Package job](https://github.com/morzelowski/WireSift/actions/runs/46705488583/job/142850342469)

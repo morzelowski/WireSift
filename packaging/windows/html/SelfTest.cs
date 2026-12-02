@@ -103,6 +103,15 @@ internal sealed class SelfTest(
 
         Task<string> Script(string js) => form.View.ExecuteScriptAsync(js).WaitAsync(limit.Token);
 
+        Task<string> Search(string query) => Script($$"""
+            (() => {
+                const search = document.querySelector('#search');
+                search.value = {{JsonSerializer.Serialize(query)}};
+                search.dispatchEvent(new Event('input', { bubbles: true }));
+                search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+            })()
+            """);
+
         async Task Wait(string description, string condition)
         {
             stage = description;
@@ -156,14 +165,7 @@ internal sealed class SelfTest(
             if (mode == "create") return true;
 
             stage = "history search";
-            await Script("""
-                (() => {
-                    const search = document.querySelector('#search');
-                    search.value = 'inventory';
-                    search.dispatchEvent(new Event('input', { bubbles: true }));
-                    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-                })()
-                """);
+            await Search("inventory");
             await Wait("filtered exchange", """
                 document.querySelectorAll('#history-rows tr').length === 1 &&
                 !!document.querySelector('#history-rows tr[data-row-id="1"] .row-button')
@@ -202,6 +204,36 @@ internal sealed class SelfTest(
                 document.querySelector('#annotation-bookmarked').checked &&
                 document.querySelector('#annotation-save').disabled
                 """);
+            if (mode == "read-note")
+            {
+                await Wait("comparison baseline", "!document.querySelector('#compare-set-baseline').disabled");
+                await Script("document.querySelector('#compare-set-baseline').click()");
+                stage = "comparison search";
+                await Search("other");
+                await Wait("comparison selection", """
+                    document.querySelectorAll('#history-rows tr').length === 1 &&
+                    document.querySelector('#history-rows tr[data-selected="true"]')?.dataset.rowId === '2' &&
+                    !document.querySelector('#compare-open').disabled
+                    """);
+                await Script("document.querySelector('#compare-open').click()");
+                await Wait("comparison requests", """
+                    !document.querySelector('#comparison-pair').hidden &&
+                    document.querySelector('#baseline-message').textContent.includes('/inventory?synthetic=1') &&
+                    document.querySelector('#selected-message').textContent.includes('/other')
+                    """);
+                await Script("""document.querySelector('[data-comparison-side="response"]').click()""");
+                await Wait("comparison responses", """
+                    document.querySelector('#baseline-message').textContent.includes('{"fixture":"inventory"}') &&
+                    document.querySelector('#selected-message').textContent.includes('{"fixture":"other"}')
+                    """);
+                await Script("document.querySelector('#compare-back').click()");
+                await Wait("comparison return", """
+                    document.querySelector('#comparison-panel').hidden &&
+                    document.querySelector('#search').value === 'other' &&
+                    document.activeElement ===
+                        document.querySelector('#history-rows tr[data-row-id="2"][data-selected="true"] .row-button')
+                    """);
+            }
             return true;
         }
         catch (Exception)

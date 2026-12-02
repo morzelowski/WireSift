@@ -175,6 +175,112 @@ class WorkspaceSmoke:
             "saved note and bookmark read back in the workspace",
         )
 
+    def run_comparison(self, folder: Path) -> None:
+        self.desktop.window.resize(720, 480)
+        self.wait_js("innerWidth === 720", "minimum-width comparison workspace")
+        for suffix, password in ((".wiresift", None), (".wiresiftx", _PASSPHRASE)):
+            path = folder / f"Compare saved exchanges{suffix}"
+            selected = replace(_EXCHANGE, url="http://127.0.0.1/comparison/selected", status=201)
+            reference = replace(
+                _EXCHANGE, url="http://127.0.0.1/comparison/reference", response_preview=b"\x00\xffref", response_bytes=9,
+            )
+            long_target = "http://127.0.0.1/clipped-summary/" + "x" * 1200
+            with closing(Project(path, password=password)) as project:
+                selected_id = project.append(selected)
+                project.append_http_batch([
+                    replace(_EXCHANGE, url=f"http://127.0.0.1/comparison/{index}") for index in range(73)
+                ])
+                reference_id = project.append(reference)
+                clipped_ids = [project.append(replace(_EXCHANGE, url=long_target + suffix)) for suffix in ("a", "b")]
+            files = set(folder.iterdir())
+            before = path.read_bytes()
+            self.choose(path, passphrase=password)
+            self.wait_project(path, 50)
+            self.search("comparison")
+            self.wait_js("!document.querySelector('#compare-set-baseline').disabled", "loaded comparison baseline")
+            self.click("#compare-set-baseline")
+            self.wait_js(f"document.querySelector('#compare-baseline').textContent.includes('{reference_id}')",
+                         "announced baseline")
+            self.click("#older")
+            self.wait_project(path, 25)
+            selected_button = f'#history-rows tr[data-row-id="{selected_id}"] .row-button'
+            self.click(selected_button)
+            self.wait_js("!document.querySelector('#compare-open').disabled", "loaded selected comparison exchange")
+            history = self.js("""(() => {
+                const table = document.querySelector('#history-scroll');
+                table.scrollTop = table.scrollHeight;
+                return table.scrollTop;
+            })()""")
+            assert history > 0
+
+            self.js("""(() => {
+                document.querySelector('#compare-open').click();
+                document.querySelector('#compare-back').dispatchEvent(new KeyboardEvent(
+                    'keydown', { key: 'Escape', bubbles: true }));
+            })()""")
+            self.wait_js("document.querySelector('#comparison-panel').hidden", "cancelled comparison read")
+            self.click("#compare-open")
+            self.wait_js("""!document.querySelector('#comparison-pair').hidden &&
+                         document.querySelector('#baseline-message').textContent.includes('/comparison/reference') &&
+                         document.querySelector('#selected-message').textContent.includes('/comparison/selected')""",
+                         "both saved requests in the comparison workspace")
+            assert self.js("document.querySelector('#workspace-body').hidden && "
+                           "document.activeElement.id === 'compare-back'")
+            self.click('[data-comparison-side="response"]')
+            self.click('[data-comparison-mode="hex"]')
+            assert self.js("""document.querySelector('#baseline-message').textContent.includes('00 ff 72 65 66') &&
+                           document.querySelector('#selected-message').textContent.startsWith('HTTP 201') &&
+                           !document.querySelector('#baseline-notice').hidden &&
+                           document.querySelector('#selected-notice').hidden""")
+            assert self.js("""(() => {
+                const locale = document.querySelector('#locale');
+                const original = locale.value;
+                const set = value => {
+                    locale.value = value;
+                    locale.dispatchEvent(new Event('change', { bubbles: true }));
+                };
+                try {
+                    return [...locale.options].every(({ value }) => {
+                        set(value);
+                        return document.querySelector('#workspace-title').textContent ===
+                            window.wiresiftLocales[value].compareTitle &&
+                            document.querySelector('#comparison-status').textContent ===
+                            window.wiresiftLocales[value].compareDifferentPreview &&
+                            document.querySelector('#comparison-pair').scrollWidth <= innerWidth;
+                    });
+                } finally {
+                    set(original);
+                }
+            })()""")
+            self.click("#compare-back")
+            assert self.js(f"""document.querySelector('#comparison-panel').hidden &&
+                            document.querySelector('#search').value === 'comparison' &&
+                            document.querySelector('#history-scroll').scrollTop === {history} &&
+                            document.querySelector('#newer').matches(':enabled') &&
+                            document.activeElement === document.querySelector({json.dumps(selected_button)})""")
+            self.search("clipped-summary")
+            self.wait_project(path, 2)
+            self.wait_js("!document.querySelector('#compare-set-baseline').disabled", "first clipped request preview")
+            self.click("#compare-set-baseline")
+            self.click(f'#history-rows tr[data-row-id="{clipped_ids[0]}"] .row-button')
+            self.wait_js("!document.querySelector('#compare-open').disabled", "second clipped request preview")
+            self.click("#compare-open")
+            self.wait_js("""!document.querySelector('#comparison-pair').hidden &&
+                         document.querySelector('#comparison-status').textContent ===
+                           window.wiresiftLocales[document.querySelector('#locale').value].compareIncomplete &&
+                         !document.querySelector('#baseline-notice').hidden &&
+                         !document.querySelector('#selected-notice').hidden""", "identical clipped requests are incomplete")
+            self.click('[data-comparison-mode="hex"]')
+            assert self.js("""document.querySelector('#comparison-status').textContent ===
+                           window.wiresiftLocales[document.querySelector('#locale').value].compareIncomplete""")
+            self.click("#compare-back")
+            self.choose(path, passphrase=password)
+            self.wait_project(path, 50)
+            assert self.js("document.querySelector('#compare-baseline').hidden && "
+                           "document.querySelector('#compare-open').disabled")
+            assert path.read_bytes() == before and set(folder.iterdir()) == files
+        self.desktop.window.resize(1200, 780)
+
     def check_narrow_details(self) -> None:
         self.desktop.window.resize(720, 480)
         self.wait_js("innerWidth === 720", "minimum-width workspace")
@@ -532,6 +638,7 @@ def main() -> None:
         def exercise() -> bool:
             try:
                 smoke.run(projects)
+                smoke.run_comparison(projects)
                 if args.capture:
                     smoke.run_capture(projects)
             except Exception as error:
@@ -547,7 +654,7 @@ def main() -> None:
         Gtk.main()
         if failures:
             raise failures[0]
-    print("GTK/WebKit created a project, opened plain and encrypted fixtures, and verified saved annotations.")
+    print("GTK/WebKit created a project and verified annotations and read-only comparison in plain and encrypted fixtures.")
     if args.capture:
         print("GTK/WebKit recorded real loopback requests to plain and encrypted projects, reopened them, and released capture on close.")
 

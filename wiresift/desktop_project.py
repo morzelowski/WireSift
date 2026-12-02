@@ -137,14 +137,19 @@ def _selected_exchange(project: Project, exchange_id: int) -> dict:
     exchange = project.get_exchange_preview(exchange_id)
     if exchange is None:
         return {"ok": False, "error": "not_found"}
-    method = visible_text(_clip(exchange.method, 80), multiline=False)
-    url = visible_text(_clip(exchange.url, 1024), multiline=False)
+    method = _clip(exchange.method, 80)
+    url = _clip(exchange.url, 1024)
+    line_truncated = exchange.summary_truncated or method != exchange.method or url != exchange.url
+    method = visible_text(method, multiline=False)
+    url = visible_text(url, multiline=False)
     if type(exchange.status) is not int or not 100 <= exchange.status <= 599:
         return {"ok": False, "error": "project_read_failed"}
     annotation = project.annotation_preview(exchange_id)
+    request = _message(f"{method} {url}", exchange.request)
+    request["previewTruncated"] |= line_truncated
     return {
         "ok": True, "id": str(exchange_id), "method": method, "url": url, "status": exchange.status,
-        "request": _message(f"{method} {url}", exchange.request),
+        "request": request,
         "response": _message(f"HTTP {exchange.status}", exchange.response),
         "annotation": None if annotation is None else {"note": annotation.note, "bookmarked": annotation.bookmarked},
     }

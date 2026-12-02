@@ -18,6 +18,8 @@ Open an existing project directly with `python3 -m wiresift path/to/project.wire
 
 The Apple Silicon, Linux and Windows x64 previews open current `.wiresift` and `.wiresiftx` projects from the project menu next to WireSift. Choose **New project…** there to create an empty plain project. Enter encrypted project passphrases in the native unlock dialog. Use **Proxy** to search HTTP history and **Target → Site map** to browse observed origins and paths. Open **Details** beside the response to save a note and bookmark for the selected exchange. On Apple Silicon and Linux, **Proxy settings** configures the Rust local HTTP listener. Choose **Start capture** in Proxy and stop the listener to refresh the project's history. Linux uses the Rust companion package. The separate capture workspace provides MCP and the other capture modes. [Apple Silicon package](packaging/macos/README.md#html-desktop-preview) · [Linux package](docs/distribution.md#html-workspace-on-linux) · [Windows package](docs/distribution.md#html-workspace-on-windows)
 
+To compare two saved exchanges, select a row in **HTTP history** and choose **Set baseline**. Select the second row, using search or paging as needed, and choose **Compare**. Switch between requests and responses, or between Raw and Hex, in the side-by-side view. Notices identify clipped or missing data. Press Escape or choose **Back to history** to return to the same selection.
+
 ## Capture a synthetic exchange
 
 1. On a local test machine, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory tests`.

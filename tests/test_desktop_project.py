@@ -39,6 +39,23 @@ class DesktopProjectTest(unittest.TestCase):
         self.assertNotIn(os.fsencode(self.path.parent), result.stdout)
         return json.loads(result.stdout)
 
+    def test_request_preview_marks_a_clipped_method_or_target(self) -> None:
+        short = "http://127.0.0.1/fixture"
+        urls = [short + "/" + "x" * length for length in (1200, 9000)]
+        complete = replace(EXCHANGE, response_bytes=len(EXCHANGE.response_preview))
+        fixtures = [replace(complete, url=short, method="X" * 81)]
+        fixtures.extend(replace(complete, url=url + suffix) for url in urls for suffix in ("a", "b"))
+        with closing(Project(self.path)) as writer:
+            ids = [writer.append(exchange) for exchange in fixtures]
+        messages = [read_project(self.path, {"action": "message", "id": str(record)}) for record in ids]
+
+        for message in messages:
+            self.assertTrue(message["request"]["previewTruncated"])
+            self.assertFalse(message["response"]["previewTruncated"])
+        for left, right in ((messages[1], messages[2]), (messages[3], messages[4])):
+            for mode in ("raw", "hex"):
+                self.assertEqual(left["request"][mode], right["request"][mode])
+
     def test_create_cli_publishes_an_empty_project_with_a_stable_stamp(self) -> None:
         self.assertEqual(self.invoke_create({"action": "create", "path": str(self.path)}),
                          {"ok": False, "error": "invalid_request"})

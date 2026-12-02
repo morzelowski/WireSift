@@ -611,8 +611,32 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             pretty.click();
             if (!await waitFor(() => response.textContent.includes('alternate'))) return false;
             proxy.click();
-            return await waitFor(() => search.value === 'synthetic-query-marker' && only(id) &&
-                                       rows()[0].dataset.selected === 'true');
+            if (!await waitFor(() => search.value === 'synthetic-query-marker' && only(id) &&
+                                     rows()[0].dataset.selected === 'true')) return false;
+            if (verifyAnnotation) return true;
+
+            const pin = find('#compare-set-baseline');
+            const compare = find('#compare-open');
+            const back = find('#compare-back');
+            const baseline = find('#baseline-message');
+            const selected = find('#selected-message');
+            if (![pin, compare, back, baseline, selected].every(Boolean) ||
+                !await waitFor(() => !pin.disabled)) return false;
+            pin.click();
+            search.value = '/catalog';
+            search.dispatchEvent(new Event('input', { bubbles: true }));
+            if (!await waitFor(() => only(alternate.id) && !compare.disabled)) return false;
+            compare.click();
+            if (!await waitFor(() => !find('#comparison-pair').hidden &&
+                                     baseline.textContent.includes('/inventory?synthetic-query-marker=1') &&
+                                     selected.textContent.includes('/catalog')) || document.activeElement !== back) return false;
+            find('[data-comparison-side="response"]').click();
+            if (!baseline.textContent.includes('inventory') || !selected.textContent.includes('alternate')) return false;
+            find('[data-comparison-mode="hex"]').click();
+            if (baseline.textContent !== message.response.hex) return false;
+            back.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            return find('#comparison-panel').hidden && search.value === '/catalog' && only(alternate.id) &&
+                   rows()[0].dataset.selected === 'true' && document.activeElement === rows()[0].querySelector('.row-button');
             """, arguments: ["expectedError": selfTest.expectedError ?? "", "testAction": selfTest.action.rawValue,
                              "testFilename": selfTest.project.lastPathComponent, "verifyAnnotation": selfTest.verifyAnnotation],
                 in: nil, in: .page) { [weak self] result in

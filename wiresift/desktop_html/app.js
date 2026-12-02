@@ -44,6 +44,8 @@
   const current = () => state.view === "proxy" ? proxy : target;
   const shownRows = () => state.view === "proxy" ? proxy.rows : resources.items.get(resources.selected)?.rows ?? [];
   const rowButtons = new Map();
+  let comparisonBaseline = null;
+  let comparison = null;
   const annotationDrafts = new Map();
   let visibleDraft = null;
   let reopenDraft = null;
@@ -283,13 +285,21 @@
   function renderMessage(sideName) {
     const selected = current().message?.[sideName];
     const active = current().display[sideName];
-    const pre = $(`${sideName}-message`);
-    const text = selected ? literal(selected[active]) : "";
+    const emptyState = current().readingMessage ? "messageInProgress" : "chooseExchange";
+    renderPreview(sideName, selected, active, emptyState);
+    for (const button of $(`${sideName}-panel`).querySelectorAll("[data-mode]")) {
+      button.disabled = !selected;
+      button.setAttribute("aria-pressed", String(button.dataset.mode === active));
+    }
+  }
+
+  function renderPreview(prefix, selected, mode, emptyState = "emptyMessage") {
+    const pre = $(`${prefix}-message`);
+    const text = literal(selected?.[mode]);
     pre.classList.toggle("is-empty", !text);
-    const emptyState = selected ? "emptyMessage" : current().readingMessage ? "messageInProgress" : "chooseExchange";
-    pre.textContent = text || tr(emptyState);
-    $(`${sideName}-size`).textContent = selected ? bodySize(selected.bodyBytes) : "";
-    const notice = $(`${sideName}-notice`);
+    pre.textContent = text || tr(selected ? "emptyMessage" : emptyState);
+    $(`${prefix}-size`).textContent = selected ? bodySize(selected.bodyBytes) : "";
+    const notice = $(`${prefix}-notice`);
     const notices = [];
     if (selected?.previewTruncated === true) {
       notices.push(tr("previewTruncated"));
@@ -301,10 +311,82 @@
     if (selected?.headersOmitted === true) notices.push(tr("headersOmitted"));
     notice.hidden = notices.length === 0;
     notice.textContent = notices.join(" · ");
-    for (const button of pre.parentNode.querySelectorAll("[data-mode]")) {
-      button.disabled = !selected;
-      button.setAttribute("aria-pressed", String(button.dataset.mode === active));
+  }
+
+  function syncComparisonActions() {
+    const available = Boolean(state.project) && state.view === "proxy";
+    const ready = available && !state.proxySettings && !comparison && !workspaceLocked()
+      && !annotationReadingPage() && Boolean(proxy.message);
+    $("comparison-actions").hidden = !available;
+    $("compare-set-baseline").disabled = !ready || comparisonBaseline === proxy.selected;
+    $("compare-open").disabled = !ready || !comparisonBaseline || comparisonBaseline === proxy.selected;
+    const baseline = $("compare-baseline");
+    baseline.hidden = !comparisonBaseline;
+    const label = comparisonBaseline ? tr("compareBaselineId", { id: comparisonBaseline }) : "";
+    if (baseline.textContent !== label) baseline.textContent = label;
+  }
+
+  function renderComparison() {
+    if (!comparison) return;
+    const { exchanges, side, mode, error } = comparison;
+    const ready = exchanges.length === 2;
+    $("comparison-controls").hidden = $("comparison-pair").hidden = !ready;
+    let status = error || "compareReading";
+    if (ready) {
+      for (const [prefix, exchange] of [["baseline", exchanges[0]], ["selected", exchanges[1]]]) {
+        $(`${prefix}-title`).textContent = tr(prefix === "baseline" ? "compareBaselineId" : "compareSelectedId", { id: exchange.id });
+        const target = $(`${prefix}-target`);
+        target.textContent = target.title = `${literal(exchange.method)} ${literal(exchange.url)}`;
+        renderPreview(prefix, exchange[side], mode);
+      }
+      const [left, right] = exchanges.map(exchange => exchange[side]);
+      const incomplete = [left, right].some(message => message.previewTruncated === true || message.headersOmitted === true);
+      status = left[mode] !== right[mode] ? "compareDifferentPreview"
+        : incomplete ? "compareIncomplete" : "compareSamePreview";
+      for (const button of $("comparison-controls").querySelectorAll("button")) {
+        const selected = button.dataset.comparisonMode ?? button.dataset.comparisonSide;
+        button.setAttribute("aria-pressed", String(selected === mode || selected === side));
+      }
     }
+    const label = tr(status);
+    if ($("comparison-status").textContent !== label) $("comparison-status").textContent = label;
+  }
+
+  function closeComparison(takeFocus = true) {
+    if (!comparison) return;
+    comparison = null;
+    $("comparison-status").textContent = "";
+    for (const prefix of ["baseline", "selected"]) {
+      $(`${prefix}-title`).textContent = "";
+      const target = $(`${prefix}-target`);
+      target.textContent = target.title = "";
+      renderPreview(prefix, null, "raw");
+    }
+    syncControls();
+    $("history-scroll").scrollTop = proxy.scrollTop;
+    if (takeFocus) (rowButtons.get(proxy.selected) ?? $("search")).focus({ preventScroll: true });
+  }
+
+  async function openComparison() {
+    if ($("compare-open").disabled || comparison) return;
+    const session = { exchanges: [], side: "request", mode: "raw", error: "" };
+    const ids = [comparisonBaseline, proxy.selected];
+    const isCurrent = () => comparison === session;
+    proxy.scrollTop = $("history-scroll").scrollTop;
+    comparison = session;
+    syncControls();
+    renderComparison();
+    $("compare-back").focus();
+    for (const id of ids) {
+      const result = await send({ action: "message", id }, isCurrent);
+      if (!isCurrent()) return;
+      if (!usableMessage(result, id)) {
+        session.error = reportedError(result);
+        break;
+      }
+      session.exchanges.push(result);
+    }
+    renderComparison();
   }
 
   function valuesList(rows) {
@@ -419,11 +501,15 @@
 
   function syncProxySubview() {
     const open = state.proxySettings;
-    document.querySelector(".workspace").dataset.proxySettings = String(open);
+    const comparing = Boolean(comparison);
+    const workspace = document.querySelector(".workspace");
+    workspace.dataset.proxySettings = String(open);
+    workspace.dataset.comparing = String(comparing);
     $("proxy-settings-panel").hidden = !open;
-    $("history-controls").hidden = $("workspace-body").hidden = open;
+    $("comparison-panel").hidden = $("compare-back").hidden = !comparing;
+    $("history-controls").hidden = $("workspace-body").hidden = open || comparing;
     const title = $("workspace-title");
-    const key = state.view === "target" ? "siteMap" : open ? "proxySettings" : "history";
+    const key = comparing ? "compareTitle" : state.view === "target" ? "siteMap" : open ? "proxySettings" : "history";
     if (title.dataset.i18n !== key) {
       title.dataset.i18n = key;
       title.textContent = tr(key);
@@ -464,18 +550,19 @@
     const locked = workspaceLocked();
     const inProxy = state.view === "proxy";
     const inSettings = state.proxySettings;
+    const comparing = Boolean(comparison);
     const toggle = $("proxy-settings-toggle");
     const toggleKey = inSettings ? "history" : "proxySettings";
-    toggle.hidden = !inProxy;
+    toggle.hidden = !inProxy || comparing;
     toggle.disabled = state.projectAction !== null || pendingAnnotation !== null;
     toggle.setAttribute("aria-expanded", String(inSettings));
     if (toggle.dataset.i18n !== toggleKey) {
       toggle.dataset.i18n = toggleKey;
       toggle.textContent = tr(toggleKey);
     }
-    $("capture-controls").hidden = !inProxy || inSettings;
+    $("capture-controls").hidden = !inProxy || inSettings || comparing;
     $("capture-host").disabled = $("capture-port").disabled = locked;
-    $("capture-start").disabled = !state.project || locked || inSettings || annotationReadingPage();
+    $("capture-start").disabled = !state.project || locked || inSettings || comparing || annotationReadingPage();
     $("capture-stop").disabled = !active || Boolean(capture.pending);
     const { snapshot, error } = capture;
     const invalidPort = error === "captureInvalidPort";
@@ -530,6 +617,7 @@
     $("status-indicator").dataset.state = !changingProject && error ? "error" : state.project ? "open" : "idle";
     $("status-text").textContent = status;
     syncAnnotationControls();
+    syncComparisonActions();
     syncProxySubview();
     syncCaptureControls();
   }
@@ -545,6 +633,7 @@
     if (state.view === "target") renderTree();
     renderRows();
     renderMessages();
+    renderComparison();
     syncControls();
   }
 
@@ -711,6 +800,11 @@
     }
   }
 
+  function usableMessage(result, id) {
+    return result.ok === true && result.id === id && result.request && typeof result.request === "object"
+      && result.response && typeof result.response === "object";
+  }
+
   async function selectExchange(id) {
     const space = current();
     if (workspaceLocked() || !rowButtons.has(id) || (id === space.selected && (space.message || space.readingMessage))) return;
@@ -725,8 +819,7 @@
     const result = await send({ action: "message", id }, () => version === messageVersion);
     if (version !== messageVersion) return;
     space.readingMessage = false;
-    if (result.ok === true && result.id === id && result.request && typeof result.request === "object"
-        && result.response && typeof result.response === "object") {
+    if (usableMessage(result, id)) {
       space.message = result;
     } else {
       space.error = reportedError(result, "not_found");
@@ -793,6 +886,8 @@
   }
 
   function resetWorkspaces() {
+    closeComparison(false);
+    comparisonBaseline = null;
     clearTimeout(queryTimer);
     clearTimeout(captureTimer);
     ++captureVersion;
@@ -822,6 +917,7 @@
 
   async function selectProject(action) {
     if (workspaceLocked()) return;
+    closeComparison(false);
     const control = $("project-menu-toggle");
     $("project-menu").open = false;
     const previousError = state.error;
@@ -962,6 +1058,7 @@
 
   function switchWorkspace(view) {
     if (workspaceLocked()) return;
+    closeComparison(view === state.view);
     if (view === state.view) {
       if (state.proxySettings) showProxySettings(false);
       return;
@@ -1092,6 +1189,22 @@
   });
   $("workspace-proxy").addEventListener("click", () => switchWorkspace("proxy"));
   $("workspace-target").addEventListener("click", () => switchWorkspace("target"));
+  $("compare-set-baseline").addEventListener("click", () => {
+    if ($("compare-set-baseline").disabled) return;
+    comparisonBaseline = proxy.selected;
+    syncComparisonActions();
+    rowButtons.get(proxy.selected)?.focus({ preventScroll: true });
+  });
+  $("compare-open").addEventListener("click", () => void openComparison());
+  $("compare-back").addEventListener("click", () => closeComparison());
+  $("comparison-controls").addEventListener("click", event => {
+    const choice = event.target.closest("button");
+    if (!choice || !comparison) return;
+    const { comparisonSide, comparisonMode } = choice.dataset;
+    if (comparisonSide) comparison.side = comparisonSide;
+    if (comparisonMode) comparison.mode = comparisonMode;
+    renderComparison();
+  });
   $("resource-search").addEventListener("input", filterResources);
   $("retry-resources").addEventListener("click", event => void readPage(target, [null], target.query, event.currentTarget));
   $("newer").addEventListener("click", event => {
@@ -1131,7 +1244,7 @@
   });
   document.querySelector(".workspace").addEventListener("focusin", event => {
     const control = event.target;
-    if (control.closest("#proxy-settings-panel, #proxy-settings-toggle")) return;
+    if (control.closest("#proxy-settings-panel, #proxy-settings-toggle, #comparison-panel, #compare-back")) return;
     if (control.closest("[data-row-id]")) current().focus = "row";
     else if (control.closest("#resource-tree")) current().focus = "tree";
     else current().focus = control;
@@ -1199,6 +1312,11 @@
       showProxySettings(false);
       return;
     }
+    if (event.key === "Escape" && comparison && !event.defaultPrevented) {
+      event.preventDefault();
+      closeComparison();
+      return;
+    }
     if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
     if (event.key.toLowerCase() === "o") {
       event.preventDefault();
@@ -1208,6 +1326,7 @@
       if (search.disabled) return;
       event.preventDefault();
       if (state.proxySettings) showProxySettings(false, false);
+      closeComparison(false);
       search.focus();
       search.select();
     }
@@ -1217,6 +1336,7 @@
   bindSplitter($("workspace-body"), 23, 16, 40);
   bindSplitter($("message-pair"), 50, 25, 75);
   bindSplitter($("message-area"), 76, 51, 82);
+  bindSplitter($("comparison-pair"), 50, 25, 75);
   setTheme(preference("theme") ?? window.wiresiftTheme);
   setLocale(preference("locale") ?? window.wiresiftLocale ?? navigator.language);
 })();

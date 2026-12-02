@@ -24,6 +24,10 @@ _EXCHANGE = Exchange(
     1, 0, "GET", "http://127.0.0.1/inventory?synthetic=1", 200, (("Accept", "application/json"),),
     (("Content-Type", "application/json"),), b"", _RESPONSE, 0, len(_RESPONSE),
 )
+_OTHER_RESPONSE = b'{"fixture":"other"}'
+_OTHER_EXCHANGE = replace(
+    _EXCHANGE, url="http://127.0.0.1/other", response_preview=_OTHER_RESPONSE, response_bytes=len(_OTHER_RESPONSE),
+)
 _NOTE = Annotation("  Synthetic note żółć 🧪\n<review> & details  ", True)
 _FAILURE_STAGE = re.compile(rb"WireSift HTML self-test failed at ([a-z ]{1,32})\.")
 _GET_OWNER = 4
@@ -237,8 +241,8 @@ def _projects(launcher: Path, environment: dict[str, str], folder: Path) -> None
         fixture = folder / f"Inventory review żółć{suffix}"
         with closing(Project(fixture, password=key)) as project:
             exchange_id = project.append(_EXCHANGE)
-            project.append(replace(_EXCHANGE, url="http://127.0.0.1/other"))
-        assert exchange_id == 1, "The synthetic workspace must select the first exchange"
+            other_id = project.append(_OTHER_EXCHANGE)
+        assert (exchange_id, other_id) == (1, 2), "The smoke fixture must supply both exchange IDs"
         files = set(folder.iterdir())
         before = fixture.read_bytes()
         if key is not None:
@@ -311,7 +315,7 @@ def main() -> None:
         _projects(launcher, environment, scratch)
         if arguments.native_accept:
             _native_accept(windows, launcher, environment, scratch)
-    print("Installed WebView2 opened normally, canceled a native chooser, and verified saved project annotations.")
+    print("Installed WebView2 opened normally, canceled a native chooser, and verified annotations and read-only comparison.")
 
 
 if __name__ == "__main__":

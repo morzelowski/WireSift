@@ -41,6 +41,7 @@
             <button id="capture-stop" type="button" data-i18n="captureStop" disabled>Stop capture</button>
           </div>
           <button id="proxy-settings-toggle" type="button" data-i18n="proxySettings" aria-controls="proxy-settings-panel" aria-expanded="false" hidden>Proxy settings</button>
+          <button id="compare-back" type="button" data-i18n="backToHistory" hidden>Back to history</button>
         </div>
       </div>
       <div id="capture-feedback" class="capture-feedback" hidden>
@@ -116,6 +117,34 @@
         </section>
       </div>
     </section>
+    <section id="comparison-panel" class="comparison-panel" aria-labelledby="workspace-title" hidden>
+      <div id="comparison-controls" class="comparison-controls" hidden>
+        <div role="group" data-aria="compareDirection" aria-label="Message direction">
+          <button type="button" data-comparison-side="request" data-i18n="request" aria-pressed="true">Request</button>
+          <button type="button" data-comparison-side="response" data-i18n="response" aria-pressed="false">Response</button>
+        </div>
+        <div role="group" data-aria="compareFormat" aria-label="Preview format">
+          <button type="button" data-comparison-mode="raw" data-i18n="raw" aria-pressed="true">Raw</button>
+          <button type="button" data-comparison-mode="hex" data-i18n="hex" aria-pressed="false">Hex</button>
+        </div>
+      </div>
+      <p id="comparison-status" class="comparison-status" role="status"></p>
+      <div id="comparison-pair" class="split editors" hidden>
+        <section id="baseline-panel" class="surface editor comparison-editor" aria-labelledby="baseline-title">
+          <div class="panel-header"><h2 id="baseline-title"></h2><span id="baseline-size" class="muted"></span></div>
+          <p id="baseline-target" class="comparison-target muted"></p>
+          <p id="baseline-notice" class="message-notice" hidden></p>
+          <pre id="baseline-message" tabindex="0" aria-labelledby="baseline-title"></pre>
+        </section>
+        <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="baseline-panel" data-aria="compareResize" aria-label="Resize comparison panes"></div>
+        <section class="surface editor comparison-editor" aria-labelledby="selected-title">
+          <div class="panel-header"><h2 id="selected-title"></h2><span id="selected-size" class="muted"></span></div>
+          <p id="selected-target" class="comparison-target muted"></p>
+          <p id="selected-notice" class="message-notice" hidden></p>
+          <pre id="selected-message" tabindex="0" aria-labelledby="selected-title"></pre>
+        </section>
+      </div>
+    </section>
     <div id="history-controls" class="toolbar">
       <label class="search"><span class="sr-only" data-i18n="search">Search HTTP history</span>
         <input id="search" type="search" autocomplete="off" data-placeholder="searchPlaceholder" placeholder="Search method, host, or path" disabled>
@@ -123,6 +152,11 @@
       <label id="resource-search-label" class="search" hidden><span class="sr-only" data-i18n="resourceSearch">Filter observed resources</span>
         <input id="resource-search" type="search" autocomplete="off" maxlength="200" data-placeholder="resourceSearch" placeholder="Filter observed resources" disabled>
       </label>
+      <div id="comparison-actions" class="comparison-actions" hidden>
+        <button id="compare-set-baseline" type="button" data-i18n="compareSetBaseline" disabled>Set baseline</button>
+        <button id="compare-open" type="button" data-i18n="compareOpen" aria-controls="comparison-panel" disabled>Compare</button>
+        <span id="compare-baseline" role="status" class="muted" hidden></span>
+      </div>
       <span class="spacer"></span>
       <output id="page-count" class="muted"></output>
       <button id="newer" type="button" data-i18n="newer" disabled>Newer</button>
