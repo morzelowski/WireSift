@@ -68,7 +68,7 @@ class OpenApiInventoryTest(unittest.TestCase):
         command = self.action(origin="HTTPS://ARCHIVE.EXAMPLE:443/")
         process = subprocess.run(
             [sys.executable, "-m", "wiresift.desktop_project", "--desktop-project-read", str(self.project), stamp],
-            input=json.dumps(command), capture_output=True, text=True, timeout=5, check=True,
+            input=json.dumps(command).encode("utf-8"), capture_output=True, timeout=5, check=True,
         )
         self.assertFalse(process.stderr)
         reply = json.loads(process.stdout)

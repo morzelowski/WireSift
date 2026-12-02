@@ -45,7 +45,8 @@ for frame in sys.stdin:
         reply = {"ok": True}
     print(json.dumps(reply), flush=True)
 """
-_SELECTION = _Selection(Path("/synthetic/approved.wiresiftx"), "approved-stamp", "synthetic phrase")
+_SYNTHETIC = Path(Path.cwd().anchor) / "synthetic"
+_SELECTION = _Selection(_SYNTHETIC / "approved.wiresiftx", "approved-stamp", "synthetic phrase")
 _HISTORY = {"action": "history", "query": "synthetic", "before": None}
 _MESSAGE = {"action": "message", "id": "42"}
 _PASSIVE = {"action": "passiveReview", "scopeOnly": True}
@@ -471,7 +472,7 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
         self.assertTrue(window._receive(None, message, Mock()))
         window._choose_temporary_project.assert_called_once_with()
         self.assertEqual(window._dialog_locale(), "en")
-        window._temporary_directory = Path("/synthetic/session")
+        window._temporary_directory = _SYNTHETIC / "session"
         window._discard_dialog = None
         window.window, window.Gtk = Mock(), Mock()
         self.assertTrue(window._confirm_window_close(window.window, None))
@@ -662,7 +663,7 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
     def test_review_report_routes_through_closed_project_and_native_save(self):
         digest = "a" * 64
         save = {**_REPORT_PREVIEW, "action": "reviewReportSave", "digest": digest, "locale": "pl"}
-        destination = Path("/synthetic/approved-report.json")
+        destination = _SYNTHETIC / "approved-report.json"
         for fields, preview in ((_REPORT_PREVIEW, True), (save, False)):
             with self.subTest(fields=fields):
                 window = self._dispatch(fields, running=False)
@@ -709,7 +710,7 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
         digest = sha256(document.encode()).hexdigest()
         receipt = resource_report_receipt(_SELECTION.stamp, preview, "html", digest)
         save = {**preview, "action": "resourceReportSave", "digest": digest, "receipt": receipt, "locale": "pl"}
-        destination = Path("/synthetic/analysis.html")
+        destination = _SYNTHETIC / "analysis.html"
         for request in (preview, save):
             window = self._dispatch(request, running=False)
             if request is preview:
@@ -806,9 +807,10 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
         dialog.get_filename.assert_not_called()
 
         window._complete.reset_mock()
-        dialog.get_filename.return_value = "/synthetic/chosen"
+        destination = _SYNTHETIC / "chosen.json"
+        dialog.get_filename.return_value = str(destination.with_suffix(""))
         window._chosen_evidence_destination(dialog, window.Gtk.ResponseType.ACCEPT, _SELECTION, ".json")
-        window._start_worker.assert_called_once_with(_SELECTION, destination=Path("/synthetic/chosen.json"))
+        window._start_worker.assert_called_once_with(_SELECTION, destination=destination)
         window._complete.assert_not_called()
 
         good = {"ok": True, "digest": digest}
@@ -837,15 +839,15 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
         self.assertEqual(window._send_reply.call_args.args[-1], {"ok": False, "error": "invalid_request"})
         window = self._dispatch({"action": "projectEncryptedCopy"}, running=False)
         window._choose_encrypted_copy.assert_called_once_with()
-        window._selected = _Selection(Path("/synthetic/legacy.wiresift"), None, None)
+        window._selected = _Selection(_SYNTHETIC / "legacy.wiresift", None, None)
         window._complete = Mock()
         DesktopWindow._choose_encrypted_copy(window)
         window._complete.assert_called_once_with({"ok": False, "error": "no_project"})
 
     def test_encrypted_copy_passphrases_and_destination_stay_in_private_input(self):
-        destination = Path("/synthetic/approved-copy.wiresiftx")
+        destination = _SYNTHETIC / "approved-copy.wiresiftx"
         copy_passphrase = "synthetic 🔐"
-        plain = _Selection(Path("/synthetic/approved.wiresift"), _SELECTION.stamp, None)
+        plain = _Selection(_SYNTHETIC / "approved.wiresift", _SELECTION.stamp, None)
         for selection in (_SELECTION, plain):
             with self.subTest(selection=selection.path), patch(
                 "wiresift.linux_html._exchange_project", return_value=b'{"ok":true}\n',
@@ -876,11 +878,11 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
         chooser.get_filename.assert_not_called()
 
         window._complete.reset_mock()
-        chooser.get_filename.return_value = "/synthetic/copy"
+        destination = _SYNTHETIC / "copy.wiresiftx"
+        chooser.get_filename.return_value = str(destination.with_suffix(""))
         dialog, entry, repeat = Mock(), Mock(), Mock()
         with patch("wiresift.linux_html.copy_passphrase_dialog", return_value=(dialog, entry, repeat)):
             window._chosen_encrypted_copy(chooser, window.Gtk.ResponseType.ACCEPT, _SELECTION, "pl")
-        destination = Path("/synthetic/copy.wiresiftx")
         dialog.connect.assert_called_once_with("response", window._confirmed_copy_passphrase, entry, repeat, _SELECTION, destination)
         window._complete.assert_not_called()
         for choice, confirmation, expected in (
