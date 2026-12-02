@@ -146,6 +146,12 @@ The 0.1.6 HTML preview and its separate Rust companion passed on Ubuntu 24.04 an
 
 The source tests exercise invalid listener addresses, a replaced project, wrong passphrases, and failure to open the writer before binding. The product shows the most recently loaded history during capture and refreshes it after a confirmed stop. [Capture tests](../tests/test_desktop_capture.py)
 
+### Rust HTTP capture in the Apple Silicon HTML bundle
+
+Apple Silicon macOS 27.0.1 opened the 0.1.7 HTML workspace from the read-only DMG mount and a separate installed copy after detaching the image. Both passed deep signature verification, the normal Aqua window check and 11 project bridge cases. Each WebKit capture check opened the integrated **Proxy settings**, verified the listener controls, and returned to the same history filter and selected exchange. One Rust listener recorded exchanges from two synthetic loopback services in each project format. The reopened files contained the expected URLs, headers and bodies. An ordinary window close released the listener and preserved an accepted record. The encrypted projects contained no plaintext fixture and both formats settled without sidecars. [Installed smoke](../packaging/macos/smoke-html-app.py) · [Package instructions](../packaging/macos/README.md#html-desktop-preview)
+
+The shared workspace also passed its GTK smoke at 720 px with all five locales and combined splitter extremes. The project menu restored focus on Escape, and the Details control stayed visible in the Response panel. [GTK smoke](../tests/linux_html_smoke.py)
+
 ### Installed preview restoration
 
 The Ubuntu development DEB from `192bcf4` ran `/usr/bin/wiresift` as an unprivileged user on private Xvfb in a network-disabled Ubuntu 24.04.5 amd64 container. The package SHA-256 `d1af4097c3dfcf19b04906eb0bd2e9829c61b36a1235298ebfb808773c8a2a40` matched the manifest. The later `cf564a8` commit changes only the source GUI test. [Ubuntu artifact and manifest](https://github.com/morzelowski/WireSift/actions/runs/46705488583/artifacts/15519395325) · [Package job](https://github.com/morzelowski/WireSift/actions/runs/46705488583/job/142850342469)

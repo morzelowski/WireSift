@@ -22,9 +22,11 @@ private func failure(_ code: String) -> [String: Any] {
 
 private struct Request: Sendable {
     enum Action: String, Sendable {
-        case open, create, history, resources, message, annotate
+        case open, create, history, resources, message, annotate, captureStart, captureStatus, captureStop
 
         var selectsProject: Bool { self == .open || self == .create }
+
+        var captureAction: DesktopCaptureProcess.Action? { .init(rawValue: rawValue) }
     }
 
     let action: Action
@@ -34,6 +36,8 @@ private struct Request: Sendable {
     var locale: String?
     var note: String?
     var bookmarked: Bool?
+    var bindHost: String?
+    var port: Int?
 
     init?(_ body: Any) {
         guard let fields = body as? [String: Any],
@@ -69,6 +73,16 @@ private struct Request: Sendable {
             self.id = id
             self.note = note
             self.bookmarked = flag.boolValue
+        case .captureStart:
+            guard keys == ["action", "bindHost", "port"], let host = fields["bindHost"] as? String,
+                  ["127.0.0.1", "::1"].contains(host), let numericPort = fields["port"] as? NSNumber,
+                  CFGetTypeID(numericPort) != CFBooleanGetTypeID(),
+                  (0...65535).contains(numericPort.doubleValue),
+                  numericPort.doubleValue == Double(numericPort.intValue) else { return nil }
+            self.bindHost = host
+            self.port = numericPort.intValue
+        case .captureStatus, .captureStop:
+            guard keys == ["action"] else { return nil }
         }
     }
 
@@ -265,6 +279,7 @@ private struct SelfTest {
     let project: URL
     let expectedError: String?
     let verifyAnnotation: Bool
+    let captureClosing: Bool?
     var passphrase: String?
 }
 
@@ -287,6 +302,16 @@ private func readTestPassphrase() -> String? {
         }
     } catch {}
     return nil
+}
+
+private func isCaptureSmokeFixture(_ project: URL) -> Bool {
+    let folder = project.deletingLastPathComponent().resolvingSymlinksInPath()
+    let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+    guard folder.deletingLastPathComponent().path == temporary.path,
+          folder.lastPathComponent.hasPrefix("wiresift-html-smoke-"),
+          ["wiresift", "wiresiftx"].contains(project.pathExtension.lowercased()),
+          let properties = try? project.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+    return properties.isRegularFile == true && properties.isSymbolicLink == false
 }
 
 private func localized<T>(_ translations: [String: T], preferred language: String?) -> T {
@@ -330,8 +355,18 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
     private var project: SelectedProject?
     private var command: ProjectCommand?
     private var picking = false
+    private var capture: DesktopCaptureProcess?
+    private var captureBusy = false
+    private var captureStatus = DesktopCaptureStatus.idle
+    private var terminating = false
+    private var recoveringRenderer = false
+    private var rendererGeneration = 0
     private var testStarted = false
     private var testSelectionUsed = false
+    private var testResultAfterClosing: Bool?
+    private var runtime: URL {
+        bundle.appendingPathComponent("Contents/Helpers/WireSiftRuntime.app/Contents/MacOS/WireSift")
+    }
 
     init(selfTest: SelfTest?) {
         self.selfTest = selfTest
@@ -343,6 +378,12 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
         configuration.websiteDataStore = .nonPersistent()
         configuration.setURLSchemeHandler(DesktopResources(root: resources), forURLScheme: "wiresift")
         configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "wiresift")
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: """
+                if (window === window.top && location.href === "wiresift://desktop/index.html") {
+                    window.wiresiftCapabilities = Object.freeze({capture: true});
+                }
+                """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = self
 
@@ -367,13 +408,40 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
         webView.load(URLRequest(url: pageURL))
 
         if selfTest != nil {
-            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(26)) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(28)) { [weak self] in
                 self?.finishTest(false)
             }
         }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if terminating { return .terminateLater }
+        guard let capture else {
+            if let result = testResultAfterClosing {
+                reportTest(result)
+                if !result { exit(EXIT_FAILURE) }
+            }
+            return .terminateNow
+        }
+        terminating = true
+        project = nil
+        Task {
+            let ended = await capture.close()
+            self.capture = nil
+            if let result = testResultAfterClosing {
+                let success = result && ended.orderly && !ended.alive
+                reportTest(success)
+                if !success {
+                    sender.reply(toApplicationShouldTerminate: false)
+                    exit(EXIT_FAILURE)
+                }
+            }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         command?.cancel()
@@ -391,9 +459,40 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
         if selfTest != nil { finishTest(false) }
     }
 
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard !terminating, !recoveringRenderer else { return }
+        if selfTest != nil {
+            finishTest(false)
+            return
+        }
+        recoveringRenderer = true
+        rendererGeneration += 1
+        project = nil
+        captureStatus = .idle
+        command?.cancel()
+        if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .cancel) }
+        Task {
+            if let capture {
+                let ended = await capture.close()
+                if !ended.alive { self.capture = nil }
+            }
+            guard !terminating else { return }
+            recoveringRenderer = false
+            webView.load(URLRequest(url: pageURL))
+        }
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard let selfTest, !testStarted else { return }
         testStarted = true
+        if let closing = selfTest.captureClosing {
+            CaptureSmoke.run(webView: webView, closeWindow: { [weak self] in
+                guard let self else { return }
+                self.testResultAfterClosing = self.captureStatus.state == "running" && self.capture != nil
+                self.window.performClose(nil)
+            }, finish: { [weak self] in self?.finishTest($0) }, closing: closing)
+            return
+        }
         webView.callAsyncJavaScript("""
             const bridge = window.webkit.messageHandlers.wiresift;
             const noProject = await bridge.postMessage({action: 'history'});
@@ -422,6 +521,9 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
                        history.error === 'no_project' && !('_passphrase' in history);
             }
             const find = (selector) => document.querySelector(selector);
+            const projectMenu = find('#project-menu');
+            find('#project-menu-toggle')?.click();
+            if (!projectMenu?.open) return false;
             const waitFor = async (test) => {
                 const until = performance.now() + 7000;
                 do {
@@ -524,7 +626,21 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
               message.frameInfo.request.url == pageURL, let request = Request(message.body) else {
             return (failure("invalid_request"), nil)
         }
-        guard command == nil, !picking else { return (failure("busy"), nil) }
+        guard !terminating, !recoveringRenderer, command == nil, !picking, !captureBusy else { return (failure("busy"), nil) }
+        if let action = request.action.captureAction {
+            return (await handleCapture(request, action: action), nil)
+        }
+        if let owned = capture, project == nil, request.action.selectsProject {
+            captureBusy = true
+            let generation = rendererGeneration
+            let ended = await owned.close()
+            captureBusy = false
+            guard !terminating, generation == rendererGeneration, !ended.alive else {
+                return (failure("capture_unconfirmed"), nil)
+            }
+            capture = nil
+        }
+        if capture != nil { return (failure(project == nil ? "capture_unconfirmed" : "project_busy"), nil) }
         if request.action.selectsProject {
             if let selfTest, request.action == selfTest.action, !testSelectionUsed {
                 testSelectionUsed = true
@@ -538,9 +654,57 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
         return (await respond(to: request, project: project.url, stamp: project.stamp, passphrase: project.passphrase), nil)
     }
 
+    private func handleCapture(_ request: Request, action: DesktopCaptureProcess.Action) async -> [String: Any] {
+        captureBusy = true
+        defer { captureBusy = false }
+        let currentProject = project
+        let child: DesktopCaptureProcess
+        var bootstrap: DesktopCaptureProcess.Bootstrap?
+        if action == .captureStart {
+            guard capture == nil else { return failure(currentProject == nil ? "capture_unconfirmed" : "project_busy") }
+            guard let currentProject else { return failure("no_project") }
+            guard let bindHost = request.bindHost, let port = request.port else { return failure("invalid_request") }
+            bootstrap = DesktopCaptureProcess.Bootstrap(bindHost: bindHost, port: port,
+                                                        _projectPath: currentProject.url.path, _projectStamp: currentProject.stamp,
+                                                        _passphrase: currentProject.passphrase)
+            child = DesktopCaptureProcess(runtime: runtime, bindHost: bindHost)
+            capture = child
+        } else if let owned = capture {
+            child = owned
+        } else {
+            guard currentProject != nil else { return failure("no_project") }
+            return ["ok": true, "capture": captureStatus.bridgeFields]
+        }
+        guard let currentProject else {
+            let ended = await child.close()
+            if !ended.alive { capture = nil }
+            return failure("capture_unconfirmed")
+        }
+        let generation = rendererGeneration
+        let result = await child.exchange(action, bootstrap: bootstrap)
+        guard !terminating, generation == rendererGeneration else { return failure("capture_unconfirmed") }
+        switch result {
+        case let .running(status):
+            captureStatus = status
+        case let .stopped(status, stamp):
+            capture = nil
+            captureStatus = status
+            project = SelectedProject(url: currentProject.url, stamp: stamp, passphrase: currentProject.passphrase)
+        case let .failure(error, alive):
+            if !alive { capture = nil }
+            if error == "project_changed" || error == "capture_unconfirmed" {
+                project = nil
+                captureStatus = .idle
+            }
+            return failure(error)
+        }
+        return ["ok": true, "capture": captureStatus.bridgeFields]
+    }
+
     private func open(_ request: Request) async -> [String: Any] {
         picking = true
         defer { picking = false }
+        let generation = rendererGeneration
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -551,6 +715,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
                 continuation.resume(returning: response)
             }
         }
+        guard !terminating, generation == rendererGeneration else { return failure("project_read_failed") }
         guard answer == .OK, let url = panel.url else { return ["ok": true, "cancelled": true] }
         guard url.isFileURL else { return failure("unsupported_project") }
         let projectURL = url.standardizedFileURL
@@ -559,6 +724,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             return await respond(to: request, project: projectURL)
         case "wiresiftx":
             guard let passphrase = await requestPassphrase(locale: request.locale) else { return ["ok": true, "cancelled": true] }
+            guard !terminating, generation == rendererGeneration else { return failure("project_read_failed") }
             guard validPassphrase(passphrase) else { return failure("unlock_failed") }
             return await respond(to: request, project: projectURL, passphrase: passphrase)
         default:
@@ -569,6 +735,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
     private func create(_ request: Request) async -> [String: Any] {
         picking = true
         defer { picking = false }
+        let generation = rendererGeneration
         let labels = localized([
             "en": ("New project", "Create"),
             "pl": ("Nowy projekt", "Utwórz"),
@@ -589,6 +756,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
                 continuation.resume(returning: response)
             }
         }
+        guard !terminating, generation == rendererGeneration else { return failure("project_create_failed") }
         guard answer == .OK, let url = panel.url else { return ["ok": true, "cancelled": true] }
         guard url.isFileURL, url.pathExtension.lowercased() == "wiresift" else { return failure("unsupported_project") }
         return await respond(to: request, project: url.standardizedFileURL)
@@ -622,7 +790,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
     }
 
     private func respond(to request: Request, project url: URL, stamp: String? = nil, passphrase: String? = nil) async -> [String: Any] {
-        let runtime = bundle.appendingPathComponent("Contents/Helpers/WireSiftRuntime.app/Contents/MacOS/WireSift")
+        let generation = rendererGeneration
         let job = ProjectCommand(runtime: runtime, project: url, stamp: stamp, request: request, passphrase: passphrase)
         command = job
         let raw = await withCheckedContinuation { continuation in
@@ -631,6 +799,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             }
         }
         command = nil
+        guard !terminating, generation == rendererGeneration else { return failure("project_read_failed") }
         let annotating = request.action == .annotate
         let defaultError: String
         switch request.action {
@@ -660,33 +829,50 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
                 return failure(defaultError)
             }
             project = SelectedProject(url: url, stamp: approvedStamp, passphrase: passphrase)
+            if request.action.selectsProject { captureStatus = .idle }
         }
         return result
     }
 
-    private func finishTest(_ success: Bool) {
-        command?.cancel()
+    private func reportTest(_ success: Bool) {
         let message = success ? "The native WKWebView project bridge check passed.\n"
                               : "The native WKWebView project bridge check failed.\n"
         (success ? FileHandle.standardOutput : FileHandle.standardError).write(Data(message.utf8))
+    }
+
+    private func finishTest(_ success: Bool) {
+        guard !terminating else { return }
+        command?.cancel()
+        if capture != nil {
+            testResultAfterClosing = success
+            NSApp.terminate(nil)
+            return
+        }
+        reportTest(success)
         exit(success ? EXIT_SUCCESS : EXIT_FAILURE)
     }
 }
 
 @MainActor
-private func main() {
+private func launchDesktop() {
     var arguments = Array(CommandLine.arguments.dropFirst())
-    let passphraseFromStdin = ["--self-test", "--self-test-annotation"].contains(arguments.first ?? "")
+    let captureTestFlags = ["--self-test-capture", "--self-test-capture-close"]
+    let passphraseFromStdin = (["--self-test", "--self-test-annotation"] + captureTestFlags).contains(arguments.first ?? "")
         && arguments.last == "--passphrase-stdin"
     if passphraseFromStdin { arguments.removeLast() }
     var selfTest: SelfTest?
     if arguments.isEmpty {
         selfTest = nil
     } else if (arguments.count == 2 || arguments.count == 4),
-              ["--self-test", "--self-test-create", "--self-test-annotation"].contains(arguments[0]),
+              (["--self-test", "--self-test-create", "--self-test-annotation"] + captureTestFlags).contains(arguments[0]),
               arguments[1].hasPrefix("/"),
-              arguments.count == 2 || (arguments[2] == "--expect-error" && backendErrors.contains(arguments[3])) {
+              arguments.count == 2 || (!captureTestFlags.contains(arguments[0]) &&
+                arguments[2] == "--expect-error" && backendErrors.contains(arguments[3])) {
         let project = URL(fileURLWithPath: arguments[1]).standardizedFileURL
+        if captureTestFlags.contains(arguments[0]) && !isCaptureSmokeFixture(project) {
+            FileHandle.standardError.write(Data("Invalid capture self-test fixture.\n".utf8))
+            exit(EXIT_FAILURE)
+        }
         let passphrase = passphraseFromStdin && project.pathExtension.lowercased() == "wiresiftx" ? readTestPassphrase() : nil
         if passphraseFromStdin && passphrase == nil {
             FileHandle.standardError.write(Data("Invalid self-test input.\n".utf8))
@@ -694,9 +880,11 @@ private func main() {
         }
         let action: Request.Action = arguments[0] == "--self-test-create" ? .create : .open
         selfTest = SelfTest(action: action, project: project, expectedError: arguments.count == 4 ? arguments[3] : nil,
-                            verifyAnnotation: arguments[0] == "--self-test-annotation", passphrase: passphrase)
+                            verifyAnnotation: arguments[0] == "--self-test-annotation",
+                            captureClosing: captureTestFlags.contains(arguments[0]) ? arguments[0] == "--self-test-capture-close" : nil,
+                            passphrase: passphrase)
     } else {
-        FileHandle.standardError.write(Data("Usage: WireSift [(--self-test|--self-test-create|--self-test-annotation) PROJECT [--expect-error CODE] [--passphrase-stdin]]\n".utf8))
+        FileHandle.standardError.write(Data("Usage: WireSift [--self-test MODE-SPECIFIC OPTIONS]\n".utf8))
         exit(EXIT_FAILURE)
     }
 
@@ -709,4 +897,7 @@ private func main() {
     withExtendedLifetime(delegate) { app.run() }
 }
 
-MainActor.assumeIsolated { main() }
+@main
+private struct WireSiftDesktopMain {
+    @MainActor static func main() { launchDesktop() }
+}

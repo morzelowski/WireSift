@@ -36,6 +36,7 @@ notices=(CPython SQLite OpenSSL sqlcipher3 SQLCipher OpenSSL-SQLCipher sqlcipher
 for notice in "${notices[@]}"; do
     test -s "$notice_dir/$notice.txt"
 done
+native_notices="$notice_dir/RustCapture"
 app_name='WireSift HTML.app'
 artifact="$output_dir/WireSift-HTML-$version-macos-arm64.dmg"
 if [[ -e $output_dir/$app_name || -e $artifact ]]; then
@@ -50,17 +51,31 @@ python="$work/venv/bin/python"
 "$python" -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r "$script_dir/build-requirements.txt"
 "$python" -m pip install --no-index --no-deps "$sqlcipher_wheel"
 (cd "$source_root" && "$python" -c 'from wiresift.project_cipher import require_sqlcipher; require_sqlcipher()')
+"$python" "$source_root/engine/collect_notices.py" "$native_notices" --verify aarch64-apple-darwin
+MACOSX_DEPLOYMENT_TARGET=13.0 "$python" "$source_root/engine/build_extension.py"
+(cd "$source_root" && "$python" -c '
+from wiresift._native_capture import Listener
+
+if not callable(getattr(Listener, "from_request", None)):
+    raise SystemExit("The HTML workspace requires request-selected routing in the Rust runtime")
+')
 
 cat > "$work/WireSift.py" <<'PY'
-from wiresift.desktop_project import main
+import sys
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--desktop-capture"]:
+        del sys.argv[1]
+        from wiresift.desktop_capture import main
+    else:
+        from wiresift.desktop_project import main
     main()
 PY
 PYTHONHASHSEED=0 PYINSTALLER_CONFIG_DIR="$work/pyinstaller" \
     "$python" -m PyInstaller --clean --noconfirm --onedir --windowed --noupx \
     --name WireSift --target-architecture arm64 --osx-bundle-identifier io.github.morzelowski.WireSift.HTMLRuntime \
-    --exclude-module tkinter --hidden-import sqlcipher3._sqlite3 --paths "$source_root" \
+    --exclude-module tkinter --hidden-import sqlcipher3._sqlite3 --hidden-import wiresift._native_capture \
+    --paths "$source_root" \
     --specpath "$work" --workpath "$work/bundle-build" --distpath "$work/bundle-dist" "$work/WireSift.py"
 
 app="$work/image/$app_name"
@@ -74,6 +89,7 @@ cp "$source_root/LICENSE" "$contents/Resources/LICENSE"
 for notice in "${notices[@]}"; do
     cp "$notice_dir/$notice.txt" "$contents/Resources/ThirdPartyNotices/$notice.txt"
 done
+/usr/bin/ditto "$native_notices" "$contents/Resources/ThirdPartyNotices/RustCapture"
 "$python" - "$contents/Info.plist" "$version" <<'PY'
 import plistlib
 from pathlib import Path
@@ -93,13 +109,15 @@ path.write_bytes(plistlib.dumps({
     "NSHighResolutionCapable": True,
 }))
 PY
-/usr/bin/swiftc -O -target arm64-apple-macos13.0 -module-cache-path "$work/swift-cache" \
-    "$script_dir/html-main.swift" -o "$contents/MacOS/WireSift"
+/usr/bin/swiftc -O -parse-as-library -target arm64-apple-macos13.0 -module-cache-path "$work/swift-cache" \
+    "$script_dir/html-main.swift" "$script_dir/html-capture.swift" "$script_dir/html-capture-smoke.swift" \
+    -o "$contents/MacOS/WireSift"
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --deep --strict "$app"
 test "$(/usr/bin/lipo -archs "$contents/MacOS/WireSift")" = arm64
 runtime="$contents/Helpers/WireSiftRuntime.app/Contents/MacOS/WireSift"
-cipher_module=$(find "$contents/Helpers/WireSiftRuntime.app/Contents/Frameworks" -type f -path '*/sqlcipher3/_sqlite3*.so')
+frameworks="$contents/Helpers/WireSiftRuntime.app/Contents/Frameworks"
+cipher_module=$(find "$frameworks" -type f -path '*/sqlcipher3/_sqlite3*.so')
 test -f "$cipher_module"
 test "$(/usr/bin/lipo -archs "$cipher_module")" = arm64
 test "$(/usr/bin/nm -gUj "$cipher_module" | LC_ALL=C sort -u)" = _PyInit__sqlite3
@@ -108,6 +126,24 @@ if printf '%s\n' "$links" | tail -n +2 | grep -Eq 'libcrypto|libssl|libsqlite3';
     echo "The frozen SQLCipher extension has unexpected dynamic dependencies." >&2
     exit 1
 fi
+native_module=$(find "$frameworks" -type f -name '_native_capture*.so')
+test "$native_module" = "$frameworks/wiresift/_native_capture.abi3.so"
+test "$(/usr/bin/lipo -archs "$native_module")" = arm64
+test "$(/usr/bin/nm -gUj "$native_module" | LC_ALL=C sort -u)" = _PyInit__native_capture
+native_links=$(/usr/bin/otool -L "$native_module")
+if printf '%s\n' "$native_links" | tail -n +2 | grep -Eq 'Python\.framework|libpython[0-9.]'; then
+    echo "The frozen Rust extension links to a specific CPython runtime." >&2
+    exit 1
+fi
+"$python" - "$runtime" <<'PY'
+import subprocess
+import sys
+
+probe = subprocess.run([sys.argv[1], "--desktop-capture"], input=b"{}\n", capture_output=True, check=True, timeout=8)
+if probe.stdout != b'{"ok":false,"error":"invalid_request"}\n':
+    raise SystemExit("The bundled capture helper did not answer over its private pipe")
+PY
+test -s "$contents/Resources/ThirdPartyNotices/RustCapture/dependencies.json"
 "$work/venv/bin/pyi-archive_viewer" -lr "$runtime" > "$work/python-archive.txt"
 tk_files=$(find "$contents/Helpers" \
     \( -iname '*_tkinter*' -o -iname 'Tcl.framework' -o -iname 'Tk.framework' \
@@ -127,5 +163,7 @@ ln -s /Applications "$work/image/Applications"
     /usr/bin/swiftc --version
     sw_vers
     printf 'SQLCipher wheel SHA-256 %s\n' "${cipher_digest%% *}"
+    printf '\nRust capture module linkage\n%s\n' "$native_links"
+    /usr/bin/vtool -show-build "$native_module"
     git -C "$source_root" rev-parse HEAD
 } > "$output_dir/macos-html-build-runtime.txt"
