@@ -31,7 +31,9 @@ Build the HTML preview on Apple Silicon with macOS 13 or later, Xcode Command Li
 
 Choose **New project…** from the project menu and save with an unused name to create an empty `.wiresift` file. The project is selected after the complete file has been published. Choose **Target → Site map** to browse the origins and paths recorded on a bounded page. Returning to **Proxy** restores its own search and selection. In **Details → Note and bookmark**, edit the selected exchange and choose **Save**. If the save encounters a changed project or cannot be confirmed, the preview keeps that draft available to copy before reopening.
 
-Open **Proxy → Proxy settings** to choose a loopback address and port. Port `0` lets the operating system choose a free port. Return to HTTP history and select **Start capture**. Configure a local HTTP client to use the displayed address. Its HTTP request chooses the loopback destination. **Stop** closes the Rust listener, settles the project and refreshes the selected history. A connection in progress can be canceled at Stop. The separate capture workspace provides the other capture modes, editing for older projects, and MCP.
+Open **Proxy → Proxy settings** to choose a loopback address and port. Port `0` lets the operating system choose a free port. Return to HTTP history and select **Start capture**. Configure a local HTTP client to use the displayed address. Its HTTP request chooses the loopback destination. **Stop** closes the Rust listener, settles the project and refreshes the selected history. A connection in progress can be canceled at Stop. The separate capture workspace provides the other capture modes and editing for older projects.
+
+Configure a local MCP client to run the HTML app's executable with `--mcp-stdio`. The first request for history opens a native consent window. Choose the project, review the client and confirm read-only access. The sharing window stays visible until you close it or choose **Stop sharing**. [MCP configuration and verification](../../docs/mcp.md)
 
 ```bash
 python3 engine/collect_notices.py "$notices/RustCapture"

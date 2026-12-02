@@ -67,6 +67,9 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--desktop-capture"]:
         del sys.argv[1]
         from wiresift.desktop_capture import main
+    elif sys.argv[1:2] == ["--mcp-stdio"]:
+        del sys.argv[1]
+        from wiresift.desktop_mcp import main
     else:
         from wiresift.desktop_project import main
     main()
@@ -110,7 +113,7 @@ path.write_bytes(plistlib.dumps({
 }))
 PY
 /usr/bin/swiftc -O -parse-as-library -target arm64-apple-macos13.0 -module-cache-path "$work/swift-cache" \
-    "$script_dir/html-main.swift" "$script_dir/html-capture.swift" "$script_dir/html-capture-smoke.swift" \
+    "$script_dir/html-main.swift" "$script_dir/html-capture.swift" "$script_dir/html-capture-smoke.swift" "$script_dir/html-mcp.swift" \
     -o "$contents/MacOS/WireSift"
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --deep --strict "$app"

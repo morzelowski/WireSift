@@ -9,7 +9,6 @@ private let responseLimit = 512 * 1024
 private let commandLimit = 8192
 private let annotationCommandLimit = 32 * 1024
 private let noteLimit = 4096
-private let passphraseLimit = 1024
 private let backendErrors: Set<String> = [
     "unsupported_project", "invalid_request", "project_read_failed", "not_found", "project_busy", "project_changed",
     "unlock_failed", "encryption_unavailable", "project_exists", "project_create_failed", "project_created_unavailable",
@@ -283,10 +282,6 @@ private struct SelfTest {
     var passphrase: String?
 }
 
-private func validPassphrase(_ value: String) -> Bool {
-    !value.isEmpty && value.utf8.count <= passphraseLimit && !value.utf8.contains(0)
-}
-
 private func readTestPassphrase() -> String? {
     let input = FileHandle.standardInput
     guard isatty(input.fileDescriptor) == 0 else { return nil }
@@ -365,7 +360,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
     private var testSelectionUsed = false
     private var testResultAfterClosing: Bool?
     private var runtime: URL {
-        bundle.appendingPathComponent("Contents/Helpers/WireSiftRuntime.app/Contents/MacOS/WireSift")
+        htmlRuntime(bundle: bundle)
     }
 
     init(selfTest: SelfTest?) {
@@ -894,6 +889,13 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
 @MainActor
 private func launchDesktop() {
     var arguments = Array(CommandLine.arguments.dropFirst())
+    if arguments == ["--mcp-stdio"] {
+        launchHTMLMCP(runtime: htmlRuntime(bundle: Bundle.main.bundleURL))
+    }
+    if arguments == ["--mcp-native-approval"] {
+        runHTMLMCPApproval(runtime: htmlRuntime(bundle: Bundle.main.bundleURL))
+        return
+    }
     let captureTestFlags = ["--self-test-capture", "--self-test-capture-close"]
     let passphraseFromStdin = (["--self-test", "--self-test-annotation"] + captureTestFlags).contains(arguments.first ?? "")
         && arguments.last == "--passphrase-stdin"
