@@ -913,6 +913,7 @@
     baseline.hidden = !comparisonBaseline;
     const label = comparisonBaseline ? tr("compareBaselineId", { id: comparisonBaseline }) : "";
     if (baseline.textContent !== label) baseline.textContent = label;
+    if (comparisonInput.open) syncComparisonInputControls();
   }
 
   function comparisonBody(message) {
@@ -925,12 +926,20 @@
     return { data: valid ? bytes : null, total, incomplete: !valid || bytes.length !== total || message.archive === "partial" };
   }
 
-  const comparisonInput = { open: false };
+  const comparisonInput = { open: false, pending: null, pins: new Map() };
   const comparisonInputSides = ["left", "right"];
   const comparisonInputCharacterLimit = 4 * replayBodyLimit;
+  const comparisonInputControl = (side, field = "") => $(`comparison-input-${side}${field ? `-${field}` : ""}`);
+  const comparisonUsesSaved = side => comparisonInputControl(side, "source").value === "saved";
+
+  function comparisonInputFocus(side) {
+    if (!comparisonUsesSaved(side)) return comparisonInputControl(side);
+    const record = comparisonInputControl(side, "record");
+    return record.disabled ? comparisonInputControl(side, "source") : record;
+  }
 
   function focusComparisonInput(options = { preventScroll: true }) {
-    $("comparison-input-left").focus(options);
+    comparisonInputFocus("left").focus(options);
   }
 
   function openComparisonInput() {
@@ -942,34 +951,119 @@
   function closeComparisonInput(takeFocus = true) {
     if (!comparisonInput.open) return;
     comparisonInput.open = false;
+    comparisonInput.pending = null;
     if (comparison?.origin === "input") closeComparison(false);
     else syncControls();
     if (takeFocus) $("workspace-comparer").focus({ preventScroll: true });
   }
 
   function setComparisonInputError(side, error = "") {
-    const notice = $(`comparison-input-${side}-error`);
-    const input = $(`comparison-input-${side}`);
+    const notice = comparisonInputControl(side, "error");
+    const input = comparisonInputControl(side);
+    const record = comparisonInputControl(side, "record");
     notice.hidden = !error;
     notice.textContent = error ? tr(error) : "";
+    input.removeAttribute("aria-invalid");
+    record.removeAttribute("aria-invalid");
     if (error) {
       notice.dataset.i18n = error;
-      input.setAttribute("aria-invalid", "true");
+      (comparisonUsesSaved(side) ? record : input).setAttribute("aria-invalid", "true");
     } else {
       delete notice.dataset.i18n;
-      input.removeAttribute("aria-invalid");
     }
   }
 
+  function comparerRecords(side) {
+    if (!state.project) return [];
+    const records = proxy.rows.filter(row => validProjectId(row.id));
+    const pin = comparisonInput.pins.get(side);
+    return pin && !records.some(row => row.id === pin.id) ? [pin, ...records] : records;
+  }
+
+  function syncComparisonInputControls() {
+    const pending = Boolean(comparisonInput.pending);
+    const locked = pending || workspaceLocked();
+    let pasteVisible = false;
+    let ready = !locked;
+    for (const side of comparisonInputSides) {
+      const source = comparisonInputControl(side, "source");
+      const saved = comparisonUsesSaved(side);
+      const record = comparisonInputControl(side, "record");
+      const direction = comparisonInputControl(side, "direction");
+      const input = comparisonInputControl(side);
+      const format = comparisonInputControl(side, "format");
+      comparisonInputControl(side, "saved").hidden = !saved;
+      input.hidden = format.hidden = saved;
+      input.disabled = format.disabled = source.disabled = locked;
+      pasteVisible ||= !saved;
+      if (!saved) continue;
+
+      const rows = comparerRecords(side);
+      const signature = JSON.stringify([projectGeneration, state.locale, ...rows.map(row => row.id)]);
+      if (record.dataset.signature !== signature) {
+        const previous = record.value;
+        const options = rows.map(row => {
+          const target = (literal(row.url) || (literal(row.host) + literal(row.path))).split(/[?#]/, 1)[0];
+          const option = node("option", [`#${row.id}`, literal(row.method).slice(0, 20), target.slice(0, 160)].filter(Boolean).join(" "));
+          option.value = row.id;
+          return option;
+        });
+        const placeholder = node("option", tr("compareInputChooseRecord"));
+        placeholder.value = "";
+        record.replaceChildren(placeholder, ...options);
+        if (rows.some(row => row.id === previous)) record.value = previous;
+        else if (previous) setComparisonInputError(side, "compareInputUnavailable");
+        record.dataset.signature = signature;
+      }
+      const availability = !state.project ? "compareInputNoProject" : rows.length ? ""
+        : proxy.readingPage ? "historyInProgress" : !proxy.loaded && proxy.error ? "compareInputUnavailable" : "compareInputEmptyHistory";
+      const notice = comparisonInputControl(side, "availability");
+      notice.hidden = !availability;
+      const text = availability ? tr(availability) : "";
+      if (notice.textContent !== text) notice.textContent = text;
+      record.disabled = locked || Boolean(availability);
+      direction.disabled = record.disabled || !record.value;
+      ready &&= !record.disabled && Boolean(record.value);
+    }
+    $("comparison-input-limit").hidden = !pasteVisible;
+    $("comparison-input-reading").hidden = !pending;
+    $("comparison-input-run").disabled = !ready;
+    $("comparison-input-clear").disabled = pending;
+  }
+
   function resetComparisonInput() {
+    comparisonInput.pending = null;
+    comparisonInput.pins.clear();
     if (comparison?.origin === "input") closeComparison(false);
     $("comparison-input-panel").reset();
-    for (const side of comparisonInputSides) setComparisonInputError(side);
+    for (const side of comparisonInputSides) {
+      const record = comparisonInputControl(side, "record");
+      record.replaceChildren();
+      delete record.dataset.signature;
+      setComparisonInputError(side);
+    }
+    if (comparisonInput.open) syncComparisonInputControls();
+  }
+
+  function setComparerRecordedInput(side, selectedExchange, savedDirection, durationMs) {
+    if (!comparisonInput.open || comparisonInput.pending || workspaceLocked() || !state.project ||
+        !comparisonInputSides.includes(side) || !validProjectId(selectedExchange?.id) ||
+        !sideNames.includes(savedDirection)) return false;
+    const { id, method, url, status } = selectedExchange;
+    comparisonInput.pins.set(side, { id, method, url, status, durationMs });
+    comparisonInputControl(side, "source").value = "saved";
+    comparisonInputControl(side, "direction").value = savedDirection;
+    setComparisonInputError(side);
+    syncComparisonInputControls();
+    comparisonInputControl(side, "record").value = id;
+    syncComparisonInputControls();
+    comparisonInputFocus(side).focus({ preventScroll: true });
+    return true;
   }
 
   function pastedComparisonSource(side) {
-    const body = $(`comparison-input-${side}`).value;
-    const format = $(`comparison-input-${side}-format`).value;
+    const body = comparisonInputControl(side).value;
+    const format = comparisonInputControl(side, "format").value;
     if (body.length > comparisonInputCharacterLimit) return { error: "compareInputLimit" };
     const request = comparisonPreviewFromBody("", body, format, false);
     if (request.comparisonNotice === "workbenchBodyLimit") return { error: "compareInputLimit" };
@@ -977,36 +1071,104 @@
     return { inputSide: side, inputFormat: format, request };
   }
 
+  function savedComparisonSelection(side) {
+    const id = comparisonInputControl(side, "record").value;
+    const direction = comparisonInputControl(side, "direction").value;
+    const record = comparerRecords(side).find(row => row.id === id);
+    if (!record || !sideNames.includes(direction)) return { error: "compareInputUnavailable" };
+    return { inputSide: side, savedDirection: direction, id, durationMs: record.durationMs };
+  }
+
+  function showComparisonInputErrors(sources) {
+    for (const [index, side] of comparisonInputSides.entries()) setComparisonInputError(side, sources[index].error);
+    const first = sources.findIndex(source => source.error);
+    if (first < 0) return false;
+    comparisonInputFocus(comparisonInputSides[first]).focus({ preventScroll: true });
+    return true;
+  }
+
+  async function loadComparisonInputs(sources) {
+    const pending = { generation: projectGeneration };
+    comparisonInput.pending = pending;
+    syncComparisonInputControls();
+    const isCurrent = () => comparisonInput.open && comparisonInput.pending === pending
+      && pending.generation === projectGeneration && !workspaceLocked();
+    const loaded = new Map();
+    try {
+      for (const [index, source] of sources.entries()) {
+        if (!source.savedDirection) continue;
+        const { id, savedDirection, inputSide } = source;
+        if (!loaded.has(id)) loaded.set(id, await send({ action: "message", id }, isCurrent));
+        if (!isCurrent()) return false;
+        const result = loaded.get(id);
+        const message = usableMessage(result, id) ? result[savedDirection] : null;
+        const record = comparerRecords(inputSide).find(row => row.id === id);
+        if (!record || typeof message?.raw !== "string" || typeof message.hex !== "string") {
+          sources[index] = { error: "compareInputUnavailable" };
+          continue;
+        }
+        sources[index] = {
+          ...source, method: result.method, url: result.url, status: result.status,
+          recordedRequestBytes: result.request?.archive === "partial" ? null : result.request?.bodyBytes,
+          durationMs: source.durationMs ?? record.durationMs, request: message,
+        };
+      }
+      return true;
+    } finally {
+      if (comparisonInput.pending === pending) {
+        comparisonInput.pending = null;
+        if (comparisonInput.open) syncComparisonInputControls();
+      }
+    }
+  }
+
+  async function runComparisonInput(event) {
+    event.preventDefault();
+    if (!comparisonInput.open || comparison || $("comparison-input-run").disabled || workspaceLocked()) return;
+    const generation = projectGeneration;
+    const sources = comparisonInputSides.map(side => comparisonUsesSaved(side)
+      ? savedComparisonSelection(side) : pastedComparisonSource(side));
+    if (showComparisonInputErrors(sources)) return;
+    if (sources.some(source => source.savedDirection)) {
+      if (!await loadComparisonInputs(sources) || generation !== projectGeneration ||
+          !comparisonInput.open || comparison || workspaceLocked()) return;
+      for (const [index, source] of sources.entries()) {
+        if (source.savedDirection && !comparerRecords(source.inputSide).some(row => row.id === source.id)) {
+          sources[index] = { error: "compareInputUnavailable" };
+        }
+      }
+    }
+    if (showComparisonInputErrors(sources)) return;
+    const mode = sources.every(source => source.savedDirection ? Boolean(source.request.raw)
+      : source.inputFormat === "text" && source.request.wordText !== null) ? "words" : "bytes";
+    const session = comparisonSession("input", mode);
+    session.exchanges = sources;
+    comparison = session;
+    syncControls();
+    renderComparison();
+    $("compare-back").focus({ preventScroll: true });
+  }
+
   function setupComparisonInput() {
     for (const side of comparisonInputSides) {
-      const input = $(`comparison-input-${side}`);
+      const input = comparisonInputControl(side);
       // The trailing unit lets validation detect an oversized paste.
       input.maxLength = comparisonInputCharacterLimit + 1;
       input.addEventListener("input", () => setComparisonInputError(side));
-      $(`comparison-input-${side}-format`).addEventListener("change", () => setComparisonInputError(side));
+      for (const field of ["format", "source", "record", "direction"]) {
+        const control = comparisonInputControl(side, field);
+        control.addEventListener("change", () => {
+          if (field === "record" && control.value !== comparisonInput.pins.get(side)?.id) comparisonInput.pins.delete(side);
+          setComparisonInputError(side);
+          syncComparisonInputControls();
+        });
+      }
     }
     $("comparison-input-clear").addEventListener("click", () => {
       resetComparisonInput();
       focusComparisonInput();
     });
-    $("comparison-input-panel").addEventListener("submit", event => {
-      event.preventDefault();
-      if (!comparisonInput.open || comparison || workspaceLocked()) return;
-      const exchanges = comparisonInputSides.map(pastedComparisonSource);
-      for (const [index, side] of comparisonInputSides.entries()) setComparisonInputError(side, exchanges[index].error);
-      const invalid = exchanges.findIndex(source => source.error);
-      if (invalid >= 0) {
-        $(`comparison-input-${comparisonInputSides[invalid]}`).focus();
-        return;
-      }
-      const mode = exchanges.every(source => source.inputFormat === "text" && source.request.wordText !== null) ? "words" : "bytes";
-      const session = comparisonSession("input", mode);
-      session.exchanges = exchanges;
-      comparison = session;
-      syncControls();
-      renderComparison();
-      $("compare-back").focus({ preventScroll: true });
-    });
+    $("comparison-input-panel").addEventListener("submit", event => void runComparisonInput(event));
   }
 
   function workbenchComparisonText(value, multiline = false) {
@@ -1071,9 +1233,8 @@
     const engine = window.wiresiftComparison;
     const body = session.mode === "bytes";
     const inputs = body ? messages.map(comparisonBody) : messages.map(message => {
-      const raw = literal(message.raw);
       return {
-        data: session.origin === "input" ? message.wordText : (raw && raw.length <= comparisonTextLimit ? raw : null),
+        data: comparisonWordData(message, session.origin === "input"),
         incomplete: message.previewTruncated === true || message.headersOmitted === true,
       };
     });
@@ -1083,6 +1244,49 @@
     const view = { body, inputs, missing, incomplete, diff: values && engine.diff(...values) };
     session.diffs.set(key, view);
     return view;
+  }
+
+  function comparisonHeaders(exchange) {
+    const message = exchange.request;
+    if (!exchange.savedDirection || message?.headersOmitted || !Array.isArray(message?.headers)) {
+      return { data: null };
+    }
+    const lines = [];
+    let remaining = comparisonTextLimit;
+    let incomplete = message.headersTruncated === true || message.headers.length > headerLimit;
+    for (const header of message.headers.slice(0, headerLimit)) {
+      if (typeof header?.name !== "string" || typeof header?.value !== "string") {
+        incomplete = true;
+        continue;
+      }
+      const line = `${workbenchComparisonText(header.name)}: ${workbenchComparisonText(header.value)}\n`;
+      if (line.length > remaining) {
+        incomplete = true;
+        break;
+      }
+      lines.push(line);
+      remaining -= line.length;
+    }
+    const uncertainArchive = message.archive === "partial";
+    return { data: lines.length || !(incomplete || uncertainArchive) ? lines : null, incomplete, uncertainArchive };
+  }
+
+  function comparisonHeaderDiff(session) {
+    const key = "headers";
+    if (session.diffs.has(key)) return session.diffs.get(key);
+    const inputs = session.exchanges.map(comparisonHeaders);
+    const missing = inputs.some(input => input.data === null);
+    const incomplete = inputs.some(input => input.incomplete || input.uncertainArchive);
+    const diff = missing ? null : window.wiresiftComparison?.diff(...inputs.map(input => input.data));
+    const view = { body: false, inputs, missing, incomplete, diff };
+    session.diffs.set(key, view);
+    return view;
+  }
+
+  function comparisonWordData(message, useInputText) {
+    if (useInputText && Object.hasOwn(message, "wordText")) return message.wordText;
+    const raw = literal(message.raw);
+    return raw && raw.length <= comparisonTextLimit ? raw : null;
   }
 
   function comparisonHex(values, offset = 0) {
@@ -1132,12 +1336,35 @@
         : tr("previewBody", { shown: humanNumber(length), total: humanNumber(input.total) });
   }
 
+  function renderComparisonHeaders(prefix, { data, incomplete, uncertainArchive }) {
+    const pre = $(`${prefix}-message`);
+    pre.classList.toggle("is-empty", !data?.length);
+    pre.textContent = data?.length ? data.join("") : tr(data ? "noHeaders" : "compareHeaderNoData");
+    $(`${prefix}-size`).textContent = "";
+    const notice = $(`${prefix}-notice`);
+    notice.hidden = !incomplete && !uncertainArchive;
+    notice.dataset.informational = "false";
+    notice.textContent = incomplete ? tr("compareHeaderPartial")
+      : uncertainArchive ? tr("compareHeaderArchiveUnknown") : "";
+  }
+
+  function comparisonHeaderLabel(view) {
+    if (view.missing) return tr("compareHeaderMissing");
+    if (!view.diff) return tr("compareDiffUnavailable");
+    const { removed, added, coarse } = view.diff;
+    if (!removed && !added) return tr(view.incomplete ? "compareHeaderAvailableMatch" : "compareHeaderMatch");
+    const parts = [tr("compareHeaderChanges", { removed: humanNumber(removed), added: humanNumber(added) })];
+    if (view.incomplete) parts.push(tr("comparePartialDiff"));
+    if (coarse) parts.push(tr("compareCoarseDiff"));
+    return parts.join(" · ");
+  }
+
   function comparisonDiffLabel(view, fromInput) {
     if (view.missing) return tr(view.body ? "compareBytesUnavailable" : "compareWordsUnavailable");
     if (!view.diff) return tr("compareDiffUnavailable");
     const { removed, added, coarse } = view.diff;
     if (!removed && !added) {
-      if (fromInput) return tr(view.body ? "compareInputBytesMatch" : "compareInputTextMatch");
+      if (fromInput && !view.incomplete) return tr(view.body ? "compareInputBytesMatch" : "compareInputTextMatch");
       return tr(view.body ? (view.incomplete ? "compareIncompleteBodies" : "compareSameBodies")
         : view.incomplete ? "compareIncomplete" : "compareSamePreview");
     }
@@ -1149,10 +1376,103 @@
     return parts.join(" · ");
   }
 
+  function comparisonMetricSide(exchange) {
+    const message = exchange.request;
+    const { data, total, incomplete } = comparisonBody(message);
+    const archivePartial = message.archive === "partial";
+    const bodySize = archivePartial ? null : total;
+    const requestSize = exchange.savedDirection === "request" ? bodySize : exchange.recordedRequestBytes;
+    const coverage = archivePartial ? "compareMetricPartial"
+      : data === null ? null
+      : incomplete || message.previewTruncated || message.headersOmitted ? "compareMetricPartial"
+      : message.archive === "available" ? "compareMetricArchive" : "compareMetricComplete";
+    return {
+      bodySize,
+      available: data?.length ?? null,
+      requestSize: Number.isSafeInteger(requestSize) && requestSize >= 0 ? requestSize : null,
+      status: Number.isInteger(exchange.status) && exchange.status >= 100 && exchange.status <= 599 ? exchange.status : null,
+      duration: Number.isFinite(exchange.durationMs) && exchange.durationMs >= 0 ? exchange.durationMs : null,
+      coverage,
+    };
+  }
+
+  function formatComparisonMetric(value, kind, difference = false) {
+    if (kind === "coverage") return tr(value);
+    const number = new Intl.NumberFormat(state.locale, {
+      maximumFractionDigits: kind === "duration" ? 1 : 0,
+      signDisplay: difference ? "exceptZero" : "auto",
+    }).format(value);
+    if (kind === "status") return number;
+    if (kind === "duration") return tr("compareMetricMilliseconds", { value: number });
+    return tr("bodySize", { bytes: number });
+  }
+
+  function comparisonMetricRow(label, left, right, kind) {
+    const row = node("tr");
+    const heading = node("th", tr(label));
+    heading.scope = "row";
+    row.append(heading);
+    for (const value of [left, right]) {
+      const cell = node("td", value === null ? tr("compareMetricUnavailable") : formatComparisonMetric(value, kind));
+      if (value === null) cell.dataset.unavailable = "true";
+      row.append(cell);
+    }
+    const both = left !== null && right !== null;
+    const delta = !both || kind === "coverage" ? "—"
+      : kind === "status" ? tr(left === right ? "compareMetricStatusSame" : "compareMetricStatusChanged")
+      : formatComparisonMetric(right - left, kind, true);
+    row.append(node("td", delta));
+    return row;
+  }
+
+  function renderComparisonResultView(session) {
+    const views = $("comparison-result-views");
+    const panel = $("comparison-metrics");
+    const available = session?.origin === "input" && session.exchanges.length === 2;
+    const headersAvailable = available && session.exchanges.some(exchange => exchange.savedDirection);
+    const metrics = available && session.resultView === "metrics";
+    const activeView = metrics ? "metrics" : headersAvailable && session.resultView === "headers" ? "headers" : "differences";
+    views.hidden = !available;
+    panel.hidden = !metrics;
+    $("comparison-panel").dataset.resultView = activeView;
+    $("comparison-format").hidden = activeView === "headers";
+    for (const button of views.querySelectorAll("[data-comparison-result-view]")) {
+      const choice = button.dataset.comparisonResultView;
+      button.disabled = choice === "headers" && !headersAvailable;
+      button.setAttribute("aria-pressed", String(choice === activeView));
+    }
+
+    const rows = $("comparison-metrics-rows");
+    if (!available) {
+      for (const side of ["left", "right"]) $(`comparison-metrics-${side}`).textContent = "";
+      rows.replaceChildren();
+      panel.scrollTop = panel.scrollLeft = 0;
+      return;
+    }
+    if (!metrics) return;
+    $("comparison-metrics-left").textContent = $("baseline-title").textContent;
+    $("comparison-metrics-right").textContent = $("selected-title").textContent;
+    const [left, right] = session.exchanges.map(comparisonMetricSide);
+    if (session.exchanges.every(exchange => !exchange.savedDirection)) {
+      rows.replaceChildren(comparisonMetricRow("compareMetricInputSize", left.available, right.available, "bytes"));
+      return;
+    }
+    rows.replaceChildren(
+      comparisonMetricRow("compareMetricStatus", left.status, right.status, "status"),
+      comparisonMetricRow("compareMetricDuration", left.duration, right.duration, "duration"),
+      comparisonMetricRow("compareMetricBodySize", left.bodySize, right.bodySize, "bytes"),
+      comparisonMetricRow("compareMetricAvailableSize", left.available, right.available, "bytes"),
+      comparisonMetricRow("compareMetricRequestSize", left.requestSize, right.requestSize, "bytes"),
+      comparisonMetricRow("compareMetricCoverage", left.coverage, right.coverage, "coverage"),
+    );
+  }
+
   function renderComparison() {
     if (!comparison) return;
     const { exchanges, side, mode, error, origin } = comparison;
     const fromInput = origin === "input";
+    const hasSavedInput = fromInput && exchanges.some(exchange => exchange.savedDirection);
+    const headersOnly = hasSavedInput && comparison.resultView === "headers";
     const draftComparison = origin === "workbench" || origin === "variants";
     const ready = exchanges.length === 2;
     $("comparison-controls").hidden = $("comparison-pair").hidden = !ready;
@@ -1164,19 +1484,22 @@
       const messages = exchanges.map(exchange => exchange[side]);
       const comparable = messages.every(Boolean);
       $("comparison-direction").hidden = Boolean(fromInput);
-      if (comparable && (mode === "words" || mode === "bytes")) view = comparisonDiff(comparison, messages);
+      if (headersOnly) view = comparisonHeaderDiff(comparison);
+      else if (comparable && (mode === "words" || mode === "bytes")) view = comparisonDiff(comparison, messages);
       hasMarks = Boolean(view?.diff?.added || view?.diff?.removed);
       for (const [index, prefix] of ["baseline", "selected"].entries()) {
         const exchange = exchanges[index];
         const message = messages[index];
+        const savedInput = fromInput && exchange.savedDirection;
         const title = exchange.draftLabel ? workbenchDraftLabel(exchange.draftLabel)
-          : fromInput ? tr(exchange.inputSide === "left" ? "compareInputLeft" : "compareInputRight")
+          : savedInput ? tr(savedInput === "response" ? "compareInputSavedResponse" : "compareInputSavedRequest", { id: exchange.id })
+          : fromInput ? tr(prefix === "baseline" ? "compareInputLeft" : "compareInputRight")
           : tr(draftComparison ? "workbenchCompareRecorded" : prefix === "baseline" ? "compareBaselineId" : "compareSelectedId",
             { id: exchange.id });
         $(`${prefix}-title`).textContent = title;
         const target = $(`${prefix}-target`);
-        target.hidden = Boolean(fromInput);
-        target.textContent = target.title = fromInput ? "" : `${literal(exchange.method)} ${literal(exchange.url)}`;
+        target.hidden = fromInput && !savedInput;
+        target.textContent = target.title = target.hidden ? "" : `${literal(exchange.method)} ${literal(exchange.url)}`;
         const provenance = $(`${prefix}-provenance`);
         provenance.hidden = !draftComparison;
         const source = side === "response" ? (message?.requestLabel ? tr("workbenchCompareOutcomeSource", { request: message.requestLabel })
@@ -1184,7 +1507,7 @@
         provenance.textContent = provenance.title = source;
         provenance.hidden ||= !source;
         const timing = $(`${prefix}-time`);
-        timing.hidden = !draftComparison || side !== "response" || !message;
+        timing.hidden = !message || !(draftComparison && side === "response" || savedInput === "response");
         if (!timing.hidden) {
           const duration = message.durationMs ?? exchange.durationMs;
           const status = message.status ?? exchange.status;
@@ -1194,16 +1517,19 @@
             : tr("workbenchCompareTimingUnavailable"));
           timing.textContent = details.join(" · ");
         } else timing.textContent = "";
-        if (mode === "bytes" && message) renderComparisonBody(prefix, message, view?.inputs[index] ?? comparisonBody(message));
+        if (headersOnly) renderComparisonHeaders(prefix, view.inputs[index]);
+        else if (mode === "bytes" && message) renderComparisonBody(prefix, message, view?.inputs[index] ?? comparisonBody(message));
         else renderPreview(prefix, message, mode === "hex" ? "hex" : "raw",
           "workbenchCompareOutcomeUnavailable", message?.archive);
         const pre = $(`${prefix}-message`);
         if (hasMarks) {
           renderComparisonMarks(pre, view.diff.runs, view.body, index === 0 ? "removed" : "added");
           pre.setAttribute("aria-describedby", `comparison-legend ${prefix}-notice`);
-        } else pre.removeAttribute("aria-describedby");
+        } else if (headersOnly && !$(`${prefix}-notice`).hidden) pre.setAttribute("aria-describedby", `${prefix}-notice`);
+        else pre.removeAttribute("aria-describedby");
       }
-      if (!comparable) label = tr("workbenchCompareOutcomeUnavailable");
+      if (headersOnly) label = comparisonHeaderLabel(view);
+      else if (!comparable) label = tr("workbenchCompareOutcomeUnavailable");
       else if (view) label = comparisonDiffLabel(view, fromInput);
       else {
         const [left, right] = messages;
@@ -1213,10 +1539,11 @@
       for (const button of $("comparison-controls").querySelectorAll("button")) {
         const selected = button.dataset.comparisonMode ?? button.dataset.comparisonSide;
         button.setAttribute("aria-pressed", String(selected === mode || selected === side));
-        button.hidden = Boolean(fromInput && (selected === "raw" || selected === "hex"));
-        button.disabled = Boolean(fromInput && selected === "words" && messages.some(message => message.wordText === null));
+        button.hidden = fromInput && !hasSavedInput && (selected === "raw" || selected === "hex");
+        button.disabled = fromInput && selected === "words"
+          && messages.some(message => !message || comparisonWordData(message, true) === null);
         if (selected === "bytes") {
-          const labelKey = fromInput ? "compareInputBytes" : "compareBodyBytes";
+          const labelKey = fromInput && !hasSavedInput ? "compareInputBytes" : "compareBodyBytes";
           if (button.dataset.i18n !== labelKey) {
             button.dataset.i18n = labelKey;
             button.textContent = tr(labelKey);
@@ -1231,6 +1558,7 @@
       else delete status.dataset[key];
     }
     if (status.textContent !== label) status.textContent = label;
+    renderComparisonResultView(comparison);
   }
 
   function mirrorComparisonScroll(source) {
@@ -1251,6 +1579,7 @@
     if (!comparison) return;
     const { origin } = comparison;
     comparison = null;
+    renderComparisonResultView(null);
     const status = $("comparison-status");
     status.textContent = "";
     for (const key of ["removed", "added", "coarse"]) delete status.dataset[key];
@@ -1271,7 +1600,11 @@
     }
     syncControls();
     if (origin === "input") {
-      if (takeFocus && comparisonInput.open) $("comparison-input-run").focus({ preventScroll: true });
+      if (takeFocus && comparisonInput.open) {
+        const run = $("comparison-input-run");
+        const control = run.disabled ? comparisonInputFocus("left") : run;
+        (control.disabled ? $("workspace-title") : control).focus({ preventScroll: true });
+      }
       return;
     }
     if (origin === "variants" && variants.open) {
@@ -5264,6 +5597,9 @@
     $("request-workbench").disabled = changingProject || pendingAnnotation !== null || !active.message?.request;
     for (const side of sideNames) {
       $(`${side}-decoder`).disabled = changingProject || pendingAnnotation !== null || !active.message?.[side];
+      const sourceMenu = $(`${side}-compare-source`);
+      sourceMenu.hidden = locked || !active.message?.[side];
+      if (sourceMenu.hidden || comparisonInput.open) sourceMenu.open = false;
     }
     for (const button of rowButtons.values()) button.disabled = rowsLocked;
     for (const entry of resources.visible) entry.button.disabled = Boolean(pendingAnnotation);
@@ -7104,6 +7440,24 @@
   });
   for (const side of sideNames) {
     $(`${side}-decoder`).addEventListener("click", event => decodeMessageBody(side, event.currentTarget));
+    const sourceMenu = $(`${side}-compare-source`);
+    sourceMenu.addEventListener("click", event => {
+      const target = event.target.closest("button[data-compare-slot]");
+      const exchange = current().message;
+      if (!target || !sourceMenu.open || sourceMenu.hidden || $("workspace-comparer").disabled
+          || !validProjectId(exchange?.id) || !exchange[side]) return;
+      const row = shownRows().find(candidate => candidate.id === exchange.id);
+      sourceMenu.open = false;
+      openStandaloneTool("comparer");
+      setComparerRecordedInput(target.dataset.compareSlot, exchange, side, row?.durationMs);
+    });
+    sourceMenu.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || !sourceMenu.open) return;
+      event.preventDefault();
+      event.stopPropagation();
+      sourceMenu.open = false;
+      sourceMenu.querySelector("summary").focus();
+    });
   }
   $("compare-set-baseline").addEventListener("click", () => {
     if ($("compare-set-baseline").disabled) return;
@@ -7113,14 +7467,37 @@
   });
   $("compare-open").addEventListener("click", () => void openComparison());
   $("compare-back").addEventListener("click", () => closeComparison());
+  $("comparison-swap").addEventListener("click", () => {
+    if (comparison?.origin !== "input" || comparison.exchanges.length !== 2) return;
+    comparison.exchanges.reverse();
+    comparison.diffs.clear();
+    comparison.mirroredScroll.clear();
+    renderComparison();
+    for (const prefix of ["baseline", "selected"]) {
+      const pane = $(`${prefix}-message`);
+      pane.scrollTop = pane.scrollLeft = 0;
+    }
+  });
   $("comparison-controls").addEventListener("click", event => {
     const choice = event.target.closest("button");
-    if (!choice || !comparison) return;
+    if (!choice || choice.disabled || choice.closest("[hidden]") || !comparison) return;
     const { comparisonSide, comparisonMode } = choice.dataset;
     if (comparisonSide) comparison.side = comparisonSide;
     if (comparisonMode) comparison.mode = comparisonMode;
     comparison.mirroredScroll.clear();
     renderComparison();
+  });
+  $("comparison-result-views").addEventListener("click", event => {
+    const button = event.target.closest("button[data-comparison-result-view]");
+    if (!button || button.disabled || comparison?.origin !== "input" || comparison.exchanges.length !== 2) return;
+    const previous = comparison.resultView ?? "differences";
+    const next = button.dataset.comparisonResultView;
+    if (previous === next) return;
+    comparison.resultView = next;
+    if (previous === "headers" || next === "headers") {
+      comparison.mirroredScroll.clear();
+      renderComparison();
+    } else renderComparisonResultView(comparison);
   });
   $("comparison-sync").addEventListener("change", event => {
     if (!comparison) return;

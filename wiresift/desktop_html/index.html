@@ -260,52 +260,91 @@
         <button id="comparison-input-run" type="submit" data-i18n="compareOpen">Compare</button>
         <button id="comparison-input-clear" type="button" data-i18n="compareInputClear">Clear inputs</button>
         <p id="comparison-input-limit" class="muted" data-i18n="compareInputHint">Up to 4,096 bytes per input.</p>
+        <p id="comparison-input-reading" class="muted" role="status" data-i18n="compareInputReading" hidden>Reading saved messages…</p>
       </div>
       <div class="comparison-input-pair">
         <section class="surface comparison-input-editor" aria-labelledby="comparison-input-left-title">
           <div class="panel-header">
-            <h2 id="comparison-input-left-title"><label for="comparison-input-left" data-i18n="compareInputLeft">Left input</label></h2>
+            <h2 id="comparison-input-left-title" data-i18n="compareInputLeft">Left input</h2>
+            <select id="comparison-input-left-source" data-aria="compareInputLeftSource" aria-label="Left input source">
+              <option value="paste" data-i18n="compareInputPaste">Pasted input</option>
+              <option value="saved" data-i18n="compareInputSaved">Saved exchange</option>
+            </select>
             <label for="comparison-input-left-format" class="sr-only" data-i18n="compareInputLeftFormat">Left input format</label>
             <select id="comparison-input-left-format">
               <option value="text" data-i18n="decoderText">UTF-8 text</option>
               <option value="hex" data-i18n="decoderHexBytes">Hex bytes</option>
             </select>
           </div>
-          <textarea id="comparison-input-left" aria-describedby="comparison-input-limit comparison-input-left-error"
+          <textarea id="comparison-input-left" aria-labelledby="comparison-input-left-title"
+                    aria-describedby="comparison-input-limit comparison-input-left-error"
                     spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+          <div id="comparison-input-left-saved" class="comparison-input-saved" hidden>
+            <label for="comparison-input-left-record" data-i18n="compareInputHistoryRecord">HTTP history exchange</label>
+            <select id="comparison-input-left-record" aria-describedby="comparison-input-left-availability comparison-input-left-error"></select>
+            <label for="comparison-input-left-direction" data-i18n="compareInputDirection">Message</label>
+            <select id="comparison-input-left-direction">
+              <option value="request" data-i18n="request">Request</option>
+              <option value="response" data-i18n="response">Response</option>
+            </select>
+            <p id="comparison-input-left-availability" class="muted" role="status" hidden></p>
+          </div>
           <p id="comparison-input-left-error" class="message-notice" role="status" hidden></p>
         </section>
         <section class="surface comparison-input-editor" aria-labelledby="comparison-input-right-title">
           <div class="panel-header">
-            <h2 id="comparison-input-right-title"><label for="comparison-input-right" data-i18n="compareInputRight">Right input</label></h2>
+            <h2 id="comparison-input-right-title" data-i18n="compareInputRight">Right input</h2>
+            <select id="comparison-input-right-source" data-aria="compareInputRightSource" aria-label="Right input source">
+              <option value="paste" data-i18n="compareInputPaste">Pasted input</option>
+              <option value="saved" data-i18n="compareInputSaved">Saved exchange</option>
+            </select>
             <label for="comparison-input-right-format" class="sr-only" data-i18n="compareInputRightFormat">Right input format</label>
             <select id="comparison-input-right-format">
               <option value="text" data-i18n="decoderText">UTF-8 text</option>
               <option value="hex" data-i18n="decoderHexBytes">Hex bytes</option>
             </select>
           </div>
-          <textarea id="comparison-input-right" aria-describedby="comparison-input-limit comparison-input-right-error"
+          <textarea id="comparison-input-right" aria-labelledby="comparison-input-right-title"
+                    aria-describedby="comparison-input-limit comparison-input-right-error"
                     spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+          <div id="comparison-input-right-saved" class="comparison-input-saved" hidden>
+            <label for="comparison-input-right-record" data-i18n="compareInputHistoryRecord">HTTP history exchange</label>
+            <select id="comparison-input-right-record" aria-describedby="comparison-input-right-availability comparison-input-right-error"></select>
+            <label for="comparison-input-right-direction" data-i18n="compareInputDirection">Message</label>
+            <select id="comparison-input-right-direction">
+              <option value="request" data-i18n="request">Request</option>
+              <option value="response" data-i18n="response">Response</option>
+            </select>
+            <p id="comparison-input-right-availability" class="muted" role="status" hidden></p>
+          </div>
           <p id="comparison-input-right-error" class="message-notice" role="status" hidden></p>
         </section>
       </div>
     </form>
     <section id="comparison-panel" class="comparison-panel" aria-labelledby="workspace-title" hidden>
-      <div id="comparison-controls" class="comparison-controls" hidden>
-        <div id="comparison-direction" role="group" data-aria="compareDirection" aria-label="Message direction">
-          <button type="button" data-comparison-side="request" data-i18n="request" aria-pressed="true">Request</button>
-          <button type="button" data-comparison-side="response" data-i18n="response" aria-pressed="false">Response</button>
+      <div class="comparison-toolbar">
+        <div id="comparison-result-views" class="comparison-result-views" role="group" data-aria="compareResultView" aria-label="Comparison result" hidden>
+          <button type="button" data-comparison-result-view="differences" aria-pressed="true" aria-controls="comparison-pair" data-i18n="compareDifferencesView">Differences</button>
+          <button type="button" data-comparison-result-view="headers" aria-pressed="false" aria-controls="comparison-pair" data-i18n="compareHeadersView" disabled>Headers</button>
+          <button type="button" data-comparison-result-view="metrics" aria-pressed="false" aria-controls="comparison-metrics" data-i18n="compareMetricsView">Metrics</button>
+          <button id="comparison-swap" type="button" aria-controls="comparison-pair comparison-metrics" data-i18n="compareSwap">Swap sides</button>
         </div>
-        <div role="group" data-aria="compareFormat" aria-label="Comparison mode">
-          <button type="button" data-comparison-mode="raw" data-i18n="raw" aria-pressed="true">Raw</button>
-          <button type="button" data-comparison-mode="hex" data-i18n="hex" aria-pressed="false">Hex</button>
-          <button type="button" data-comparison-mode="words" data-i18n="compareWords" aria-pressed="false">Words</button>
-          <button type="button" data-comparison-mode="bytes" data-i18n="compareBodyBytes" aria-pressed="false">Body bytes</button>
-        </div>
-        <label class="comparison-sync"><input type="checkbox" id="comparison-sync"><span data-i18n="compareSync">Sync scrolling</span></label>
-        <div id="comparison-legend" class="comparison-legend" hidden>
-          <span data-diff="removed" class="comparison-mark"><span aria-hidden="true">− </span><span data-i18n="compareRemoved">Removed</span></span>
-          <span data-diff="added" class="comparison-mark"><span aria-hidden="true">+ </span><span data-i18n="compareAdded">Added</span></span>
+        <div id="comparison-controls" class="comparison-controls" hidden>
+          <div id="comparison-direction" role="group" data-aria="compareDirection" aria-label="Message direction">
+            <button type="button" data-comparison-side="request" data-i18n="request" aria-pressed="true">Request</button>
+            <button type="button" data-comparison-side="response" data-i18n="response" aria-pressed="false">Response</button>
+          </div>
+          <div id="comparison-format" role="group" data-aria="compareFormat" aria-label="Comparison mode">
+            <button type="button" data-comparison-mode="raw" data-i18n="raw" aria-pressed="true">Raw</button>
+            <button type="button" data-comparison-mode="hex" data-i18n="hex" aria-pressed="false">Hex</button>
+            <button type="button" data-comparison-mode="words" data-i18n="compareWords" aria-pressed="false">Words</button>
+            <button type="button" data-comparison-mode="bytes" data-i18n="compareBodyBytes" aria-pressed="false">Body bytes</button>
+          </div>
+          <label class="comparison-sync"><input type="checkbox" id="comparison-sync"><span data-i18n="compareSync">Sync scrolling</span></label>
+          <div id="comparison-legend" class="comparison-legend" hidden>
+            <span data-diff="removed" class="comparison-mark"><span aria-hidden="true">− </span><span data-i18n="compareRemoved">Removed</span></span>
+            <span data-diff="added" class="comparison-mark"><span aria-hidden="true">+ </span><span data-i18n="compareAdded">Added</span></span>
+          </div>
         </div>
       </div>
       <p id="comparison-status" class="comparison-status" role="status"></p>
@@ -331,6 +370,19 @@
           <p id="selected-notice" class="message-notice" hidden></p>
           <pre id="selected-message" tabindex="0" aria-labelledby="selected-title"></pre>
         </section>
+      </div>
+      <div id="comparison-metrics" class="surface comparison-metrics" tabindex="0" role="region" data-aria="compareMetricsView" aria-label="Metrics" hidden>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col" data-i18n="compareMetricName">Metric</th>
+              <th id="comparison-metrics-left" scope="col"></th>
+              <th id="comparison-metrics-right" scope="col"></th>
+              <th scope="col" data-i18n="compareMetricsDelta">Right − left</th>
+            </tr>
+          </thead>
+          <tbody id="comparison-metrics-rows"></tbody>
+        </table>
       </div>
     </section>
     <section id="workbench-panel" class="workbench-panel" aria-labelledby="workspace-title" hidden>
@@ -1142,6 +1194,13 @@
               <button type="button" data-mode="pretty" data-i18n="pretty" aria-pressed="true" disabled>Pretty</button>
               <button type="button" data-mode="raw" data-i18n="raw" aria-pressed="false" disabled>Raw</button>
               <button type="button" data-mode="hex" data-i18n="hex" aria-pressed="false" disabled>Hex</button>
+              <details id="request-compare-source" class="record-compare" hidden>
+                <summary data-i18n="compareInputSend">Compare…</summary>
+                <div class="record-compare-actions">
+                  <button type="button" data-compare-slot="left" data-i18n="compareInputUseLeft">Use as left input</button>
+                  <button type="button" data-compare-slot="right" data-i18n="compareInputUseRight">Use as right input</button>
+                </div>
+              </details>
             </div>
             <p id="request-notice" class="message-notice" hidden></p>
             <pre id="request-message" tabindex="0" data-aria="request" aria-label="Request"></pre>
@@ -1157,6 +1216,13 @@
               <button type="button" data-mode="pretty" data-i18n="pretty" aria-pressed="true" disabled>Pretty</button>
               <button type="button" data-mode="raw" data-i18n="raw" aria-pressed="false" disabled>Raw</button>
               <button type="button" data-mode="hex" data-i18n="hex" aria-pressed="false" disabled>Hex</button>
+              <details id="response-compare-source" class="record-compare" hidden>
+                <summary data-i18n="compareInputSend">Compare…</summary>
+                <div class="record-compare-actions">
+                  <button type="button" data-compare-slot="left" data-i18n="compareInputUseLeft">Use as left input</button>
+                  <button type="button" data-compare-slot="right" data-i18n="compareInputUseRight">Use as right input</button>
+                </div>
+              </details>
             </div>
             <p id="response-notice" class="message-notice" hidden></p>
             <pre id="response-message" tabindex="0" data-aria="response" aria-label="Response"></pre>

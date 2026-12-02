@@ -125,9 +125,11 @@ Choose **Save Workbench** to store the named tabs, current drafts, and response 
 
 Open **Variants** in the main tool row to browse the offline copies in the current project. Select a row to compare it with its original exchange or open it in Workbench for editing. Returning from either action restores the selected row.
 
-## Compare pasted data
+## Compare saved messages and pasted data
 
-Open **Comparer** from the main tool row. Enter up to 4,096 bytes per side in **UTF-8 text** or **Hex bytes**, then choose **Compare** to open the side-by-side results. Use **Words** for text or **Bytes** for exact differences, including comparisons between text and its hexadecimal representation. **Back to inputs** keeps both fields available for editing. Use **Clear inputs** to empty both fields. The inputs stay in the window and clear when another project opens.
+Open **Comparer** from the main tool row. For each side, paste up to 4,096 bytes of **UTF-8 text** or **Hex bytes**, or choose a saved request or response from the current HTTP history page. In the Proxy or Site map message inspector, **Compare…** fills an explicitly chosen side with the inspected request or response.
+
+**Compare** opens the side-by-side result. **Words** compares displayed text and **Body bytes** compares exact available bytes. **Headers** isolates the recorded header fields in their original order, including repeated fields. **Metrics** shows sizes and recorded response statuses and timings where available. **Swap sides** reverses the results and their deltas. **Back to inputs** keeps the two original source choices available for editing. The window clears the inputs and selections when another project opens.
 
 ## Organize recorded exchanges
 

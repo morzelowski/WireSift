@@ -408,11 +408,17 @@ The Apple Silicon 0.1.40 bundle passed the native project smoke. A separate sign
 
 Variants opens from the global tool row. Its matrix uses the current project's Workbench variants and shows the original exchange ID, method, path and available body size. A selected row opens the original exchange and variant side by side or opens the variant in Workbench. Keyboard navigation follows the selected row even when the table scrolls. Returning from the comparison or using **Back to variants** from Workbench restores that row.
 
-Comparer accepts two local UTF-8 or hexadecimal inputs without a project. It highlights word changes in text and exact byte changes in mixed or binary inputs. The editor identifies malformed hex and oversized inputs, preserves the fields when returning from results and clears them when a different project opens. It handles up to 4,096 bytes per side. Saved exchanges can still be compared directly from HTTP history. A saved-source picker and dedicated metrics view inside Comparer remain open.
+Comparer accepts two local UTF-8 or hexadecimal inputs without a project. It highlights word changes in text and exact byte changes in mixed or binary inputs. The editor identifies malformed hex and oversized inputs, preserves the fields when returning from results and clears them when a different project opens. It handles up to 4,096 bytes per pasted input. Saved exchanges can also be compared directly from HTTP history.
 
 Chromium used the real project helper for ordinary and SQLCipher projects. At 720 × 480 all ten global tools were reachable from the keyboard in all five locales. The tests covered matrix scrolling, read-only original exchange comparison, Workbench return, project switching, blocked variant Send, Unicode boundaries, exact binary comparison and recovery from invalid input. The comparison produced no network requests and preserved each project file.
 
 The Apple Silicon bundle passed the native project smoke. The independent Chromium review also exercised direct Proxy and Target navigation after opening a variant in Workbench.
+
+### Saved messages and metrics in Comparer
+
+Each side can select a request or response from the current HTTP history page or accept pasted input. The message inspector can place its selected request or response into either slot. Choosing both sides of one exchange uses one stamped read. Results retain the source ID and direction, display recorded status and elapsed time where available, and distinguish incomplete previews from complete bodies. The Headers view compares recorded fields in their original order and preserves repeated fields. Metrics show available bytes and comparable size and duration deltas. Swapping the result sides reverses those deltas without changing the configured inputs.
+
+Chromium used the real project helper and ordinary and SQLCipher fixtures at 720 × 480. It verified the inspector shortcut, per-side source selection, repeated headers, mixed inputs, shared exchange reads, metric focus, language labels, unavailable records, and clearing on project change. Existing pasted and Workbench comparisons passed. The probes sent no HTTP requests and left the project bytes unchanged. The Apple Silicon 0.1.44 bundle passed the native project smoke, including its ordinary and encrypted project checks.
 
 ### Global Settings in the HTML workspace
 
