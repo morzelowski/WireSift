@@ -10,6 +10,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 
+from .listener_settings import HTTP_LISTENER_LIMIT
 from .model import Exchange, RelayConnection
 from .native_proxy import NativeProxy
 from .project import PROJECT_ERRORS, Project, ProjectBusyError, closed_project_signature
@@ -18,7 +19,6 @@ from .relay import Relay
 
 HTTP_BATCH_LIMIT = 32
 HTTP_BATCH_WAIT = 0.003
-HTTP_LISTENER_LIMIT = 8
 HTTP_LISTENER_ORIGIN_LIMIT = 128
 _PROJECT_READ_WAIT = 0.25
 _PROJECT_QUERY_BUDGET = 0.05
@@ -34,13 +34,16 @@ class HttpListenerConfig:
     origin: str | None = None
     port: int = 0
     bind_host: str = DEFAULT_HTTP_BIND_HOST
+    same_device_bind: bool = False
 
     def __post_init__(self) -> None:
         _validate_port(self.port)
         if self.origin is not None and (not isinstance(self.origin, str) or len(self.origin) > HTTP_LISTENER_ORIGIN_LIMIT):
             raise ValueError("Enter an HTTP or HTTPS URL for a loopback origin.")
-        host = normalize_bind_host(self.bind_host)
-        _parse_listener_origin(self.origin, host)
+        use_interfaces = self.same_device_bind and self.origin is None
+        host = normalize_bind_host(self.bind_host, allow_ipv4_wildcard=use_interfaces)
+        if not use_interfaces:
+            _parse_listener_origin(self.origin, host)
         object.__setattr__(self, "bind_host", host)
 
 
@@ -68,6 +71,7 @@ class CaptureSession:
         self, path: Path, target: str | None, *, relay: bool = False,
         ca_file: Path | None = None, password: str | None = None, http_engine: str = "python",
         port: int = 0, bind_host: str = DEFAULT_HTTP_BIND_HOST,
+        same_device_bind: bool = False,
         additional_http_listeners: Sequence[HttpListenerConfig] = (),
         project_signature: tuple[int, int, int, int, int] | None = None,
     ):
@@ -94,7 +98,7 @@ class CaptureSession:
         else:
             if len(additional_http_listeners) >= HTTP_LISTENER_LIMIT:
                 raise ValueError(f"HTTP capture supports up to {HTTP_LISTENER_LIMIT} listeners.")
-            configs = (HttpListenerConfig(target, port, bind_host), *additional_http_listeners)
+            configs = (HttpListenerConfig(target, port, bind_host, same_device_bind), *additional_http_listeners)
             fixed_ports = [config.port for config in configs if config.port]
             if len(fixed_ports) != len(set(fixed_ports)):
                 raise ValueError("HTTP capture listeners need distinct fixed ports.")
@@ -132,14 +136,17 @@ class CaptureSession:
             started = False
             verified_writer = self._project_signature is not None
 
-            def write_when_ready() -> None:
+            def listeners_started() -> bool:
                 ready.wait()
-                if started:
+                return started
+
+            def write_when_ready() -> None:
+                if listeners_started():
                     self._write()
 
             try:
                 if verified_writer:
-                    self._start_writer(self._write)
+                    self._start_writer(lambda: self._write(listeners_started=listeners_started))
                     self._writer_started = True
                     if not self._writer_ready.wait(timeout=4):
                         raise ProjectBusyError("The project writer did not become ready")
@@ -344,7 +351,7 @@ class CaptureSession:
         else:
             request.result.set_result(result)
 
-    def _write(self) -> None:
+    def _write(self, *, listeners_started: Callable[[], bool] | None = None) -> None:
         project = None
         try:
             try:
@@ -361,6 +368,9 @@ class CaptureSession:
             finally:
                 self._password = None
                 self._writer_ready.set()
+            # Validate the project before binding and persist exchanges only after all binds succeed.
+            if listeners_started is not None and not listeners_started():
+                return
             while not self._finished.is_set() or not self._pending.empty():
                 if self._project_reads is not None and project is not None:
                     self._serve_project_read(project)

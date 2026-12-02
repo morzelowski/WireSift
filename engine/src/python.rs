@@ -61,10 +61,17 @@ impl Listener {
     #[staticmethod]
     fn from_request(py: Python<'_>, port: u16, bind_host: &str) -> PyResult<Self> {
         let address = bind_address(Some(bind_host), port)?;
-        let (capture, records) = py
-            .detach(|| Capture::start(None, address))
-            .map_err(config_error)?;
-        Ok(Self::with_capture(capture, records))
+        if !address.ip().is_loopback() {
+            return Err(PyOSError::new_err(
+                "Request-selected routing requires a loopback listener",
+            ));
+        }
+        Self::start_request_listener(py, address)
+    }
+
+    #[staticmethod]
+    fn from_local_interfaces(py: Python<'_>, port: u16, bind_host: &str) -> PyResult<Self> {
+        Self::start_request_listener(py, bind_address(Some(bind_host), port)?)
     }
 
     fn receive<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyTuple>>> {
@@ -96,6 +103,13 @@ impl Listener {
 }
 
 impl Listener {
+    fn start_request_listener(py: Python<'_>, address: SocketAddr) -> PyResult<Self> {
+        let (capture, records) = py
+            .detach(|| Capture::start(None, address))
+            .map_err(config_error)?;
+        Ok(Self::with_capture(capture, records))
+    }
+
     fn with_capture(capture: Capture, records: mpsc::Receiver<Exchange>) -> Self {
         Self {
             port: capture.port,

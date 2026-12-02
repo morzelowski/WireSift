@@ -22,12 +22,27 @@ in the licenses directory. The SQLite core is in the public domain.
 https://github.com/openssl/openssl/blob/openssl-3.5.9/LICENSE.txt
 https://www.sqlite.org/copyright.html
 
+The project helper uses PyYAML 6.0.4 and its bundled LibYAML 0.2.6
+for local OpenAPI definitions. Both original MIT licenses are in the
+licenses directory.
+https://pypi.org/project/PyYAML/6.0.4/
+https://github.com/yaml/libyaml/blob/0.2.6/License
+
 With encrypted project support, the helper includes sqlcipher3 0.6.5,
 SQLCipher Community 4.20.0 and statically linked OpenSSL 3.5.9. This
 product includes software developed by Zetetic LLC (https://www.zetetic.net/).
 The original license notices are in the licenses directory.
 https://pypi.org/project/sqlcipher3/0.6.5/
 https://github.com/sqlcipher/sqlcipher/blob/v4.20.0/LICENSE.md
+
+When built with native capture, the helper includes the Rust capture
+engine and its locked dependencies. Their inventory and original license
+notices are installed in licenses/RustCapture.
+
+When included, Chromium is the pinned ungoogled-chromium Windows x64
+portable release. Chromium's license, complete third-party credits and
+payload inventory are installed in licenses/Chromium.
+https://github.com/ungoogled-software/ungoogled-chromium-windows/releases/tag/158.0.8127.88-1.1
 
 PyInstaller 6.22.3 uses GPL 2.0 with a bootloader exception for bundled
 applications and Apache 2.0 for certain files.

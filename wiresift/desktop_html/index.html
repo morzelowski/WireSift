@@ -7,6 +7,8 @@
   <title>WireSift</title>
   <link rel="stylesheet" href="styles.css">
   <script defer src="locales.js"></script>
+  <script defer src="comparison.js"></script>
+  <script defer src="decoder.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body data-theme="dark">
@@ -15,11 +17,15 @@
     <details id="project-menu" class="project-menu">
       <summary id="project-menu-toggle"><span id="project-name" class="project-name" data-i18n="noProject">No project open</span></summary>
       <div class="project-actions">
+        <button id="temporary-project" type="button" data-i18n="openTemporaryProject">Open temporary project</button>
         <button id="new-project" type="button" data-i18n="newProject">New project…</button>
         <button id="open-project" type="button" data-i18n="open">Open project…</button>
+        <button id="copy-project" type="button" data-i18n="projectEncryptedCopy" disabled>Create encrypted copy…</button>
       </div>
     </details>
     <span class="spacer"></span>
+    <button id="command-palette-toggle" type="button" aria-haspopup="dialog" aria-controls="command-palette"
+            aria-keyshortcuts="Control+K Meta+K Control+Shift+P Meta+Shift+P" data-i18n="paletteTitle">Command palette</button>
     <label class="picker"><span data-i18n="theme">Theme</span>
       <select id="theme" data-aria="theme" aria-label="Theme"><option value="dark" data-i18n="dark">Dark violet</option><option value="light" data-i18n="light">Light violet</option><option value="graphite" data-i18n="graphite">Graphite</option></select>
     </label>
@@ -30,19 +36,47 @@
   <nav class="tools" data-aria="workspace" aria-label="Workspace">
     <button id="workspace-target" type="button" class="tool" data-i18n="target">Target</button>
     <button id="workspace-proxy" type="button" class="tool" aria-current="page" data-i18n="proxy">Proxy</button>
+    <button id="workspace-search" type="button" class="tool" data-i18n="projectSearchTitle" aria-controls="project-search-panel">Search</button>
+    <button id="workspace-workbench" type="button" class="tool" data-i18n="workbench" aria-controls="workbench-panel">Workbench</button>
+    <button id="workspace-variants" type="button" class="tool" data-i18n="variantsTitle" aria-controls="variants-panel">Variants</button>
+    <button id="workspace-organizer" type="button" class="tool" data-i18n="organizer" aria-controls="organizer-panel">Organizer</button>
+    <button id="workspace-decoder" type="button" class="tool" data-i18n="decoder" aria-controls="decoder-panel">Decoder</button>
+    <button id="workspace-comparer" type="button" class="tool" data-i18n="comparerTitle" aria-controls="comparison-input-panel comparison-panel">Comparer</button>
+    <button id="workspace-activity" type="button" class="tool" data-i18n="activity" aria-controls="activity-panel">Activity</button>
     <button id="workspace-settings" type="button" class="tool" data-i18n="settings" aria-controls="proxy-settings-panel">Settings</button>
   </nav>
   <main class="workspace" data-view="proxy">
     <header class="subbar">
       <div class="subbar-row">
-        <h1 id="workspace-title" data-i18n="history">HTTP history</h1>
+        <h1 id="workspace-title" tabindex="-1" data-i18n="history">HTTP history</h1>
+        <nav id="target-tabs" class="target-tabs" data-aria="target" aria-label="Target" hidden>
+          <button id="target-site-map" type="button" data-i18n="siteMap" aria-controls="workspace-body" aria-current="page">Site map</button>
+          <button id="target-map-compare" type="button" data-i18n="mapCompareTitle" aria-controls="map-compare-panel">Compare site maps</button>
+          <button id="target-resource-analysis" type="button" data-i18n="resourceAnalysisTitle" aria-controls="resource-analysis-panel" hidden>Resource analysis</button>
+          <button id="target-scope" type="button" data-i18n="scope" aria-controls="scope-panel">Scope</button>
+          <button id="target-api" type="button" data-i18n="apiTitle" aria-controls="api-panel">API definition</button>
+          <button id="target-review" type="button" data-i18n="reviewTitle" aria-controls="review-panel">Passive review</button>
+        </nav>
         <div class="subbar-actions">
           <div id="capture-controls" class="capture-controls" role="group" data-aria="captureTitle" aria-label="Local HTTP capture" hidden>
             <button id="capture-start" type="button" data-i18n="captureStart" disabled>Start capture</button>
             <button id="capture-stop" type="button" data-i18n="captureStop" disabled>Stop capture</button>
+            <div id="browser-controls" class="browser-controls" hidden>
+              <label id="browser-listener-field" hidden>
+                <span class="sr-only" data-i18n="browserListener">Browser listener</span>
+                <select id="browser-listener" disabled></select>
+              </label>
+              <button id="browser-open" type="button" data-i18n="browserOpen" disabled>Open browser</button>
+              <span id="browser-status" class="muted" role="status" hidden></span>
+            </div>
           </div>
           <button id="proxy-settings-toggle" type="button" data-i18n="proxySettings" aria-controls="proxy-settings-panel" aria-expanded="false" hidden>Proxy settings</button>
           <button id="compare-back" type="button" data-i18n="backToHistory" hidden>Back to history</button>
+          <button id="workbench-back" type="button" data-i18n="settingsBackHistory" hidden>Back to HTTP history</button>
+          <button id="organizer-back" type="button" data-i18n="settingsBackHistory" hidden>Back to HTTP history</button>
+          <button id="decoder-back" type="button" data-i18n="settingsBackHistory" hidden>Back to HTTP history</button>
+          <button id="activity-back" type="button" data-i18n="settingsBackHistory" hidden>Back to HTTP history</button>
+          <button id="project-search-back" type="button" data-i18n="projectSearchBack" hidden>Back to workspace</button>
           <button id="settings-back" type="button" data-i18n="settingsBackHistory" hidden>Back to HTTP history</button>
         </div>
       </div>
@@ -55,6 +89,61 @@
         <p id="capture-error" role="alert" hidden></p>
       </div>
     </header>
+    <section id="activity-panel" class="activity-panel" aria-labelledby="workspace-title" hidden>
+      <nav class="target-tabs" data-aria="activity" aria-label="Activity">
+        <button id="activity-recent-tab" type="button" data-i18n="activityRecent" aria-controls="activity-recent" aria-current="page">Recent</button>
+        <button id="activity-diagnostics-tab" type="button" data-i18n="activityDiagnostics" aria-controls="activity-diagnostics">Diagnostics</button>
+      </nav>
+      <div id="activity-recent" class="activity-recent">
+        <section id="activity-capture" class="surface activity-job" aria-labelledby="activity-capture-title" hidden>
+          <h2 id="activity-capture-title" data-i18n="captureTitle">Local HTTP capture</h2>
+          <span id="activity-capture-state" class="listener-state"></span>
+          <p id="activity-capture-counts" class="muted" hidden></p>
+          <p id="activity-capture-warning" class="status-warn" hidden></p>
+        </section>
+        <section class="surface activity-job" aria-labelledby="activity-import-title">
+          <h2 id="activity-import-title" data-i18n="activityHarImport">HAR import</h2>
+          <p id="activity-import-state" role="status"></p>
+        </section>
+        <section class="surface activity-job" aria-labelledby="activity-review-title">
+          <h2 id="activity-review-title" data-i18n="reviewTitle">Passive review</h2>
+          <p id="activity-review-state" role="status"></p>
+        </section>
+      </div>
+      <div id="activity-diagnostics" class="activity-diagnostics" hidden>
+        <div class="activity-filters">
+          <label><span data-i18n="activitySeverity">Severity</span>
+            <select id="activity-severity">
+              <option value="" data-i18n="activityAllSeverities">All levels</option>
+              <option value="info" data-i18n="activityInfo">Information</option>
+              <option value="warning" data-i18n="activityWarning">Warning</option>
+              <option value="error" data-i18n="activityError">Error</option>
+            </select>
+          </label>
+          <label class="search"><span class="sr-only" data-i18n="activitySearch">Search events</span>
+            <input id="activity-search" type="search" maxlength="200" autocomplete="off" data-placeholder="activitySearch" placeholder="Search events">
+          </label>
+          <button id="activity-refresh" type="button" data-i18n="activityRefresh">Refresh</button>
+          <output id="activity-status" class="muted" role="status"></output>
+        </div>
+        <div id="activity-split" class="split activity-split" data-split="activity">
+          <section id="activity-events" class="surface activity-events" data-aria="activityDiagnostics" aria-label="Diagnostics">
+            <div class="table-scroll" id="activity-scroll" tabindex="0" data-aria="activityDiagnostics" aria-label="Diagnostics">
+              <table class="history-table activity-table">
+                <thead><tr><th scope="col" data-i18n="activityTime">Time (UTC)</th><th scope="col" data-i18n="activitySeverity">Severity</th><th scope="col" data-i18n="activityEvent">Event</th></tr></thead>
+                <tbody id="activity-rows"></tbody>
+              </table>
+              <p id="activity-empty" class="empty" hidden></p>
+            </div>
+          </section>
+          <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="activity-events activity-detail" data-aria="activityResize" aria-label="Resize events and details"></div>
+          <aside id="activity-detail" class="surface activity-detail" aria-labelledby="activity-detail-title">
+            <header class="panel-header"><h2 id="activity-detail-title" data-i18n="details">Details</h2></header>
+            <div id="activity-event-details" class="details-content" role="group" aria-labelledby="activity-detail-title" tabindex="0"></div>
+          </aside>
+        </div>
+      </div>
+    </section>
     <section id="proxy-settings-panel" class="proxy-settings-panel" aria-labelledby="workspace-title" tabindex="-1" hidden>
       <nav id="settings-nav" class="surface settings-nav" data-aria="settings" aria-label="Settings">
         <button id="settings-listeners-nav" type="button" class="settings-nav-button" data-i18n="proxyListeners" aria-controls="settings-listeners" hidden>Proxy listeners</button>
@@ -64,10 +153,17 @@
         <section id="settings-listeners" aria-labelledby="settings-listeners-title" hidden>
           <header class="settings-title">
             <h2 id="settings-listeners-title" data-i18n="proxyListeners">Proxy listeners</h2>
-            <p data-i18n="listenerDescription">Choose the loopback address and port for local HTTP capture.</p>
+            <p data-i18n="listenerDescription">Configure HTTP listeners for this computer and start them together.</p>
           </header>
           <section class="surface settings-card" aria-labelledby="listener-list-title">
-            <header class="panel-header"><h3 id="listener-list-title" data-i18n="listenerList">Listeners</h3></header>
+            <header class="panel-header listener-list-header">
+              <h3 id="listener-list-title" data-i18n="listenerList">Listeners</h3>
+              <div class="listener-buttons">
+                <button id="listener-add" type="button" data-i18n="listenerAdd" disabled>Add listener</button>
+                <button id="listener-start-capture" type="button" data-i18n="captureStart" disabled>Start capture</button>
+                <button id="listener-stop-capture" type="button" data-i18n="captureStop" disabled>Stop capture</button>
+              </div>
+            </header>
             <div class="listener-scroll" tabindex="0" aria-labelledby="listener-list-title">
               <table id="proxy-listeners" class="listener-table">
                 <thead><tr>
@@ -79,32 +175,59 @@
                   <th scope="col" data-i18n="status">Status</th>
                   <th scope="col" data-i18n="listenerActions">Actions</th>
                 </tr></thead>
-                <tbody><tr>
-                  <th scope="row"><span data-i18n="localProxy">Local proxy</span><small class="muted listener-compact">HTTP</small></th>
-                  <td><code id="listener-host">127.0.0.1</code></td>
-                  <td><span id="listener-port"></span></td>
-                  <td class="listener-wide">HTTP</td>
-                  <td><code id="listener-endpoint">—</code></td>
-                  <td><span id="listener-state" class="listener-state" data-state="idle"></span></td>
-                  <td><button id="capture-edit" type="button" data-i18n="listenerDone" aria-controls="capture-editor" aria-expanded="true">Done</button></td>
-                </tr></tbody>
+                <tbody id="proxy-listener-rows"></tbody>
               </table>
             </div>
+            <div class="listener-preferences">
+              <label class="scope-checkbox"><input id="listener-auto-start" type="checkbox" disabled>
+                <span data-i18n="listenerAutoStart">Start capture when this project opens</span>
+              </label>
+              <div class="listener-buttons">
+                <button id="listener-save" type="button" data-i18n="listenerSave" disabled>Save listeners</button>
+                <button id="listener-retry" type="button" data-i18n="retry" hidden>Retry</button>
+              </div>
+              <p id="listener-preferences-status" class="muted" role="status" tabindex="-1"></p>
+            </div>
+            <template id="proxy-listener-row">
+              <tr>
+                <th scope="row"><span data-listener="name"></span><small class="muted listener-compact">HTTP</small></th>
+                <td><code data-listener="host"></code></td>
+                <td><span data-listener="port"></span></td>
+                <td class="listener-wide">HTTP</td>
+                <td><code data-listener="endpoint">—</code></td>
+                <td><span data-listener="state" class="listener-state" data-state="idle"></span></td>
+                <td><div class="listener-buttons">
+                  <button type="button" data-listener="edit" aria-controls="capture-editor" aria-expanded="false"></button>
+                  <button type="button" data-listener="remove"></button>
+                </div></td>
+              </tr>
+            </template>
           </section>
           <section id="capture-editor" class="surface settings-card capture-editor" aria-labelledby="capture-title">
             <h3 id="capture-title" data-i18n="listenerEditTitle">Edit listener</h3>
             <div class="capture-settings-fields">
-              <label><span data-i18n="captureInterface">Bind address</span>
-                <select id="capture-host">
-                  <option value="127.0.0.1">127.0.0.1 (IPv4)</option>
-                  <option value="::1">::1 (IPv6)</option>
-                </select>
-              </label>
-              <label><span data-i18n="capturePort">Port</span>
-                <input id="capture-port" type="number" inputmode="numeric" min="0" max="65535" step="1" value="0" aria-describedby="capture-port-hint" aria-errormessage="capture-port-error">
-              </label>
-              <span id="capture-port-hint" class="muted" data-i18n="captureAutomaticPort">0 = automatic</span>
+              <div>
+                <label><span data-i18n="captureInterface">Bind address</span>
+                  <select id="capture-host" aria-controls="capture-custom-host-field" aria-errormessage="capture-host-error">
+                    <option value="127.0.0.1" data-i18n="captureIPv4Loopback">IPv4 loopback (127.0.0.1)</option>
+                    <option value="::1" data-i18n="captureIPv6Loopback">IPv6 loopback (::1)</option>
+                    <option value="0.0.0.0" data-i18n="captureAllIPv4">All IPv4 interfaces (0.0.0.0)</option>
+                    <option value="custom" data-i18n="captureCustomAddress">Specific IP address</option>
+                  </select>
+                </label>
+                <label id="capture-custom-host-field" hidden><span data-i18n="captureIPAddress">IP address</span>
+                  <input id="capture-custom-host" type="text" maxlength="45" autocapitalize="off" autocomplete="off" spellcheck="false" aria-errormessage="capture-host-error">
+                </label>
+              </div>
+              <div>
+                <label><span data-i18n="capturePort">Port</span>
+                  <input id="capture-port" type="number" inputmode="numeric" min="0" max="65535" step="1" value="8080" aria-describedby="capture-port-hint" aria-errormessage="capture-port-error">
+                </label>
+                <span id="capture-port-hint" class="muted" data-i18n="captureAutomaticPort">0 = automatic</span>
+              </div>
             </div>
+            <p id="capture-bind-hint" class="muted" data-i18n="captureWildcardHint" hidden>An IPv4 wildcard binds all IPv4 interfaces. This listener accepts connections from this computer.</p>
+            <p id="capture-host-error" data-i18n="captureInvalidHost" role="alert" hidden>Enter a local IPv4 or IPv6 address without a port or zone.</p>
             <p id="capture-port-error" data-i18n="captureInvalidPort" role="alert" hidden>Enter a whole number from 0 to 65535.</p>
             <p id="capture-settings-locked" class="muted" data-i18n="captureSettingsLocked" hidden>Stop capture to change the interface or port.</p>
           </section>
@@ -114,35 +237,772 @@
           <section class="surface settings-card appearance-card">
             <label for="settings-theme" data-i18n="theme">Theme</label>
             <select id="settings-theme"><option value="dark" data-i18n="dark">Dark violet</option><option value="light" data-i18n="light">Light violet</option><option value="graphite" data-i18n="graphite">Graphite</option></select>
+            <label for="settings-editor-text-size" data-i18n="appearanceEditorTextSize">Editor text size</label>
+            <select id="settings-editor-text-size">
+              <option value="small" data-i18n="appearanceTextSmall">Small</option>
+              <option value="default" data-i18n="appearanceTextDefault" selected>Default</option>
+              <option value="large" data-i18n="appearanceTextLarge">Large</option>
+            </select>
+            <label for="settings-table-density" data-i18n="appearanceTableDensity">Table row spacing</label>
+            <select id="settings-table-density">
+              <option value="compact" data-i18n="appearanceRowsCompact" selected>Compact</option>
+              <option value="comfortable" data-i18n="appearanceRowsComfortable">Comfortable</option>
+            </select>
+            <button id="settings-reading-reset" type="button" data-i18n="appearanceReadingReset">Reset text size and row spacing</button>
+            <button id="settings-layout-reset" type="button" data-i18n="appearanceLayoutReset">Reset panel sizes</button>
+            <p id="settings-layout-status" class="muted" role="status" data-i18n="appearanceLayoutRestored" hidden>Default panel sizes restored.</p>
           </section>
         </section>
       </div>
     </section>
+    <form id="comparison-input-panel" class="comparison-input-panel" aria-labelledby="workspace-title" hidden>
+      <div class="comparison-input-toolbar">
+        <button id="comparison-input-run" type="submit" data-i18n="compareOpen">Compare</button>
+        <button id="comparison-input-clear" type="button" data-i18n="compareInputClear">Clear inputs</button>
+        <p id="comparison-input-limit" class="muted" data-i18n="compareInputHint">Up to 4,096 bytes per input.</p>
+      </div>
+      <div class="comparison-input-pair">
+        <section class="surface comparison-input-editor" aria-labelledby="comparison-input-left-title">
+          <div class="panel-header">
+            <h2 id="comparison-input-left-title"><label for="comparison-input-left" data-i18n="compareInputLeft">Left input</label></h2>
+            <label for="comparison-input-left-format" class="sr-only" data-i18n="compareInputLeftFormat">Left input format</label>
+            <select id="comparison-input-left-format">
+              <option value="text" data-i18n="decoderText">UTF-8 text</option>
+              <option value="hex" data-i18n="decoderHexBytes">Hex bytes</option>
+            </select>
+          </div>
+          <textarea id="comparison-input-left" aria-describedby="comparison-input-limit comparison-input-left-error"
+                    spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+          <p id="comparison-input-left-error" class="message-notice" role="status" hidden></p>
+        </section>
+        <section class="surface comparison-input-editor" aria-labelledby="comparison-input-right-title">
+          <div class="panel-header">
+            <h2 id="comparison-input-right-title"><label for="comparison-input-right" data-i18n="compareInputRight">Right input</label></h2>
+            <label for="comparison-input-right-format" class="sr-only" data-i18n="compareInputRightFormat">Right input format</label>
+            <select id="comparison-input-right-format">
+              <option value="text" data-i18n="decoderText">UTF-8 text</option>
+              <option value="hex" data-i18n="decoderHexBytes">Hex bytes</option>
+            </select>
+          </div>
+          <textarea id="comparison-input-right" aria-describedby="comparison-input-limit comparison-input-right-error"
+                    spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+          <p id="comparison-input-right-error" class="message-notice" role="status" hidden></p>
+        </section>
+      </div>
+    </form>
     <section id="comparison-panel" class="comparison-panel" aria-labelledby="workspace-title" hidden>
       <div id="comparison-controls" class="comparison-controls" hidden>
-        <div role="group" data-aria="compareDirection" aria-label="Message direction">
+        <div id="comparison-direction" role="group" data-aria="compareDirection" aria-label="Message direction">
           <button type="button" data-comparison-side="request" data-i18n="request" aria-pressed="true">Request</button>
           <button type="button" data-comparison-side="response" data-i18n="response" aria-pressed="false">Response</button>
         </div>
-        <div role="group" data-aria="compareFormat" aria-label="Preview format">
+        <div role="group" data-aria="compareFormat" aria-label="Comparison mode">
           <button type="button" data-comparison-mode="raw" data-i18n="raw" aria-pressed="true">Raw</button>
           <button type="button" data-comparison-mode="hex" data-i18n="hex" aria-pressed="false">Hex</button>
+          <button type="button" data-comparison-mode="words" data-i18n="compareWords" aria-pressed="false">Words</button>
+          <button type="button" data-comparison-mode="bytes" data-i18n="compareBodyBytes" aria-pressed="false">Body bytes</button>
+        </div>
+        <label class="comparison-sync"><input type="checkbox" id="comparison-sync"><span data-i18n="compareSync">Sync scrolling</span></label>
+        <div id="comparison-legend" class="comparison-legend" hidden>
+          <span data-diff="removed" class="comparison-mark"><span aria-hidden="true">− </span><span data-i18n="compareRemoved">Removed</span></span>
+          <span data-diff="added" class="comparison-mark"><span aria-hidden="true">+ </span><span data-i18n="compareAdded">Added</span></span>
         </div>
       </div>
       <p id="comparison-status" class="comparison-status" role="status"></p>
       <div id="comparison-pair" class="split editors" hidden>
         <section id="baseline-panel" class="surface editor comparison-editor" aria-labelledby="baseline-title">
-          <div class="panel-header"><h2 id="baseline-title"></h2><span id="baseline-size" class="muted"></span></div>
+          <div class="panel-header">
+            <h2 id="baseline-title"></h2><span id="baseline-size" class="muted"></span>
+            <span id="baseline-time" class="comparison-time muted" hidden></span>
+          </div>
           <p id="baseline-target" class="comparison-target muted"></p>
+          <p id="baseline-provenance" class="comparison-target muted" hidden></p>
           <p id="baseline-notice" class="message-notice" hidden></p>
           <pre id="baseline-message" tabindex="0" aria-labelledby="baseline-title"></pre>
         </section>
         <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="baseline-panel" data-aria="compareResize" aria-label="Resize comparison panes"></div>
         <section class="surface editor comparison-editor" aria-labelledby="selected-title">
-          <div class="panel-header"><h2 id="selected-title"></h2><span id="selected-size" class="muted"></span></div>
+          <div class="panel-header">
+            <h2 id="selected-title"></h2><span id="selected-size" class="muted"></span>
+            <span id="selected-time" class="comparison-time muted" hidden></span>
+          </div>
           <p id="selected-target" class="comparison-target muted"></p>
+          <p id="selected-provenance" class="comparison-target muted" hidden></p>
           <p id="selected-notice" class="message-notice" hidden></p>
           <pre id="selected-message" tabindex="0" aria-labelledby="selected-title"></pre>
+        </section>
+      </div>
+    </section>
+    <section id="workbench-panel" class="workbench-panel" aria-labelledby="workspace-title" hidden>
+      <div class="workbench-storage">
+        <button id="workbench-save" type="button" data-i18n="workbenchSave" aria-keyshortcuts="Control+S Meta+S" disabled>Save Workbench</button>
+        <button id="workbench-retry-load" type="button" data-i18n="workbenchRetryLoad" hidden>Retry loading</button>
+        <span id="workbench-storage-status" role="status" class="muted"></span>
+      </div>
+      <div id="workbench-tabbar" class="workbench-tabbar" hidden>
+        <div id="workbench-tabs" role="group" data-aria="workbenchDrafts" aria-label="Request drafts"></div>
+        <form id="workbench-naming" class="workbench-naming">
+          <label for="workbench-name" class="sr-only" data-i18n="workbenchName">Draft name</label>
+          <input id="workbench-name" type="text" maxlength="64" autocomplete="off" data-placeholder="workbenchName" placeholder="Draft name">
+          <button id="workbench-rename" type="submit" data-i18n="workbenchRename">Rename</button>
+          <button id="workbench-close" type="button" data-i18n="workbenchClose">Close draft</button>
+        </form>
+        <div id="workbench-compare-actions" class="workbench-compare-actions" hidden>
+          <button id="workbench-duplicate" type="button" data-i18n="workbenchDuplicate" disabled>Duplicate draft</button>
+          <label for="workbench-compare-target" data-i18n="workbenchCompareWith">Compare with</label>
+          <select id="workbench-compare-target" disabled>
+            <option value="" data-i18n="workbenchCompareChoose">Choose an item</option>
+          </select>
+          <button id="workbench-compare-open" type="button" aria-controls="comparison-panel" data-i18n="compareOpen" disabled>Compare</button>
+        </div>
+      </div>
+      <p id="workbench-empty" class="empty" data-i18n="workbenchEmpty" tabindex="-1">Open a captured request in Workbench from its inspector.</p>
+      <div id="workbench-draft" class="workbench-draft" hidden>
+        <div class="workbench-controls">
+          <label><span data-i18n="workbenchDestination">Local destination</span>
+            <input id="workbench-origin" type="text" maxlength="32" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="workbench-origin-hint">
+          </label>
+          <div class="workbench-send-actions">
+            <button id="workbench-send" type="button" data-i18n="workbenchSend">Send</button>
+            <button id="workbench-cancel" type="button" data-i18n="workbenchCancel" hidden>Cancel request</button>
+          </div>
+          <p id="workbench-origin-hint" class="muted" data-i18n="workbenchOriginHint">Use an HTTP address with 127.0.0.1 or [::1] and a port.</p>
+        </div>
+        <div id="workbench-pair" class="split editors">
+          <section id="workbench-request" class="surface editor decoder-editor" aria-labelledby="workbench-request-title">
+            <div class="panel-header"><h2 id="workbench-request-title" data-i18n="request">Request</h2></div>
+            <div class="workbench-fields">
+              <label><span data-i18n="method">Method</span>
+                <select id="workbench-method">
+                  <option value="" data-i18n="workbenchSelectMethod">Choose method</option>
+                  <option>GET</option><option>HEAD</option><option>POST</option><option>PUT</option>
+                  <option>PATCH</option><option>DELETE</option><option>OPTIONS</option>
+                </select>
+              </label>
+              <label><span data-i18n="path">Path</span>
+                <input id="workbench-path" type="text" maxlength="2048" spellcheck="false" autocapitalize="off" autocomplete="off">
+              </label>
+              <label class="workbench-type"><span data-i18n="workbenchContentType">Content-Type (optional)</span>
+                <input id="workbench-content-type" type="text" maxlength="128" spellcheck="false" autocapitalize="off" autocomplete="off">
+              </label>
+            </div>
+            <p class="message-notice" data-i18n="workbenchSourceHint">Captured headers and URL query are excluded. Review the body before sending.</p>
+            <div class="panel-header workbench-body-tools">
+              <label for="workbench-request-body" data-i18n="workbenchBody">Body</label>
+              <span class="spacer"></span>
+              <select id="workbench-request-format" data-aria="decoderInputFormat" aria-label="Input format">
+                <option value="text" data-i18n="decoderText">UTF-8 text</option>
+                <option value="hex" data-i18n="decoderHexBytes">Hex bytes</option>
+              </select>
+              <button id="workbench-replace-body" type="button" data-i18n="workbenchReplaceBody">Clear body</button>
+            </div>
+            <p id="workbench-request-notice" class="message-notice" role="status" hidden></p>
+            <textarea id="workbench-request-body" maxlength="12288" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="workbench-request-notice"></textarea>
+          </section>
+          <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="workbench-request" data-aria="workbenchResize" aria-label="Resize request and response panels"></div>
+          <section id="workbench-response" class="surface editor decoder-editor" aria-labelledby="workbench-response-title">
+            <div class="panel-header">
+              <h2 id="workbench-response-title" data-i18n="response">Response</h2>
+              <span class="spacer"></span>
+              <span id="workbench-response-format" class="muted"></span>
+            </div>
+            <div id="workbench-history" class="workbench-history" role="group" data-aria="workbenchHistory" aria-label="Send history" hidden>
+              <button id="workbench-history-prev" type="button" data-i18n="workbenchHistoryPrev">Previous</button>
+              <span id="workbench-history-position" role="status" class="muted"></span>
+              <button id="workbench-history-next" type="button" data-i18n="workbenchHistoryNext">Next</button>
+              <button id="workbench-history-restore" type="button" data-i18n="workbenchRestore">Restore to editor</button>
+            </div>
+            <p id="workbench-response-empty" class="empty" data-i18n="workbenchResponseEmpty">The response appears after you send the draft.</p>
+            <p id="workbench-response-request" class="message-notice" hidden><span id="workbench-history-request"></span></p>
+            <pre id="workbench-response-head" class="workbench-response-head" tabindex="0" data-aria="responseHeaders" aria-label="Response headers" hidden></pre>
+            <p id="workbench-response-notice" class="message-notice" role="status" hidden></p>
+            <textarea id="workbench-response-body" readonly spellcheck="false" data-aria="workbenchResponseBody" aria-label="Response body" hidden></textarea>
+          </section>
+        </div>
+        <p id="workbench-status" class="workbench-status" role="status"></p>
+      </div>
+    </section>
+    <section id="variants-panel" class="variants-panel" aria-labelledby="workspace-title" hidden>
+      <div class="variants-toolbar">
+        <p id="variants-status" class="variants-status muted" role="status" tabindex="-1"></p>
+        <button id="variants-load-retry" type="button" data-i18n="workbenchRetryLoad" hidden>Retry loading</button>
+        <div id="variants-actions" class="variants-actions" hidden>
+          <button id="variants-open-workbench" type="button" aria-controls="workbench-panel" data-i18n="workbenchOpen" disabled>Open in Workbench</button>
+          <button id="variants-compare" type="button" aria-controls="comparison-panel" data-i18n="variantsCompareOriginal" disabled>Compare with original</button>
+        </div>
+      </div>
+      <div id="variants-table-scroll" class="table-scroll variants-table-scroll" hidden>
+        <table class="history-table variants-table" data-aria="variantsTitle" aria-label="Variants">
+          <thead>
+            <tr>
+              <th scope="col" data-i18n="variantsName">Variant</th>
+              <th scope="col" data-i18n="variantsSource">Captured exchange</th>
+              <th scope="col" data-i18n="method">Method</th>
+              <th scope="col" data-i18n="path">Path</th>
+              <th scope="col" data-i18n="workbenchBody">Body</th>
+            </tr>
+          </thead>
+          <tbody id="variants-list"></tbody>
+        </table>
+      </div>
+    </section>
+    <form id="decoder-panel" class="decoder-panel" aria-labelledby="workspace-title" hidden>
+      <div class="decoder-top">
+        <div class="decoder-controls">
+          <label class="decoder-codec-picker"><span data-i18n="decoderCodec">Encoding</span>
+            <select id="decoder-codec" aria-describedby="decoder-status">
+              <option value="percent" data-i18n="decoderPercent">URL encoding</option>
+              <option value="base64">Base64</option>
+              <option value="base64url">Base64url</option>
+              <option value="hex" data-i18n="hex">Hex</option>
+              <option value="html" data-i18n="decoderHtml">HTML entities</option>
+              <option value="binary" data-i18n="decoderBinary">Binary</option>
+              <option value="octal" data-i18n="decoderOctal">Octal</option>
+              <option value="gzip">GZIP</option>
+            </select>
+          </label>
+          <label><span class="sr-only" data-i18n="decoderDirection">Direction</span>
+            <select id="decoder-direction">
+              <option value="decode" data-i18n="decoderDecode">Decode</option>
+              <option value="encode" data-i18n="decoderEncode">Encode</option>
+            </select>
+          </label>
+          <label class="decoder-selection">
+            <input id="decoder-selection-only" type="checkbox">
+            <span data-i18n="decoderSelectionOnly">Selection only</span>
+          </label>
+          <button id="decoder-run" type="submit" data-i18n="decoderRun">Apply</button>
+          <button id="decoder-clear" type="button" data-i18n="decoderClear">Clear</button>
+          <button id="decoder-history-toggle" type="button" aria-expanded="false" aria-controls="decoder-history" data-i18n="decoderHistory">Step history</button>
+        </div>
+        <section id="decoder-history" class="surface decoder-history" aria-labelledby="decoder-history-title" hidden>
+          <h2 id="decoder-history-title" class="sr-only" data-i18n="decoderHistory">Step history</h2>
+          <div class="decoder-history-steps">
+            <p id="decoder-history-empty" class="muted" data-i18n="decoderHistoryEmpty">No steps yet.</p>
+            <ol id="decoder-step-list" role="list"></ol>
+          </div>
+          <button id="decoder-history-clear" type="button" data-i18n="decoderHistoryClear" disabled>Clear step history</button>
+        </section>
+      </div>
+      <div id="decoder-pair" class="split editors">
+        <section id="decoder-input-panel" class="surface editor decoder-editor" aria-labelledby="decoder-input-label">
+          <div class="panel-header">
+            <label id="decoder-input-label" for="decoder-input" data-i18n="decoderInput">Input</label>
+            <span class="spacer"></span>
+            <select id="decoder-format" data-aria="decoderInputFormat" aria-label="Input format">
+              <option value="text" data-i18n="decoderText">UTF-8 text</option>
+              <option value="hex" data-i18n="decoderHexBytes">Hex bytes</option>
+            </select>
+          </div>
+          <p id="decoder-source" class="message-notice" role="status" hidden></p>
+          <textarea id="decoder-input" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="decoder-source decoder-status"></textarea>
+        </section>
+        <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="decoder-input-panel" data-aria="decoderResize" aria-label="Resize Decoder panes"></div>
+        <section class="surface editor decoder-editor" aria-labelledby="decoder-output-label">
+          <div class="panel-header">
+            <label id="decoder-output-label" for="decoder-output" data-i18n="decoderOutput">Result</label>
+            <span id="decoder-output-format" class="muted"></span>
+            <span class="spacer"></span>
+            <button id="decoder-reuse" type="button" data-i18n="decoderReuse" disabled>Use as input</button>
+          </div>
+          <textarea id="decoder-output" readonly spellcheck="false" aria-describedby="decoder-output-format"></textarea>
+        </section>
+      </div>
+      <p id="decoder-status" role="status"></p>
+    </form>
+    <section id="organizer-panel" class="organizer-panel" aria-labelledby="workspace-title" hidden>
+      <div class="organizer-storage">
+        <button id="organizer-save" type="button" data-i18n="organizerSave" aria-keyshortcuts="Control+S Meta+S" disabled>Save Organizer</button>
+        <button id="organizer-retry" type="button" data-i18n="retry" hidden>Retry</button>
+        <span id="organizer-storage-status" class="muted" role="status"></span>
+      </div>
+      <div id="organizer-workspace" class="split organizer-workspace">
+        <aside id="organizer-collections-panel" class="surface organizer-collections-panel" aria-labelledby="organizer-collections-title">
+          <header class="panel-header"><h2 id="organizer-collections-title" data-i18n="organizerCollections">Collections</h2></header>
+          <div id="organizer-collections" role="group" aria-labelledby="organizer-collections-title"></div>
+          <form id="organizer-collection-form" class="organizer-collection-form">
+            <label for="organizer-collection-name" data-i18n="organizerCollectionName">Collection name</label>
+            <input id="organizer-collection-name" type="text" autocomplete="off" maxlength="160" disabled>
+            <div class="organizer-actions">
+              <button id="organizer-add-collection" type="submit" data-i18n="organizerNewCollection" disabled>New collection</button>
+              <button id="organizer-rename-collection" type="button" data-i18n="workbenchRename" disabled>Rename</button>
+            </div>
+          </form>
+        </aside>
+        <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="organizer-collections-panel" data-aria="organizerResizeCollections" aria-label="Resize collections"></div>
+        <div id="organizer-main" class="split organizer-main">
+          <section id="organizer-list" class="surface organizer-list" aria-labelledby="organizer-list-title">
+            <header class="panel-header"><h2 id="organizer-list-title" data-i18n="organizerInbox">Inbox</h2><span id="organizer-list-count" class="muted"></span></header>
+            <div class="organizer-items-scroll" tabindex="0" aria-labelledby="organizer-list-title">
+              <table class="organizer-table">
+                <thead><tr><th scope="col" data-i18n="organizerExchange">Exchange</th><th scope="col" data-i18n="url">URL</th>
+                  <th scope="col" data-i18n="organizerItemStatus">Item status</th></tr></thead>
+                <tbody id="organizer-items"></tbody>
+              </table>
+              <p id="organizer-empty" class="empty" data-i18n="organizerEmpty">Add a recorded exchange to Organizer to get started.</p>
+            </div>
+          </section>
+          <div class="splitter" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="organizer-list" data-aria="organizerResizeItems" aria-label="Resize organizer list and preview"></div>
+          <section id="organizer-inspection" class="organizer-inspection" aria-label="Organized exchange" data-aria="organizerRecord">
+            <div id="organizer-item-controls" class="surface organizer-item-controls" hidden>
+              <div class="organizer-item-fields">
+                <label><span data-i18n="organizerItemStatus">Item status</span><select id="organizer-item-status" disabled>
+                  <option value="new" data-i18n="organizerNewStatus">New</option>
+                  <option value="review" data-i18n="organizerReviewStatus">In review</option>
+                  <option value="done" data-i18n="organizerDoneStatus">Done</option>
+                </select></label>
+                <label class="organizer-note-field"><span data-i18n="annotationNote">Note</span><textarea id="organizer-item-note" rows="2" maxlength="8192" spellcheck="false" disabled></textarea></label>
+              </div>
+              <div class="organizer-actions">
+                <label class="organizer-destination"><span data-i18n="organizerDestination">Destination</span><select id="organizer-destination" disabled></select></label>
+                <button id="organizer-move" type="button" data-i18n="organizerMove" disabled>Move</button>
+                <button id="organizer-copy" type="button" data-i18n="organizerCopy" disabled>Copy</button>
+                <button id="organizer-remove-item" type="button" data-i18n="organizerRemoveItem" disabled>Remove item</button>
+              </div>
+            </div>
+            <div id="organizer-pair" class="split editors">
+              <section id="organizer-request-panel" class="surface editor" aria-labelledby="organizer-request-title">
+                <header class="panel-header"><h2 id="organizer-request-title" data-i18n="request">Request</h2><span id="organizer-request-size" class="muted"></span></header>
+                <div class="message-modes" data-organizer-side="request" role="group" data-aria="requestMode" aria-label="Request display mode">
+                  <button type="button" data-organizer-mode="raw" data-i18n="raw" aria-pressed="true" disabled>Raw</button>
+                  <button type="button" data-organizer-mode="hex" data-i18n="hex" aria-pressed="false" disabled>Hex</button>
+                </div>
+                <p id="organizer-request-notice" class="message-notice" hidden></p>
+                <pre id="organizer-request-message" tabindex="0" aria-labelledby="organizer-request-title"></pre>
+              </section>
+              <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="organizer-request-panel" data-aria="workbenchResize" aria-label="Resize request and response panels"></div>
+              <section class="surface editor" aria-labelledby="organizer-response-title">
+                <header class="panel-header"><h2 id="organizer-response-title" data-i18n="response">Response</h2><span id="organizer-response-size" class="muted"></span></header>
+                <div class="message-modes" data-organizer-side="response" role="group" data-aria="responseMode" aria-label="Response display mode">
+                  <button type="button" data-organizer-mode="raw" data-i18n="raw" aria-pressed="true" disabled>Raw</button>
+                  <button type="button" data-organizer-mode="hex" data-i18n="hex" aria-pressed="false" disabled>Hex</button>
+                </div>
+                <p id="organizer-response-notice" class="message-notice" hidden></p>
+                <pre id="organizer-response-message" tabindex="0" aria-labelledby="organizer-response-title"></pre>
+              </section>
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+    <section id="scope-panel" class="scope-panel" aria-labelledby="workspace-title" hidden>
+      <div class="scope-toolbar">
+        <button id="scope-save" type="button" data-i18n="scopeSave" aria-keyshortcuts="Control+S Meta+S" disabled>Save scope</button>
+        <button id="scope-retry" type="button" data-i18n="retry" hidden>Retry</button>
+        <span id="scope-status" role="status" class="muted"></span>
+      </div>
+      <p class="scope-description muted" data-i18n="scopeDescription">Include rules select recorded addresses. Exclude rules take precedence. Scope filters change what you see in the Site map and HTTP history.</p>
+      <form id="scope-editor" class="surface scope-editor" aria-labelledby="scope-editor-title">
+        <h2 id="scope-editor-title" data-i18n="scopeRule">Scope rule</h2>
+        <fieldset id="scope-fields" disabled>
+          <label><span data-i18n="scopeKind">Rule</span>
+            <select id="scope-kind"><option value="include" data-i18n="scopeInclude">Include</option><option value="exclude" data-i18n="scopeExclude">Exclude</option></select>
+          </label>
+          <label class="scope-prefix-field"><span data-i18n="scopePrefix">URL prefix</span>
+            <input id="scope-prefix" type="text" autocomplete="off" spellcheck="false" maxlength="1024" aria-describedby="scope-prefix-hint">
+          </label>
+          <p id="scope-prefix-hint" class="muted" data-i18n="scopePrefixHint">Use a host or an HTTP(S) URL. Add a path to match its prefix.</p>
+          <label class="scope-checkbox"><input id="scope-enabled" type="checkbox" checked><span data-i18n="scopeEnabled">Enabled</span></label>
+          <label class="scope-checkbox"><input id="scope-subdomains" type="checkbox"><span data-i18n="scopeSubdomains">Include subdomains</span></label>
+          <div class="scope-editor-actions">
+            <button id="scope-apply" type="submit" data-i18n="scopeAdd">Add rule</button>
+            <button id="scope-cancel" type="button" data-i18n="scopeCancelEdit" hidden>Cancel edit</button>
+          </div>
+        </fieldset>
+      </form>
+      <section class="surface scope-list" aria-labelledby="scope-rules-title">
+        <header class="panel-header"><h2 id="scope-rules-title" data-i18n="scopeRules">Scope rules</h2></header>
+        <div class="scope-table-scroll">
+          <table class="scope-table">
+            <thead><tr>
+              <th scope="col" data-i18n="scopeEnabled">Enabled</th>
+              <th scope="col" data-i18n="scopeKind">Rule</th>
+              <th scope="col" data-i18n="scopePrefix">URL prefix</th>
+              <th scope="col" data-i18n="scopeSubdomainsColumn">Subdomains</th>
+              <th scope="col" data-i18n="listenerActions">Actions</th>
+            </tr></thead>
+            <tbody id="scope-rules"></tbody>
+          </table>
+        </div>
+        <p id="scope-empty" class="empty" data-i18n="scopeNoRules">No scope rules.</p>
+      </section>
+    </section>
+    <section id="api-panel" class="api-panel" aria-label="API definition" data-aria="apiTitle" hidden>
+      <form id="api-form" class="surface api-form">
+        <label><span data-i18n="apiOrigin">Observed origin</span>
+          <input id="api-origin" type="text" list="api-origins" maxlength="1024" spellcheck="false"
+            autocomplete="off" placeholder="https://api.example.test" aria-describedby="api-origin-hint">
+        </label>
+        <datalist id="api-origins"></datalist>
+        <label><span data-i18n="apiPrefix">Deployment path</span>
+          <input id="api-prefix" type="text" maxlength="1024" spellcheck="false"
+            autocomplete="off" placeholder="/v1" aria-describedby="api-origin-hint">
+        </label>
+        <div class="api-actions">
+          <button id="api-choose" type="button" data-i18n="apiChoose" disabled>Choose definition…</button>
+          <button id="api-compare" type="submit" data-i18n="apiCompare" disabled>Compare again</button>
+        </div>
+        <p id="api-origin-hint" class="muted" data-i18n="apiHint">Leave the origin empty to review declared routes. Leave the deployment path empty to use the definition's applicable base path.</p>
+        <p id="api-status" role="status"></p>
+      </form>
+      <div id="api-results" class="surface api-results" hidden>
+        <header class="panel-header">
+          <h2 id="api-file"></h2>
+          <span id="api-context" class="muted"></span>
+        </header>
+        <div id="api-scroll" class="table-scroll" tabindex="0" aria-labelledby="api-file">
+          <table class="history-table api-table">
+            <thead><tr>
+              <th scope="col" data-i18n="method">Method</th><th scope="col" data-i18n="path">Path</th>
+              <th scope="col" data-i18n="apiCoverage">Coverage</th><th scope="col" data-i18n="apiOccurrences">Observations</th>
+              <th scope="col" data-i18n="organizerExchange">Exchange</th>
+            </tr></thead>
+            <tbody id="api-rows"></tbody>
+          </table>
+          <p id="api-empty" class="empty" data-i18n="apiEmpty" hidden>No routes to show.</p>
+        </div>
+      </div>
+      <section id="api-record" class="surface api-record" aria-labelledby="api-record-title" hidden>
+        <header class="panel-header">
+          <h2 id="api-record-title"></h2><span class="spacer"></span>
+          <button id="api-record-close" type="button" data-i18n="hideDetails">Hide details</button>
+        </header>
+        <p id="api-record-error" class="message-notice" role="status" hidden></p>
+        <div class="api-record-panes">
+          <section class="editor" aria-labelledby="api-request-heading">
+            <header class="panel-header">
+              <h3 id="api-request-heading" data-i18n="request">Request</h3><span id="api-request-size" class="muted"></span>
+            </header>
+            <p id="api-request-notice" class="message-notice" hidden></p>
+            <pre id="api-request-message" tabindex="0" aria-labelledby="api-request-heading"></pre>
+          </section>
+          <section class="editor" aria-labelledby="api-response-heading">
+            <header class="panel-header">
+              <h3 id="api-response-heading" data-i18n="response">Response</h3><span id="api-response-size" class="muted"></span>
+            </header>
+            <p id="api-response-notice" class="message-notice" hidden></p>
+            <pre id="api-response-message" tabindex="0" aria-labelledby="api-response-heading"></pre>
+          </section>
+        </div>
+      </section>
+    </section>
+    <section id="review-panel" class="review-panel" data-aria="reviewTitle" aria-label="Passive review" hidden>
+      <div class="review-tools surface">
+        <label class="scope-checkbox"><input id="review-scope-only" type="checkbox"><span data-i18n="scopeOnly">In scope only</span></label>
+        <button id="review-run" type="button" data-i18n="reviewRun">Run review</button>
+        <label class="review-filter"><span data-i18n="reviewCheck">Check</span>
+          <select id="review-filter">
+            <option value="" data-i18n="reviewAllChecks">All checks</option>
+            <option value="cookie_secure_missing" data-i18n="reviewCookieSecure">Cookie missing Secure</option>
+            <option value="cookie_samesite_none_insecure" data-i18n="reviewSameSite">SameSite=None without Secure</option>
+            <option value="hsts_missing" data-i18n="reviewHsts">HSTS header absent</option>
+            <option value="nosniff_missing" data-i18n="reviewNosniff">Content type protection header absent</option>
+          </select>
+        </label>
+        <button id="review-report-open" type="button" data-i18n="reviewReportOpen" aria-controls="review-report-panel"
+          aria-expanded="false" disabled>Preview report</button>
+        <p id="review-status" class="muted" role="status"></p>
+        <p id="review-coverage" class="muted" hidden></p>
+      </div>
+      <div id="review-split" class="split review-split" data-split="passive-review">
+        <section class="surface review-findings" id="review-findings" data-aria="reviewFindings" aria-label="Observations">
+          <div class="table-scroll" id="review-scroll" tabindex="0" data-aria="reviewFindings" aria-label="Observations">
+            <table class="history-table review-table">
+              <thead><tr><th scope="col" data-i18n="reviewObservation">Observation</th><th scope="col" data-i18n="reviewExchange">Exchange</th><th scope="col" data-i18n="historySource">Source</th></tr></thead>
+              <tbody id="review-rows"></tbody>
+            </table>
+            <p id="review-empty" class="empty" hidden></p>
+          </div>
+        </section>
+        <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="review-findings review-details" data-aria="reviewResize" aria-label="Resize observations and details"></div>
+        <aside id="review-details" class="surface review-details" aria-labelledby="review-detail-title">
+          <header class="panel-header"><h2 id="review-detail-title" data-i18n="details">Details</h2></header>
+          <div class="details-content review-detail-body">
+            <p id="review-remediation"></p>
+            <dl id="review-detail-facts" class="review-detail-facts" hidden>
+              <dt data-i18n="reviewCheckCode">Check code</dt><dd id="review-rule-code"></dd>
+              <dt data-i18n="activityCount">Count</dt><dd id="review-occurrences"></dd>
+            </dl>
+            <button id="review-open-exchange" type="button" data-i18n="reviewViewExchange" aria-controls="review-record" hidden>View saved exchange</button>
+          </div>
+        </aside>
+      </div>
+      <section id="review-record" class="surface api-record" aria-labelledby="review-record-title" hidden>
+        <header class="panel-header">
+          <h2 id="review-record-title"></h2><span class="spacer"></span>
+          <button id="review-record-close" type="button" data-i18n="hideDetails">Hide details</button>
+        </header>
+        <p id="review-record-error" class="message-notice" role="status" hidden></p>
+        <div class="api-record-panes">
+          <section class="editor" aria-labelledby="review-request-heading">
+            <header class="panel-header"><h3 id="review-request-heading" data-i18n="request">Request</h3><span id="review-request-size" class="muted"></span></header>
+            <p id="review-request-notice" class="message-notice" hidden></p>
+            <pre id="review-request-message" tabindex="0" aria-labelledby="review-request-heading"></pre>
+          </section>
+          <section class="editor" aria-labelledby="review-response-heading">
+            <header class="panel-header"><h3 id="review-response-heading" data-i18n="response">Response</h3><span id="review-response-size" class="muted"></span></header>
+            <p id="review-response-notice" class="message-notice" hidden></p>
+            <pre id="review-response-message" tabindex="0" aria-labelledby="review-response-heading"></pre>
+          </section>
+        </div>
+      </section>
+      <section id="review-report-panel" class="surface review-report" aria-labelledby="review-report-title" hidden>
+        <div class="panel-header">
+          <h2 id="review-report-title" data-i18n="reviewReportTitle">Review report</h2><span class="spacer"></span>
+          <button id="review-report-close" type="button" data-i18n="reviewReportClose">Back to observations</button>
+        </div>
+        <div class="review-report-actions">
+          <label><span data-i18n="reviewReportInclude">Include</span>
+            <select id="review-report-mode">
+              <option value="visible" data-i18n="reviewReportVisible">Visible observations</option>
+              <option value="selected" data-i18n="reviewReportSelected">Selected observation</option>
+            </select>
+          </label>
+          <button id="review-report-save" type="button" data-i18n="reviewReportSave" disabled>Save JSON…</button>
+          <button id="review-report-retry" type="button" data-i18n="retry" hidden>Retry</button>
+          <p id="review-report-status" class="muted" role="status"></p>
+        </div>
+        <pre id="review-report-document" tabindex="0" data-aria="reviewReportJson" aria-label="JSON preview" hidden></pre>
+      </section>
+    </section>
+    <section id="map-compare-panel" class="map-compare-panel" data-aria="mapCompareTitle" aria-label="Compare site maps" hidden>
+      <div class="surface map-compare-controls">
+        <div class="map-compare-actions">
+          <button id="map-compare-pin" type="button" data-i18n="compareSetBaseline" disabled>Set baseline</button>
+          <button id="map-compare-run" type="button" data-i18n="mapCompareRun" aria-controls="map-compare-results" disabled>Compare current project</button>
+          <button id="map-compare-clear" type="button" data-i18n="mapCompareClear" disabled>Clear baseline</button>
+          <button id="map-compare-back" type="button" data-i18n="mapCompareBack">Back to site map</button>
+        </div>
+        <p class="muted map-compare-description" data-i18n="mapCompareDescription">Set a baseline, then open another project or compare again after recording more exchanges. WireSift compares previously saved observations.</p>
+        <dl class="map-compare-snapshots">
+          <div>
+            <dt data-i18n="mapCompareBaseline">Baseline</dt>
+            <dd id="map-compare-baseline">—</dd>
+          </div>
+          <div>
+            <dt data-i18n="mapCompareCurrent">Current</dt>
+            <dd id="map-compare-current">—</dd>
+          </div>
+        </dl>
+        <p id="map-compare-status" class="muted" role="status"></p>
+      </div>
+      <section id="map-compare-results" class="surface map-compare-results" data-aria="mapCompareTitle" aria-label="Compare site maps" hidden>
+        <div class="map-compare-results-tools">
+          <label><span data-i18n="mapCompareResultFilter">Show results</span>
+            <select id="map-compare-filter">
+              <option value="all" data-i18n="mapCompareAll">All results</option>
+              <option value="added" data-i18n="mapCompareAdded">Added</option>
+              <option value="removed" data-i18n="mapCompareRemoved">Removed</option>
+              <option value="changed" data-i18n="mapCompareChanged">Status changed</option>
+              <option value="unchanged" data-i18n="mapCompareUnchanged">Unchanged</option>
+              <option value="unconfirmed" data-i18n="mapCompareUnconfirmed">Unconfirmed</option>
+            </select>
+          </label>
+          <div class="map-compare-pages">
+            <span id="map-compare-page" class="muted"></span>
+            <button id="map-compare-prev" type="button" data-i18n="mapComparePrevious" aria-controls="map-compare-rows" disabled>Previous page</button>
+            <button id="map-compare-next" type="button" data-i18n="mapCompareNext" aria-controls="map-compare-rows" disabled>Next page</button>
+          </div>
+        </div>
+        <div class="table-scroll" id="map-compare-scroll" tabindex="0" data-aria="mapCompareTitle" aria-label="Compare site maps">
+          <table class="history-table map-compare-table">
+            <thead><tr>
+              <th scope="col" data-i18n="mapCompareChange">Change</th>
+              <th scope="col" data-i18n="method">Method</th>
+              <th scope="col" data-i18n="mapCompareResource">Resource</th>
+              <th scope="col" data-i18n="mapCompareBaseline">Baseline</th>
+              <th scope="col" data-i18n="mapCompareCurrent">Current</th>
+            </tr></thead>
+            <tbody id="map-compare-rows"></tbody>
+          </table>
+          <p id="map-compare-empty" class="empty" hidden></p>
+        </div>
+      </section>
+      <section id="map-compare-record" class="surface map-compare-record" aria-labelledby="map-compare-record-title" hidden>
+        <header class="panel-header">
+          <h2 id="map-compare-record-title" data-i18n="mapCompareObservation">Observed exchanges</h2>
+          <span class="spacer"></span>
+          <button id="map-compare-open-record" type="button" data-i18n="mapCompareOpenRecord"
+            aria-controls="map-compare-record-request map-compare-record-response" hidden>Inspect current exchange</button>
+          <button id="map-compare-close-record" type="button" data-i18n="mapCompareCloseRecord">Close result details</button>
+        </header>
+        <p id="map-compare-record-info" role="status"></p>
+        <div class="map-compare-record-panes">
+          <section class="editor" aria-labelledby="map-compare-record-request-title">
+            <header class="panel-header"><h3 id="map-compare-record-request-title" data-i18n="request">Request</h3></header>
+            <pre id="map-compare-record-request" tabindex="0" aria-labelledby="map-compare-record-request-title" hidden></pre>
+          </section>
+          <section class="editor" aria-labelledby="map-compare-record-response-title">
+            <header class="panel-header"><h3 id="map-compare-record-response-title" data-i18n="response">Response</h3></header>
+            <pre id="map-compare-record-response" tabindex="0" aria-labelledby="map-compare-record-response-title" hidden></pre>
+          </section>
+        </div>
+      </section>
+    </section>
+    <section id="resource-analysis-panel" class="resource-analysis-panel api-panel" aria-label="Resource analysis"
+      data-aria="resourceAnalysisTitle" hidden>
+      <header class="surface resource-analysis-toolbar">
+        <div class="resource-analysis-branch">
+          <h2 id="resource-analysis-title"></h2>
+          <p id="resource-analysis-status" class="muted" role="status"></p>
+          <details id="resource-analysis-branches" class="resource-analysis-branches" hidden>
+            <summary data-i18n="resourceBranchList">Selected branches</summary>
+            <ul id="resource-analysis-branch-list"></ul>
+          </details>
+        </div>
+        <div id="resource-analysis-actions" class="resource-analysis-actions">
+          <label for="resource-analysis-view" data-i18n="resourceAnalysisShow">Show</label>
+          <select id="resource-analysis-view" disabled>
+            <option value="parameters" data-i18n="resourceAnalysisParameters">Parameters</option>
+            <option value="with" data-i18n="resourceAnalysisWith">URLs with parameters</option>
+            <option value="without" data-i18n="resourceAnalysisWithout">URLs without parameters</option>
+            <option value="unknown" data-i18n="resourceAnalysisUnknown">URLs with incomplete data</option>
+          </select>
+          <button id="resource-report-open" type="button" data-i18n="reviewReportOpen"
+            aria-controls="resource-report-panel" aria-expanded="false" disabled>Preview report</button>
+          <button id="resource-analysis-retry" type="button" data-i18n="retry" hidden>Retry</button>
+          <button id="resource-analysis-back" type="button" data-i18n="settingsBackTarget">Back to site map</button>
+        </div>
+      </header>
+      <section id="resource-report-panel" class="surface review-report" aria-labelledby="resource-report-title" hidden>
+        <header class="panel-header">
+          <h2 id="resource-report-title" data-i18n="resourceReportTitle">Resource analysis report</h2><span class="spacer"></span>
+          <button id="resource-report-back" type="button" data-i18n="resourceReportBack">Back to analysis</button>
+        </header>
+        <div class="review-report-actions">
+          <label for="resource-report-format" data-i18n="evidenceFormat">Format</label>
+          <select id="resource-report-format">
+            <option value="html">HTML</option>
+            <option value="json">JSON</option>
+          </select>
+          <button id="resource-report-save" type="button" data-i18n="evidenceSave" disabled>Save as…</button>
+          <button id="resource-report-retry" type="button" data-i18n="retry" hidden>Retry</button>
+          <p id="resource-report-status" class="muted" role="status"></p>
+        </div>
+        <pre id="resource-report-document" tabindex="0" data-aria="resourceReportSource" aria-label="Report source" hidden></pre>
+      </section>
+      <div id="resource-analysis-layout" class="split resource-analysis-layout">
+        <section id="resource-analysis-results" class="surface resource-analysis-results" aria-label="Results" data-aria="projectSearchResults" hidden>
+          <div id="resource-analysis-scroll" class="table-scroll" tabindex="0" aria-label="Results" data-aria="projectSearchResults">
+            <table class="history-table resource-analysis-table" id="resource-analysis-parameters">
+              <thead><tr>
+                <th scope="col" data-i18n="resourceAnalysisParameter">Parameter</th>
+                <th scope="col" data-i18n="resourceAnalysisLocation">Location</th>
+                <th scope="col" data-i18n="url">URL</th>
+              </tr></thead>
+              <tbody id="resource-analysis-parameter-rows"></tbody>
+            </table>
+            <table class="history-table resource-analysis-table" id="resource-analysis-urls" hidden>
+            <thead><tr><th scope="col" id="resource-analysis-url-heading" data-i18n="path">Path</th></tr></thead>
+              <tbody id="resource-analysis-url-rows"></tbody>
+            </table>
+            <p id="resource-analysis-empty" class="empty" data-i18n="resourceAnalysisEmpty" hidden>No results to display.</p>
+          </div>
+          <section id="resource-analysis-examples" class="resource-analysis-examples" aria-labelledby="resource-analysis-examples-title" hidden>
+            <h3 id="resource-analysis-examples-title" data-i18n="resourceAnalysisExamples">Recorded examples</h3>
+            <ul id="resource-analysis-example-rows"></ul>
+          </section>
+        </section>
+        <div id="resource-analysis-divider" class="splitter" role="separator" tabindex="0" aria-orientation="horizontal"
+          aria-controls="resource-analysis-results" data-aria="projectSearchResize" aria-label="Resize results and messages" hidden></div>
+        <section id="resource-analysis-record" class="surface api-record" aria-labelledby="resource-analysis-record-title" hidden>
+          <header class="panel-header">
+            <h2 id="resource-analysis-record-title"></h2><span class="spacer"></span>
+            <button id="resource-analysis-record-close" type="button" data-i18n="hideDetails">Hide details</button>
+          </header>
+          <p id="resource-analysis-record-error" class="message-notice" role="status" hidden></p>
+          <div id="resource-analysis-pair" class="split editors resource-analysis-pair">
+            <section id="resource-analysis-request-panel" class="editor" aria-labelledby="resource-analysis-request-heading">
+              <header class="panel-header">
+                <h3 id="resource-analysis-request-heading" data-i18n="request">Request</h3>
+                <span id="resource-analysis-request-size" class="muted"></span>
+              </header>
+              <p id="resource-analysis-request-notice" class="message-notice" hidden></p>
+              <pre id="resource-analysis-request-message" tabindex="0" aria-labelledby="resource-analysis-request-heading"></pre>
+            </section>
+            <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="resource-analysis-request-panel"
+              data-aria="resizePair" aria-label="Resize request and response"></div>
+            <section class="editor" aria-labelledby="resource-analysis-response-heading">
+              <header class="panel-header">
+                <h3 id="resource-analysis-response-heading" data-i18n="response">Response</h3>
+                <span id="resource-analysis-response-size" class="muted"></span>
+              </header>
+              <p id="resource-analysis-response-notice" class="message-notice" hidden></p>
+              <pre id="resource-analysis-response-message" tabindex="0" aria-labelledby="resource-analysis-response-heading"></pre>
+            </section>
+          </div>
+        </section>
+      </div>
+    </section>
+    <section id="project-search-panel" class="project-search-panel" aria-labelledby="workspace-title" hidden>
+      <form id="project-search-form" class="surface project-search-tools">
+        <label class="project-search-query"><span data-i18n="projectSearchText">Text to find</span>
+          <input id="project-search-query" type="search" maxlength="256" autocomplete="off" spellcheck="false">
+        </label>
+        <label><span data-i18n="projectSearchLocation">Search in</span>
+          <select id="project-search-location">
+            <option value="all" data-i18n="projectSearchAll">All fields</option>
+            <option value="requestHeaders" data-i18n="requestHeaders">Request headers</option>
+            <option value="requestBody" data-i18n="projectSearchRequestBody">Request body</option>
+            <option value="responseHeaders" data-i18n="responseHeaders">Response headers</option>
+            <option value="responseBody" data-i18n="projectSearchResponseBody">Response body</option>
+            <option value="notes" data-i18n="annotationNote">Note</option>
+          </select>
+        </label>
+        <label class="scope-checkbox"><input id="project-search-case" type="checkbox">
+          <span data-i18n="projectSearchCase">Match case</span>
+        </label>
+        <label class="scope-checkbox"><input id="project-search-scope" type="checkbox"><span data-i18n="scopeOnly">In scope only</span></label>
+        <button id="project-search-run" type="submit" data-i18n="projectSearchTitle" disabled>Search</button>
+        <button id="project-search-cancel" type="button" data-i18n="projectSearchCancel" hidden>Cancel</button>
+        <p id="project-search-status" class="muted" role="status"></p>
+      </form>
+      <div id="project-search-layout" class="split project-search-layout">
+        <div id="project-search-results" class="surface api-results" hidden>
+          <header class="panel-header">
+            <h2 id="project-search-results-title" data-i18n="projectSearchResults">Results</h2>
+            <span class="spacer"></span>
+            <button id="project-search-prev" type="button" data-i18n="newer" disabled>Newer</button>
+            <button id="project-search-next" type="button" data-i18n="projectSearchNext" disabled>Search older</button>
+          </header>
+          <div id="project-search-scroll" class="table-scroll" tabindex="0" aria-labelledby="project-search-results-title">
+            <table class="history-table project-search-table">
+              <thead><tr>
+                <th scope="col" data-i18n="method">Method</th><th scope="col">URL</th>
+                <th scope="col" data-i18n="status">Status</th><th scope="col" data-i18n="projectSearchFields">Matching fields</th>
+              </tr></thead>
+              <tbody id="project-search-rows"></tbody>
+            </table>
+            <p id="project-search-empty" class="empty" data-i18n="projectSearchNoResults" hidden>No matches in these saved exchanges.</p>
+          </div>
+        </div>
+        <div id="project-search-results-divider" class="splitter" role="separator" tabindex="0" aria-orientation="horizontal"
+          aria-controls="project-search-results" data-aria="projectSearchResize" aria-label="Resize results and messages" hidden></div>
+        <section id="project-search-record" class="surface api-record" aria-labelledby="project-search-record-title" hidden>
+          <header class="panel-header">
+            <h2 id="project-search-record-title"></h2><span class="spacer"></span>
+            <button id="project-search-record-close" type="button" data-i18n="hideDetails">Hide details</button>
+          </header>
+          <p id="project-search-record-error" class="message-notice" role="status" hidden></p>
+          <p id="project-search-record-note" class="message-notice project-search-record-note" tabindex="0" hidden></p>
+          <div id="project-search-pair" class="split editors project-search-pair">
+            <section id="project-search-request-panel" class="editor" aria-labelledby="project-search-request-heading">
+              <header class="panel-header">
+                <h3 id="project-search-request-heading" data-i18n="request">Request</h3><span id="project-search-request-size" class="muted"></span>
+              </header>
+              <p id="project-search-request-notice" class="message-notice" hidden></p>
+              <pre id="project-search-request-message" tabindex="0" aria-labelledby="project-search-request-heading"></pre>
+            </section>
+            <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="project-search-request-panel"
+              data-aria="resizePair" aria-label="Resize request and response"></div>
+            <section class="editor" aria-labelledby="project-search-response-heading">
+              <header class="panel-header">
+                <h3 id="project-search-response-heading" data-i18n="response">Response</h3><span id="project-search-response-size" class="muted"></span>
+              </header>
+              <p id="project-search-response-notice" class="message-notice" hidden></p>
+              <pre id="project-search-response-message" tabindex="0" aria-labelledby="project-search-response-heading"></pre>
+            </section>
+          </div>
         </section>
       </div>
     </section>
@@ -153,16 +1013,86 @@
       <label id="resource-search-label" class="search" hidden><span class="sr-only" data-i18n="resourceSearch">Filter observed resources</span>
         <input id="resource-search" type="search" autocomplete="off" maxlength="200" data-placeholder="resourceSearch" placeholder="Filter observed resources" disabled>
       </label>
+      <label id="history-scope-filter" class="scope-checkbox"><input id="history-scope-only" type="checkbox" disabled><span data-i18n="scopeOnly">In scope only</span></label>
+      <button id="history-filters-toggle" type="button" data-i18n="historyFilters" data-history-only
+        aria-controls="history-filter-panel" aria-expanded="false" disabled>Filters…</button>
+      <button id="history-filters-enabled" type="button" data-i18n="historyFiltersOn" data-history-only
+        aria-pressed="true" disabled>Filters on</button>
+      <button id="har-open" type="button" data-i18n="harOpen" data-history-only aria-controls="har-panel" aria-expanded="false" disabled>Import HAR…</button>
+      <label id="resource-scope-filter" class="scope-checkbox" hidden><input id="resource-scope-only" type="checkbox" disabled><span data-i18n="scopeOnly">In scope only</span></label>
+      <button id="scope-include-resource" type="button" data-i18n="scopeIncludeResource" hidden disabled>Include selected resource</button>
+      <button id="resource-branch-mode" type="button" data-i18n="resourceBranchSelect" aria-pressed="false"
+        aria-controls="resource-branch-selection resource-tree" hidden disabled>Select branches</button>
+      <button id="resource-analyze" type="button" data-i18n="resourceAnalyzeBranch" aria-controls="resource-analysis-panel" hidden disabled>Analyze branch</button>
       <div id="comparison-actions" class="comparison-actions" hidden>
         <button id="compare-set-baseline" type="button" data-i18n="compareSetBaseline" disabled>Set baseline</button>
         <button id="compare-open" type="button" data-i18n="compareOpen" aria-controls="comparison-panel" disabled>Compare</button>
         <span id="compare-baseline" role="status" class="muted" hidden></span>
       </div>
       <span class="spacer"></span>
+      <details id="history-columns" class="history-columns" data-history-only>
+        <summary id="history-columns-toggle" data-i18n="historyColumns">Columns</summary>
+        <fieldset class="history-columns-panel">
+          <legend class="sr-only" data-i18n="historyColumnsVisible">Visible columns</legend>
+          <label class="scope-checkbox"><input type="checkbox" value="host" checked><span data-i18n="host">Host</span></label>
+          <label class="scope-checkbox"><input type="checkbox" value="method" checked><span data-i18n="method">Method</span></label>
+          <label class="scope-checkbox"><input type="checkbox" value="status" checked><span data-i18n="status">Status</span></label>
+          <label class="scope-checkbox"><input type="checkbox" value="length" checked><span data-i18n="length">Length</span></label>
+          <label class="scope-checkbox"><input type="checkbox" value="duration" checked><span data-i18n="duration">Duration</span></label>
+          <label class="scope-checkbox"><input type="checkbox" value="time" checked><span data-i18n="time">Time</span></label>
+          <label class="scope-checkbox"><input type="checkbox" value="bookmark" checked><span data-i18n="bookmark">Bookmark</span></label>
+          <label class="scope-checkbox"><input type="checkbox" value="source" checked><span data-i18n="historySource">Source</span></label>
+          <button id="history-columns-reset" type="button" data-i18n="historyColumnsReset">Reset columns</button>
+        </fieldset>
+      </details>
       <output id="page-count" class="muted"></output>
       <button id="show-latest-history" type="button" data-i18n="showLatestHistory" aria-controls="history" hidden>Show latest entries</button>
       <button id="newer" type="button" data-i18n="newer" disabled>Newer</button>
       <button id="older" type="button" data-i18n="older" disabled>Older</button>
+      <section id="resource-branch-selection" class="resource-branch-selection surface" data-aria="resourceBranchList"
+        aria-label="Selected branches" hidden>
+        <p id="resource-branch-status" class="muted" role="status"></p>
+        <ul id="resource-branch-options" aria-label="Selected branches" data-aria="resourceBranchList"></ul>
+        <button id="resource-branch-clear" type="button" data-i18n="resourceBranchClear" hidden>Clear selection</button>
+      </section>
+      <section id="history-filter-panel" class="history-filter-panel surface" data-history-only
+        aria-label="HTTP history filters" data-aria="historyFilterPanel" hidden>
+        <div class="history-filter-criteria">
+          <label><span data-i18n="historyStatusClass">Status</span>
+            <select id="history-status-class">
+              <option value="" data-i18n="historyAnyStatus">Any status</option>
+              <option value="1">1xx</option><option value="2">2xx</option><option value="3">3xx</option>
+              <option value="4">4xx</option><option value="5">5xx</option>
+            </select>
+          </label>
+          <label><span data-i18n="historySource">Source</span>
+            <select id="history-source">
+              <option value="" data-i18n="historyAnySource">Any source</option>
+              <option value="recorded" data-i18n="historyProxySource">Proxy</option>
+              <option value="har" data-i18n="historyHarSource">HAR import</option>
+            </select>
+          </label>
+          <label class="scope-checkbox"><input id="history-bookmarked-only" type="checkbox">
+            <span data-i18n="historyBookmarkedOnly">Bookmarks only</span></label>
+          <button id="history-filter-reset" type="button" data-i18n="historyFilterReset">Reset filters</button>
+        </div>
+        <div class="history-filter-presets">
+          <label><span data-i18n="historySavedFilters">Saved filters</span>
+            <select id="history-saved-filter"></select>
+          </label>
+          <button id="history-filter-apply" type="button" data-i18n="historyFilterApply" disabled>Apply</button>
+          <button id="history-filter-delete" type="button" data-i18n="historyFilterDelete" disabled>Remove</button>
+          <button id="history-filter-retry" type="button" data-i18n="retry" hidden>Retry</button>
+        </div>
+        <form id="history-filter-save-form" class="history-filter-presets">
+          <label><span data-i18n="historyFilterName">Filter name</span>
+            <input id="history-filter-name" type="text" maxlength="160" autocomplete="off">
+          </label>
+          <button id="history-filter-save" type="submit" data-i18n="historyFilterSave" disabled>Save current filter</button>
+        </form>
+        <p id="history-filter-status" role="status"></p>
+        <p class="muted history-filter-hint" data-i18n="historyFilterHint">Saved filters keep search, status and bookmarks. Source and scope are set separately.</p>
+      </section>
     </div>
     <div id="workspace-body" class="split workspace-body">
       <aside id="resources-panel" class="surface resources" aria-labelledby="resources-title" hidden>
@@ -183,10 +1113,16 @@
         <div class="table-scroll" id="history-scroll" tabindex="0" data-aria="history" aria-label="HTTP history">
           <table id="history" class="history-table">
             <thead><tr>
-              <th scope="col">#</th><th scope="col" data-i18n="host">Host</th><th scope="col" data-i18n="method">Method</th>
-              <th scope="col" data-i18n="path">Path</th><th scope="col" data-i18n="status">Status</th>
-              <th scope="col" data-history-only data-i18n="length">Length</th><th scope="col" data-history-only data-i18n="duration">Duration</th><th scope="col" data-history-only data-i18n="time">Time</th>
-              <th scope="col" data-history-only data-i18n="bookmark">Bookmark</th>
+              <th scope="col">#</th>
+              <th scope="col" data-history-column="host" data-i18n="host">Host</th>
+              <th scope="col" data-history-column="method" data-i18n="method">Method</th>
+              <th scope="col" data-i18n="path">Path</th>
+              <th scope="col" data-history-column="status" data-i18n="status">Status</th>
+              <th scope="col" data-history-column="length" data-history-only data-i18n="length">Length</th>
+              <th scope="col" data-history-column="duration" data-history-only data-i18n="duration">Duration</th>
+              <th scope="col" data-history-column="time" data-history-only data-i18n="time">Time</th>
+              <th scope="col" data-history-column="bookmark" data-history-only data-i18n="bookmark">Bookmark</th>
+              <th scope="col" class="history-source" data-history-column="source" data-history-only data-i18n="historySource">Source</th>
             </tr></thead>
             <tbody id="history-rows"></tbody>
           </table>
@@ -197,7 +1133,11 @@
       <div id="message-area" class="split detail-split" data-split="details">
         <div id="message-pair" class="split editors" data-split="messages">
           <section id="request-panel" class="surface editor" aria-labelledby="request-title">
-            <div class="panel-header"><h2 id="request-title" data-i18n="request">Request</h2><span class="spacer"></span><span id="request-size" class="muted"></span></div>
+            <div class="panel-header"><h2 id="request-title" data-i18n="request">Request</h2><span class="spacer"></span><span id="request-size" class="muted"></span>
+              <button id="request-organizer" type="button" class="send-decoder" data-i18n="organizerAdd" aria-controls="organizer-panel" disabled>Add to Organizer</button>
+              <button id="request-workbench" type="button" class="send-decoder" data-i18n="workbenchOpen" aria-controls="workbench-panel" disabled>Open in Workbench</button>
+              <button id="request-decoder" type="button" class="send-decoder" data-i18n="decoderSend" aria-controls="decoder-panel" disabled>Decode body</button>
+            </div>
             <div class="message-modes" data-side="request" role="group" data-aria="requestMode" aria-label="Request display mode">
               <button type="button" data-mode="pretty" data-i18n="pretty" aria-pressed="true" disabled>Pretty</button>
               <button type="button" data-mode="raw" data-i18n="raw" aria-pressed="false" disabled>Raw</button>
@@ -206,9 +1146,11 @@
             <p id="request-notice" class="message-notice" hidden></p>
             <pre id="request-message" tabindex="0" data-aria="request" aria-label="Request"></pre>
           </section>
-          <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" data-aria="resizePair" aria-label="Resize request and response"></div>
+          <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="request-panel" data-aria="resizePair" aria-label="Resize request and response"></div>
           <section id="response-panel" class="surface editor" aria-labelledby="response-title">
             <div class="panel-header"><h2 id="response-title" data-i18n="response">Response</h2><span class="spacer"></span><span id="response-size" class="muted"></span>
+              <button id="response-decoder" type="button" class="send-decoder" data-i18n="decoderSend" aria-controls="decoder-panel" disabled>Decode body</button>
+              <button id="evidence-open" type="button" class="send-decoder" data-i18n="evidenceOpen" aria-controls="evidence-panel" disabled>Export…</button>
               <button id="details-toggle" type="button" data-i18n="details" aria-pressed="true" aria-controls="details">Details</button>
             </div>
             <div class="message-modes" data-side="response" role="group" data-aria="responseMode" aria-label="Response display mode">
@@ -225,27 +1167,99 @@
           <div class="panel-header"><h2 id="details-title" data-i18n="details">Details</h2><span class="spacer"></span>
             <button type="button" class="dismiss" id="close-details" data-aria="hideDetails" aria-label="Hide details">×</button>
           </div>
-          <div id="details-content" class="details-content">
-            <details id="annotation-editor" hidden>
-              <summary data-i18n="annotationHeading">Note and bookmark</summary>
-              <form id="annotation-form" class="annotation-form">
-                <label for="annotation-note" data-i18n="annotationNote">Note</label>
-                <textarea id="annotation-note" rows="3" aria-describedby="annotation-status" spellcheck="false"></textarea>
-                <label class="annotation-flag"><input id="annotation-bookmarked" type="checkbox">
-                  <span data-i18n="bookmark">Bookmark</span>
-                </label>
-                <button id="annotation-save" type="submit" data-i18n="annotationSave" disabled>Save</button>
-                <p id="annotation-status" role="status"></p>
-              </form>
-            </details>
-            <p id="annotation-unavailable" class="empty" data-i18n="annotationUnavailable" hidden>The stored note and bookmark cannot be edited.</p>
+          <div class="detail-views" role="group" data-aria="inspectorViews" aria-label="Message detail views">
+            <button type="button" id="details-inspector-view" data-inspector-view="inspector" data-i18n="inspector" aria-controls="details-fields" aria-pressed="true">Inspector</button>
+            <button type="button" id="details-notes-view" data-inspector-view="notes" data-i18n="inspectorNotes" aria-controls="details-notes" aria-pressed="false">Notes</button>
+          </div>
+          <div class="details-content" id="details-content">
             <div id="details-fields"></div>
+            <div id="details-notes" hidden>
+              <details id="annotation-editor" open hidden>
+                <summary data-i18n="annotationHeading">Note and bookmark</summary>
+                <form id="annotation-form" class="annotation-form">
+                  <label for="annotation-note" data-i18n="annotationNote">Note</label>
+                  <textarea id="annotation-note" rows="3" aria-describedby="annotation-status" spellcheck="false"></textarea>
+                  <label class="annotation-flag"><input id="annotation-bookmarked" type="checkbox">
+                    <span data-i18n="bookmark">Bookmark</span>
+                  </label>
+                  <button id="annotation-save" type="submit" data-i18n="annotationSave" disabled>Save</button>
+                  <p id="annotation-status" role="status"></p>
+                </form>
+              </details>
+              <p id="annotation-unavailable" class="empty" data-i18n="annotationUnavailable" hidden>The stored note and bookmark cannot be edited.</p>
+              <p id="annotation-empty" class="empty"></p>
+            </div>
           </div>
         </aside>
       </div>
+      <section id="evidence-panel" class="surface evidence-panel" aria-labelledby="evidence-title" hidden>
+        <header class="panel-header">
+          <h2 id="evidence-title" data-i18n="evidenceTitle">Redacted export</h2>
+          <span id="evidence-exchange" class="muted"></span>
+          <span class="spacer"></span>
+          <button type="button" id="evidence-close" data-i18n="evidenceBack">Back to messages</button>
+        </header>
+        <p id="evidence-scope" class="muted" data-i18n="evidenceScope">Only request method, response status, sizes and available timing appear in the export. Stored addresses, headers, bodies and notes are omitted.</p>
+        <div class="evidence-actions">
+          <label for="evidence-format" data-i18n="evidenceFormat">Format</label>
+          <select id="evidence-format">
+            <option value="har">HAR 1.2 (Chromium)</option><option value="json" data-i18n="evidenceJson">JSON summary</option>
+          </select>
+          <button type="button" id="evidence-save" data-i18n="evidenceSave" disabled>Save as…</button>
+          <button type="button" id="evidence-retry" data-i18n="retry" hidden>Retry</button>
+          <p id="evidence-status" role="status"></p>
+        </div>
+        <pre id="evidence-document" tabindex="0" data-aria="evidenceDocument" aria-label="Exact export preview" aria-describedby="evidence-scope"></pre>
+      </section>
+      <section id="har-panel" class="surface har-panel" aria-labelledby="har-title" tabindex="-1" hidden>
+        <header class="panel-header">
+          <h2 id="har-title" data-i18n="harTitle">HAR import</h2>
+          <span id="har-name" class="muted"></span>
+          <span class="spacer"></span>
+          <button type="button" id="har-close" data-i18n="evidenceBack">Back to messages</button>
+        </header>
+        <div class="har-actions">
+          <button type="button" id="har-choose" data-i18n="harChoose">Choose HAR…</button>
+          <button type="button" id="har-select-all" data-i18n="harSelectAll" hidden>Select all</button>
+          <button type="button" id="har-clear" data-i18n="harClear" hidden>Clear selection</button>
+          <button type="button" id="har-commit" data-i18n="harCommit" disabled hidden>Import selected</button>
+          <span id="har-selection" class="muted"></span>
+        </div>
+        <p id="har-status" role="status"></p>
+        <div id="har-table-scroll" class="table-scroll" tabindex="0" aria-labelledby="har-title" hidden>
+          <table class="history-table har-table">
+            <thead><tr>
+              <th scope="col" data-i18n="harInclude">Include</th><th scope="col">#</th>
+              <th scope="col" data-i18n="method">Method</th><th scope="col" data-i18n="url">URL</th>
+              <th scope="col" data-i18n="status">Status</th><th scope="col" data-i18n="harCompleteness">Available content</th>
+            </tr></thead>
+            <tbody id="har-rows"></tbody>
+          </table>
+        </div>
+      </section>
       </div>
     </div>
   </main>
-  <footer class="status-bar" role="status" aria-live="polite"><span id="status-indicator" class="status-indicator" aria-hidden="true"></span><span id="status-text"></span></footer>
+  <footer class="status-bar" role="status" aria-live="polite">
+    <span id="status-indicator" class="status-indicator" aria-hidden="true"></span><span id="status-text"></span>
+    <span id="project-copy-notice" hidden></span>
+    <span id="preference-save-error" data-i18n="appearanceSaveFailed" hidden>Could not save your display preferences.</span>
+  </footer>
+  <dialog id="command-palette" class="command-palette" aria-labelledby="command-palette-title">
+    <header class="command-palette-header">
+      <h2 id="command-palette-title" data-i18n="paletteTitle">Command palette</h2>
+      <button id="command-palette-close" type="button" data-i18n="paletteClose">Close</button>
+    </header>
+    <input id="command-palette-query" type="search" role="combobox" aria-label="Search commands"
+           aria-controls="command-palette-results" aria-expanded="false" aria-autocomplete="list"
+           aria-describedby="command-palette-instructions" data-aria="paletteSearch" data-placeholder="paletteSearch"
+           placeholder="Search commands" autocomplete="off" spellcheck="false" autofocus>
+    <div id="command-palette-results" class="command-palette-results" role="listbox" tabindex="-1"
+         aria-labelledby="command-palette-title"></div>
+    <footer class="command-palette-footer">
+      <p id="command-palette-instructions" data-i18n="paletteInstructions">Use ↑ or ↓ to select, Enter to run, or Esc to close.</p>
+      <p id="command-palette-status" role="status" aria-live="polite" aria-atomic="true"></p>
+    </footer>
+  </dialog>
 </body>
 </html>

@@ -115,7 +115,11 @@ impl Origin {
             return Err(400);
         }
         let (host, address) = parse_authority(authority, 80)?;
-        if address == listener {
+        if address == listener
+            || (listener.ip().is_unspecified()
+                && listener.is_ipv4() == address.is_ipv4()
+                && listener.port() == address.port())
+        {
             return Err(403);
         }
         let origin = Self {
@@ -244,20 +248,16 @@ impl Capture {
         bind_address: SocketAddr,
     ) -> io::Result<(Self, mpsc::Receiver<Exchange>)> {
         let host = bind_address.ip();
-        if host.is_unspecified()
+        let same_device = origin.is_none() && !host.is_loopback();
+        let ipv4_wildcard = same_device && host == IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+        if (host.is_unspecified() && !ipv4_wildcard)
             || host.is_multicast()
             || host == IpAddr::V4(Ipv4Addr::BROADCAST)
             || matches!(bind_address, SocketAddr::V6(address) if address.scope_id() != 0 || address.ip().to_ipv4_mapped().is_some())
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "The HTTP listener needs a numeric unicast address",
-            ));
-        }
-        if origin.is_none() && !host.is_loopback() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Request-selected routing requires a loopback listener",
+                "Invalid numeric HTTP listener address",
             ));
         }
         let listener = std::net::TcpListener::bind(bind_address)?;
@@ -282,6 +282,7 @@ impl Capture {
                     listener,
                     listener_endpoint,
                     origin,
+                    same_device,
                     send,
                     stopped,
                     worker_counters,
@@ -320,6 +321,7 @@ async fn accept(
     listener: TcpListener,
     listener_endpoint: SocketAddr,
     origin: Option<Arc<Origin>>,
+    same_device: bool,
     send: mpsc::Sender<Exchange>,
     mut stop: oneshot::Receiver<()>,
     counters: Arc<Counters>,
@@ -342,9 +344,19 @@ async fn accept(
                         _ = tokio::time::sleep(Duration::from_millis(50)) => continue,
                     }
                 };
+                let accepted_destination = if listener_endpoint.ip().is_unspecified() {
+                    client.local_addr().ok()
+                } else {
+                    Some(listener_endpoint)
+                };
+                if same_device && !is_same_device(client_endpoint.ip(), accepted_destination) {
+                    // A non-loopback bind still admits only this machine as a client.
+                    counters.dropped.fetch_add(1, Relaxed);
+                    continue;
+                }
                 // Measure acceptance before the worker admission queue can delay the request.
-                let client_socket = checked_epoch_nanos(SystemTime::now())
-                    .map(|accepted_ns| HttpClientSocket { client_endpoint, listener_endpoint, accepted_ns });
+                let client_socket = accepted_destination.zip(checked_epoch_nanos(SystemTime::now()))
+                    .map(|(listener_endpoint, accepted_ns)| HttpClientSocket { client_endpoint, listener_endpoint, accepted_ns });
                 if connections.len() >= CONNECTION_LIMIT {
                     counters.dropped.fetch_add(1, Relaxed);
                     continue;
@@ -364,6 +376,10 @@ async fn accept(
         }
     }
     connections.shutdown().await;
+}
+
+fn is_same_device(peer: IpAddr, destination: Option<SocketAddr>) -> bool {
+    peer.is_loopback() || destination.is_some_and(|endpoint| endpoint.ip() == peer)
 }
 
 async fn handle(
@@ -723,6 +739,19 @@ mod tests {
         assert_eq!(origin.address, "[::1]:80".parse().unwrap());
         assert_eq!(origin.authority(), "[::1]");
         assert_eq!(path, "/?x=1");
+    }
+
+    #[test]
+    fn interface_listeners_require_same_device_and_prevent_wildcard_self_routing() {
+        let destination = Some("192.0.2.1:8000".parse().unwrap());
+        assert!(is_same_device("192.0.2.1".parse().unwrap(), destination));
+        assert!(is_same_device(Ipv4Addr::LOCALHOST.into(), destination));
+        assert!(!is_same_device("192.0.2.2".parse().unwrap(), destination));
+        assert!(!is_same_device("192.0.2.1".parse().unwrap(), None));
+
+        let wildcard = "0.0.0.0:8000".parse().unwrap();
+        let request = request("http://127.0.0.1:8000/status", "127.0.0.1:8000");
+        assert!(matches!(Origin::from_request(&request, wildcard), Err(403)));
     }
 
     #[test]

@@ -6,17 +6,21 @@ from contextlib import closing, contextmanager
 import ctypes
 from ctypes import wintypes
 from dataclasses import replace
+import errno
 import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
 from time import monotonic, sleep
 
+from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, NumericHTTPServer, SyntheticOrigin
 from wiresift.model import Annotation, Exchange
-from wiresift.project import Project
+from wiresift.project import Project, ProjectBusyError, closed_project_signature
 
 
 _RESPONSE = b'{"fixture":"inventory"}'
@@ -30,6 +34,9 @@ _OTHER_EXCHANGE = replace(
 )
 _NOTE = Annotation("  Synthetic note żółć 🧪\n<review> & details  ", True)
 _FAILURE_STAGE = re.compile(rb"WireSift HTML self-test failed at ([a-z ]{1,32})\.")
+_CAPTURE_PORT = re.compile(rb"WireSift HTML self-test loopback port ([0-9]{1,5})\.")
+_LARGE_REQUEST = b'{"fixture":"large-live-request","padding":"' + b"q" * 9216 + b'"}'
+_LARGE_RESPONSE = b'{"fixture":"large-live-response","padding":"' + b"r" * 9216 + b'"}'
 _GET_OWNER = 4
 _GET_ROOT = 2
 _SET_TEXT = 0x000C
@@ -187,10 +194,11 @@ class DesktopWindows:
 
 
 @contextmanager
-def _launch_window(launcher: Path, environment: dict[str, str], *args: str):
+def _launch_window(launcher: Path, environment: dict[str, str], *args: str, capture_output: bool = False):
+    output = subprocess.PIPE if capture_output else subprocess.DEVNULL
     with subprocess.Popen(
         [launcher, *args], cwd=launcher.parent, env=environment,
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL, stdout=output, stderr=output,
     ) as process:
         try:
             yield process
@@ -198,6 +206,13 @@ def _launch_window(launcher: Path, environment: dict[str, str], *args: str):
         finally:
             if process.poll() is None:
                 process.kill()
+
+
+def _reported_stage(stderr: bytes) -> str:
+    return next(
+        (match[1].decode("ascii") for line in stderr.splitlines() if (match := _FAILURE_STAGE.fullmatch(line))),
+        "startup or shutdown",
+    )
 
 
 def _run(
@@ -219,10 +234,7 @@ def _run(
         raise AssertionError(f"Timed out waiting for the Windows {mode} scenario") from None
     if result.returncode:
         # The host reports fixed stages. Avoid copying external diagnostics into CI logs.
-        stage = next(
-            (match[1].decode("ascii") for line in result.stderr.splitlines() if (match := _FAILURE_STAGE.fullmatch(line))),
-            "startup or shutdown",
-        )
+        stage = _reported_stage(result.stderr)
         raise AssertionError(f"Windows {mode} scenario failed at {stage} ({result.returncode})")
 
 
@@ -291,10 +303,102 @@ def _native_accept(
     print("Native Save and encrypted Open accepted the fixtures through their dialogs.")
 
 
+class _CaptureOrigin(SyntheticOrigin):
+    def do_POST(self):
+        if self.headers.get("X-Fixture") != "capture-two":
+            super().do_POST()
+            return
+        length = int(self.headers.get("Content-Length", 0))
+        if self.path != REQUEST_PATH or length != len(_LARGE_REQUEST) or self.rfile.read(length) != _LARGE_REQUEST:
+            self.send_error(400)
+            return
+        self.send_response(201)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(_LARGE_RESPONSE)))
+        self.end_headers()
+        self.wfile.write(_LARGE_RESPONSE)
+
+
+def _wait_capture_closed(fixture: Path, port: int) -> None:
+    deadline = monotonic() + 10
+    winsock_refused = getattr(errno, "WSAECONNREFUSED", errno.ECONNREFUSED)
+    while monotonic() < deadline:
+        with socket.socket() as client:
+            client.settimeout(0.2)
+            status = client.connect_ex(("127.0.0.1", port))
+        if status in (errno.ECONNREFUSED, winsock_refused):
+            try:
+                closed_project_signature(fixture)
+                return
+            except ProjectBusyError:
+                pass
+        sleep(0.05)
+    raise AssertionError("Capture listener or writer remained open after the installed window closed")
+
+
+def _capture_projects(windows: DesktopWindows, launcher: Path, environment: dict[str, str], folder: Path) -> None:
+    password = f"  Fixture unlock żółć 🧪 {secrets.token_urlsafe(24)}  "
+    temp_root = Path(environment["TEMP"])
+    previous_browser_profiles = set(temp_root.glob("WireSift-Chromium-*"))
+    with NumericHTTPServer(("127.0.0.1", 0), _CaptureOrigin) as origin:
+        thread = Thread(target=origin.serve_forever, daemon=True)
+        thread.start()
+        try:
+            fixtures = (
+                ("capture", "Live capture.wiresift", None),
+                ("capture", "Encrypted live capture.wiresiftx", password),
+                ("capture-close", "Close while capturing.wiresift", None),
+            )
+            for mode, name, key in fixtures:
+                project_path = folder / name
+                with closing(Project(project_path, password=key)) as project:
+                    assert (project.append(_EXCHANGE), project.append(_OTHER_EXCHANGE)) == (1, 2)
+                with _launch_window(
+                    launcher, environment, "--self-test", mode, str(project_path),
+                    "--origin-port", str(origin.server_port), capture_output=True,
+                ) as process:
+                    form = windows.wait(process)
+                    windows.accept_picker(process, form, windows.wait(process, owner=form))
+                    if key is not None:
+                        windows.unlock(process, windows.wait(process, owner=form, prompt=True), key)
+                    try:
+                        out, diagnostics = process.communicate(timeout=50)
+                    except subprocess.TimeoutExpired:
+                        raise AssertionError(f"Timed out waiting for installed {mode}") from None
+                    assert process.returncode == 0, f"Installed {mode} failed at {_reported_stage(diagnostics)}"
+                ports = [match[1] for line in out.splitlines() if (match := _CAPTURE_PORT.fullmatch(line))]
+                assert len(ports) == 1 and 1 <= int(ports[0]) <= 65535
+                _wait_capture_closed(project_path, int(ports[0]))
+                assert set(temp_root.glob("WireSift-Chromium-*")).issubset(previous_browser_profiles), (
+                    "A disposable Chromium profile remained after the installed window closed"
+                )
+                expected = [(REQUEST_BODY, RESPONSE_BODY, "capture-one")]
+                if mode == "capture":
+                    expected.append((_LARGE_REQUEST, _LARGE_RESPONSE, "capture-two"))
+                with closing(Project(project_path, create=False, read_only=True, password=key)) as project:
+                    rows = project.history(REQUEST_PATH)
+                    assert len(rows) == len(expected)
+                    for row, (request, response, marker) in zip(reversed(rows), expected, strict=True):
+                        assert (row.method, row.status, row.url) == (
+                            "POST", 201, f"http://127.0.0.1:{origin.server_port}{REQUEST_PATH}",
+                        )
+                        exchange = project.get(row.id)
+                        assert exchange is not None
+                        assert (exchange.request_preview, exchange.response_preview) == (request, response)
+                        assert ("x-fixture", marker) in tuple((name.lower(), value) for name, value in exchange.request_headers)
+                if key is not None:
+                    assert b"large-live-response" not in project_path.read_bytes()
+        finally:
+            origin.shutdown()
+            thread.join()
+    print("Installed WebView2 verified live loopback history in plain and encrypted projects and release on close.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--launcher", required=True, type=Path, help="path to installed WireSiftHtml.exe")
     parser.add_argument("--native-accept", action="store_true", help="also accept the native Save and unlock dialogs")
+    parser.add_argument("--capture", action="store_true", help="require and exercise the installed Rust capture helper")
     arguments = parser.parse_args()
     if sys.platform != "win32":
         parser.error("this smoke requires an interactive Windows desktop")
@@ -315,6 +419,8 @@ def main() -> None:
         _projects(launcher, environment, scratch)
         if arguments.native_accept:
             _native_accept(windows, launcher, environment, scratch)
+        if arguments.capture:
+            _capture_projects(windows, launcher, environment, scratch)
     print("Installed WebView2 verified native launch and chooser cancellation, annotations, comparison, and Appearance.")
 
 

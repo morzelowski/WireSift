@@ -9,7 +9,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import project_cipher
-from .project import APPLICATION_ID, SCHEMA_VERSION, Project, ProjectFormatError, ProjectUnlockError
+from .project import (
+    APPLICATION_ID, SCHEMA_VERSION, Project, ProjectChangedError, ProjectFormatError, ProjectUnlockError,
+    _assert_project_signature, closed_project_signature,
+)
 from .project_file import ProjectPublishDurabilityError as ProjectCopyDurabilityError
 from .project_file import publish_project, require_unused_project_path
 
@@ -21,6 +24,7 @@ class ProjectCopyCancelled(Exception):
 def create_encrypted_copy(
     source: Path, destination: Path, *, source_password: str | None, destination_password: str,
     cancelled: Callable[[], bool] | None = None,
+    expected_source_signature: tuple[int, int, int, int, int] | None = None,
 ) -> None:
     """Save a committed project snapshot under a new path and passphrase."""
     source, destination = Path(source).absolute(), Path(destination).absolute()
@@ -33,6 +37,7 @@ def create_encrypted_copy(
     source_phrase = project_cipher.key_phrase(source_password) if source_encrypted else ""
     destination_phrase = project_cipher.key_phrase(destination_password)
     _check_cancelled(cancelled)
+    _check_closed_source(source, expected_source_signature)
     require_unused_project_path(destination)
     backend = project_cipher.require_sqlcipher()
 
@@ -47,12 +52,14 @@ def create_encrypted_copy(
                 project_cipher.configure_encryption(db, destination_phrase)
                 db.execute("PRAGMA trusted_schema = OFF")
                 db.execute("PRAGMA synchronous = FULL")
-                _export_snapshot(db, source, source_phrase, cancelled)
+                _check_closed_source(source, expected_source_signature)
+                _export_snapshot(db, source, source_phrase, cancelled, expected_source_signature is not None)
             _check_cancelled(cancelled)
             _verify_staged_copy(staged, destination_password, cancelled)
         except (sqlite3.Error, backend.Error) as error:
             _check_cancelled(cancelled)
-            code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+            _check_closed_source(source, expected_source_signature)
+            code = (getattr(error, "sqlite_errorcode", 0) or 0) & 0xFF
             if code == sqlite3.SQLITE_FULL or str(error) == "database or disk is full":
                 raise OSError(errno.ENOSPC, "The encrypted copy destination is full") from None
             raise ProjectFormatError("The encrypted copy could not be verified") from None
@@ -61,6 +68,7 @@ def create_encrypted_copy(
             os.fsync(file.fileno())
         require_unused_project_path(destination)
         _check_cancelled(cancelled)
+        _check_closed_source(source, expected_source_signature)
         publish_project(staged, destination)
     finally:
         try:
@@ -70,9 +78,24 @@ def create_encrypted_copy(
             pass
 
 
-def _export_snapshot(db, source: Path, phrase: str, cancelled: Callable[[], bool] | None) -> None:
+def _check_closed_source(source: Path, expected_signature: tuple[int, int, int, int, int] | None) -> None:
+    if expected_signature is not None:
+        _assert_project_signature(source, expected_signature)
+        try:
+            current = closed_project_signature(source)
+        except (FileNotFoundError, ProjectFormatError):
+            raise ProjectChangedError("The source project moved") from None
+        if current != expected_signature:
+            raise ProjectChangedError("The source project changed")
+
+
+def _export_snapshot(
+    db, source: Path, phrase: str, cancelled: Callable[[], bool] | None, closed_source: bool,
+) -> None:
+    # Match the closed project reader so opening the source does not create WAL/SHM files.
+    options = "mode=ro&immutable=1" if closed_source else "mode=ro"
     try:
-        db.execute("ATTACH DATABASE ? AS source KEY ?", (f"{source.as_uri()}?mode=ro", phrase))
+        db.execute("ATTACH DATABASE ? AS source KEY ?", (f"{source.as_uri()}?{options}", phrase))
     except project_cipher.SQLCIPHER_ERRORS as error:
         if phrase and (getattr(error, "sqlite_errorcode", 0) & 0xFF) in (
             sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT,

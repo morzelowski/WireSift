@@ -11,7 +11,7 @@ output_dir=$2
 case "${3-}" in
     --html)
         package_name=wiresift-html
-        dependencies='python3 (>= 3.12), python3-gi, gir1.2-gtk-3.0, gir1.2-webkit2-4.1 (>= 2.40)'
+        dependencies='python3 (>= 3.12), python3-gi, gir1.2-gtk-3.0, gir1.2-webkit2-4.1 (>= 2.40), python3-yaml'
         description='HTML desktop workspace for recorded local network traffic
  Inspect recorded HTTP exchanges and edit project annotations in a native
  desktop window.'
@@ -43,11 +43,27 @@ mkdir -p -- "$output_dir"
 package_dir=$(mktemp -d)
 trap 'rm -rf -- "$package_dir"' EXIT
 
+architecture=all
+chromium_archive=${WIRESIFT_CHROMIUM_ARCHIVE:-}
+chromium_digest=${WIRESIFT_CHROMIUM_SHA256:-}
+chromium_license=${WIRESIFT_CHROMIUM_LICENSE:-}
+chromium_credits=${WIRESIFT_CHROMIUM_CREDITS:-}
+if [ -n "$chromium_archive$chromium_digest$chromium_license$chromium_credits" ]; then
+    if [ "$package_name" != "wiresift-html" ] || [ -z "$chromium_archive" ] || [ -z "$chromium_digest" ] \
+        || [ -z "$chromium_license" ] || [ -z "$chromium_credits" ]; then
+        echo "Supply all WIRESIFT_CHROMIUM inputs for the HTML package." >&2
+        exit 2
+    fi
+    architecture=$(python3 "$packaging_dir/embed-chromium.py" "$chromium_archive" "$chromium_digest" \
+        "$chromium_license" "$chromium_credits" "$package_dir")
+    dependencies="$dependencies, libasound2t64 | libasound2, libgbm1, libnspr4, libnss3, libx11-xcb1, libxss1, libvulkan1, fonts-liberation"
+fi
+
 mkdir -p "$package_dir/DEBIAN" "$package_dir/usr/bin"
 cat > "$package_dir/DEBIAN/control" <<EOF_CONTROL
 Package: $package_name
 Version: $version
-Architecture: all
+Architecture: $architecture
 Maintainer: $maintainer
 Depends: $dependencies
 Section: net
@@ -57,14 +73,14 @@ Description: $description
 EOF_CONTROL
 
 if [ "$package_name" = "wiresift-html" ]; then
-    for module in __init__ capture desktop_capture desktop_project l10n linux_capture linux_html linux_mcp \
-        linux_project_dialogs mcp_history mcp_stdio message_preview model native_proxy packet_archive packet_metadata \
-        pcap preview_geometry project project_cipher project_file proxy relay resource_map \
+    for module in __init__ capture desktop_capture desktop_project diagnostics har_import html_preferences http_evidence l10n linux_browser linux_capture linux_html linux_mcp \
+        linux_project_dialogs listener_settings mcp_history mcp_stdio message_preview message_search model native_proxy openapi_inventory packet_archive packet_metadata \
+        passive_review pcap preview_geometry project project_cipher project_copy project_file proxy relay report_file resource_map resource_report resource_summary \
         catalogs/__init__ catalogs/de catalogs/fr catalogs/pt_br; do
         install -D -m 0644 -- "$source_dir/wiresift/$module.py" \
             "$package_dir/usr/lib/wiresift-html/wiresift/$module.py"
     done
-    for asset in index.html styles.css app.js locales.js; do
+    for asset in index.html styles.css app.js locales.js comparison.js decoder.js; do
         install -D -m 0644 -- "$source_dir/wiresift/desktop_html/$asset" \
             "$package_dir/usr/lib/wiresift-html/wiresift/desktop_html/$asset"
     done
@@ -83,6 +99,7 @@ else
     (
         cd -- "$source_dir"
         find wiresift -type f -name '*.py' ! -path 'wiresift/linux_html.py' ! -path 'wiresift/linux_capture.py' \
+            ! -path 'wiresift/linux_browser.py' \
             ! -path 'wiresift/linux_mcp.py' ! -path 'wiresift/linux_project_dialogs.py' \
             ! -path 'wiresift/desktop_capture.py' -exec sh -ec '
             destination=$1
@@ -109,4 +126,4 @@ install -D -m 0644 -- "$source_dir/LICENSE" "$package_dir/usr/share/doc/$package
 chmod 0755 "$package_dir"
 find "$package_dir" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 
-dpkg-deb --build --root-owner-group "$package_dir" "$output_dir/${package_name}_${version}_all.deb"
+dpkg-deb --build --root-owner-group "$package_dir" "$output_dir/${package_name}_${version}_${architecture}.deb"

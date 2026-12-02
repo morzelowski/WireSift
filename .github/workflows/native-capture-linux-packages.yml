@@ -48,7 +48,7 @@ jobs:
           if [[ $(id -u) != 0 ]]; then root=(sudo --); fi
           "${root[@]}" apt-get update
           "${root[@]}" apt-get install -y --no-install-recommends build-essential binutils ca-certificates git \
-            python3-dev python3-tk xvfb xauth xfonts-base x11-utils desktop-file-utils
+            python3-dev python3-tk python3-brotli xvfb xauth xfonts-base x11-utils desktop-file-utils
       - uses: actions/checkout@v4
       - name: Install the pinned Rust toolchain
         working-directory: engine
@@ -68,6 +68,24 @@ jobs:
           output=dist/native-capture
           bash packaging/linux/smoke-native-deb.sh "$output"/wiresift_*_all.deb \
             "$output"/wiresift-native-capture_*_amd64.deb
+          (cd "$output" && sha256sum -- *.deb > SHA256SUMS)
+      - name: Package the HTML workspace with Chromium and its matching capture runtime
+        if: matrix.distribution == 'ubuntu2404'
+        run: |
+          output=dist/native-capture/html
+          version="0.1.43+native${GITHUB_RUN_NUMBER}"
+          browser="$RUNNER_TEMP/wiresift-chromium"
+          notices="$RUNNER_TEMP/wiresift-native-capture-notices"
+          python3 packaging/prepare-chromium.py linux-amd64 "$browser"
+          archives=("$browser"/*.tar.xz)
+          test "${#archives[@]}" = 1 && test -f "${archives[0]}"
+          WIRESIFT_CHROMIUM_ARCHIVE="${archives[0]}" \
+          WIRESIFT_CHROMIUM_SHA256="$(cat "$browser/SHA256.txt")" \
+          WIRESIFT_CHROMIUM_LICENSE="$browser/LICENSE.txt" \
+          WIRESIFT_CHROMIUM_CREDITS="$browser/Credits.html" \
+            bash packaging/linux/build-deb.sh "$version" "$output" --html
+          bash packaging/linux/build-native-deb.sh wiresift/_native_capture.abi3.so "$notices" \
+            "$version" "$version" "$output" --html
           (cd "$output" && sha256sum -- *.deb > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:

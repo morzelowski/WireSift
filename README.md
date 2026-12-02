@@ -16,11 +16,33 @@ Open an existing project directly with `python3 -m wiresift path/to/project.wire
 
 ## HTML desktop preview
 
-The Apple Silicon, Linux and Windows x64 previews open current `.wiresift` and `.wiresiftx` projects from the project menu next to WireSift. Choose **New project…** there to create an empty plain project. Enter encrypted project passphrases in the native unlock dialog. Use **Proxy** to search HTTP history and **Target → Site map** to browse observed origins and paths. Open **Details** beside the response to save a note and bookmark for the selected exchange. On Apple Silicon and Linux, **Proxy settings** configures the Rust local HTTP listener. Choose **Start capture** in Proxy to view committed exchanges as they arrive. Search and inspect the exchanges while the listener runs. Linux uses the Rust companion package. The separate capture workspace provides the other capture modes. [Apple Silicon package](packaging/macos/README.md#html-desktop-preview) · [Linux package](docs/distribution.md#html-workspace-on-linux) · [Windows package](docs/distribution.md#html-workspace-on-windows)
+The Apple Silicon, Linux and Windows x64 previews open current `.wiresift` and `.wiresiftx` projects from the project menu next to WireSift. Choose **New project…** there to create an empty plain project. Enter encrypted project passphrases in the native unlock dialog. Use **Proxy** to search HTTP history and **Target → Site map** to browse observed origins and paths. In builds with Rust capture, **Proxy settings** configures local HTTP listeners. Choose **Start capture** to view committed exchanges as they arrive. Search and inspect the exchanges while capture runs. Linux uses the Rust companion package. The separate capture workspace provides the other capture modes. [Apple Silicon package](packaging/macos/README.md#html-desktop-preview) · [Linux package](docs/distribution.md#html-workspace-on-linux) · [Windows package](docs/distribution.md#html-workspace-on-windows)
 
-Open **Settings → Appearance** to change the theme from either workspace. Use Escape or the back button to return to the same selection and filter. **Proxy settings** goes straight to the listener editor on hosts with local capture.
+Choose **Open temporary project** in the project menu to start without a file picker. If you switch to a disk project, the same command returns to your temporary project during this session. WireSift stores its data in a private temporary directory and asks before discarding it on exit. Use **Create encrypted copy…** to keep the project for another session. An unexpected exit can leave the temporary file on disk.
+
+In **HTTP history** or **Target → Site map**, select an exchange and open **Details → Inspector** beside the message previews. Expand the groups to read request attributes, query parameters, URL-encoded form fields, cookies and ordered headers. Encoded fields can show their recorded form. Each response cookie keeps its own attributes, even when several share a name. The pane identifies incomplete recordings and offers **Notes** for the selected exchange's note and bookmark.
+
+In **Target → Site map**, select a host, directory or path and choose **Analyze branch**. To analyze several branches together, choose **Select branches**, then click each branch or press **Space** on it. Use **Analyze selection** to analyze up to eight marked branches. Overlapping branches count each saved exchange once, and URLs on different origins stay distinct.
+
+The report counts observed URLs with parameters, without parameters and with incomplete data. It separates query-string names from URL-encoded form names. Select a parameter to see recorded examples, then open an example to inspect its request and response. Analysis checks up to 1,000 of the newest saved exchanges, honors **In scope only** and reports when its lists are limited.
+
+Choose **Preview report** in the analysis panel to export the selected branches. Select **HTML** for a standalone document or **JSON** for structured data, inspect the preview, and choose **Save as…**. The export includes paths, coverage, parameter names and sample paths. If the project changes before saving, prepare a fresh preview.
+
+Open **Search** to find literal text in saved HTTP headers, body previews or exchange notes. Choose a field, match case or limit the search to project scope as needed. Select a result to inspect its request and response. Use **Search older** to continue through the project. WireSift flags exchanges with incomplete search coverage. Stop active capture before using this workspace.
+
+Open **Settings → Appearance** to change the theme, editor text size and table row spacing. In **Proxy → HTTP history**, use **Columns** to choose which metadata to show. The exchange number and path stay visible. Drag a panel divider or focus it and use the arrow keys to resize its panes. Double-click a divider to restore its original position, or choose **Reset panel sizes** in Appearance. WireSift saves these choices for the current desktop user across projects and launches.
+
+Use Escape or the back button to return from Settings to the same selection and filter. **Proxy settings** goes straight to the listener editor on hosts with local capture.
+
+In **Proxy settings**, the initial listener is `127.0.0.1:8080`. Open a project to configure up to eight IPv4 or IPv6 loopback listeners. Use distinct fixed ports or enter `0` for an automatically assigned port. **Save listeners** keeps the settings in the project. **Start capture** saves any changes before binding the group and displaying its actual endpoints. **Stop capture** releases the group.
+
+Select **Start capture when this project opens** and save to start its listeners automatically on reopen. New projects and older projects without saved listener settings start manually. Project copies retain the saved listener group and the automatic start setting.
+
+Open **Command palette** from the title bar or press **Ctrl+K** on Windows and Linux or **⌘K** on macOS. **Ctrl+Shift+P** and **⌘⇧P** also work. Type a command or category, choose a result with the arrow keys, and press Enter. The palette offers available project, workspace, settings and selected-exchange actions. It puts recent commands first during the session. Press Escape to return to the previous control.
 
 To compare two saved exchanges, select a row in **HTTP history** and choose **Set baseline**. Select the second row, using search or paging as needed, and choose **Compare**. Switch between requests and responses, or between Raw and Hex, in the side-by-side view. Notices identify clipped or missing data. Press Escape or choose **Back to history** to return to the same selection.
+
+To compare saved resource maps, open **Target → Compare site maps** and choose **Set baseline**. Open the second project or let the current project record more data, then stop capture and choose **Compare current project**. WireSift groups saved exchanges by origin, path and HTTP method, then compares their observed response status codes. Filter the results and select a row to inspect the most recent matching exchange in the current project. The baseline stays available until you clear it or quit.
 
 ## Capture a synthetic exchange
 
@@ -53,11 +75,25 @@ Choose **Detach** in a traffic preview to give that direction its own resizable 
 
 WireSift restores previews left detached when it closed, with their last normal size. Opening a different project keeps the arrangement and clears the previous preview content. Saved positions are reused within confirmed work areas on Windows and the primary screen on macOS. The desktop places other windows. **View → Reset Traffic Layout** also recovers previews after a display change.
 
-HTTP history shows the exchange number, host, method, path, status, response body size, duration, time and bookmark. Search by method, URL or status. Combine the text search with a status class and bookmarks. Select **5xx** to show server error responses for the current search.
+HTTP history shows the exchange number, host, method, path, status, response body size, duration, time and bookmark. Search by method, URL or status. In the HTML desktop app, open **Filters…** to combine text search with a status class and **Bookmarks only**. Select **5xx** to show server error responses for the current search. Click **Filters on** to view the full history and **Filters off** to restore your criteria.
+
+The **Source** column identifies exchanges captured by Proxy and records imported from HAR. In **Filters… → Source**, select either source or show both. The filter also works while capture is running. Select a HAR entry to see its archive name and entry number in the Inspector.
 
 Choose **Target → Site map** to browse the recorded origins and paths in a resizable tree on the left. Expand a resource and select an exchange to show its messages on the right. Resource names omit query strings and fragments. The selected exchange still opens with its recorded request and response. Use **Older** and **Newer** to change pages, or **Refresh** to read the current page again. In a narrow Target window, **HTTP Details** switches the right pane between the messages and their details. Returning to **HTTP history** restores its filter, page and selection.
 
-Choose **Filters…** beside the HTTP status selector to name and save the current search text, status class and **Bookmarks only** setting. Select a saved filter and choose **Apply**, or press `Enter` in the list. Removing a saved filter leaves the current results in place. Saved filters belong to the project and are included in its encrypted copies.
+In the HTML desktop app, open **Target → Scope** to add include and exclude rules, then choose **Save scope**. A prefix can specify an HTTP or HTTPS scheme, a port, a path and whether to include subdomains. A rule with no scheme applies to both schemes. Exclude rules take precedence. Choose **In scope only** independently in **Site map** and **HTTP history**. This filter uses the saved rules and preserves the recorded exchanges.
+
+Open **Target → API definition** to compare a local OpenAPI 3.x or Swagger 2.0 definition with saved HTTP exchanges. Choose a JSON or YAML file and select an observed HTTP or HTTPS origin. For a service deployed under a different base path, enter that path and choose **Compare again**. An empty origin shows the declared routes by themselves.
+
+The comparison distinguishes declared, observed, matched and ambiguous routes. Select an exchange number to inspect its recorded request and response. Results use a bounded, newest-first sample of up to 1,000 project records and report skipped data. The matcher supports literal paths and single-segment path parameters. External references, server overrides and unsupported patterns remain outside the comparison.
+
+Open **Target → Passive review** and choose **Run review** to check the newest 200 saved responses for selected cookie and response-header observations. **In scope only** applies saved scope rules before sampling. The view reports checked responses, skipped records and whether older entries fall outside the sample. Select an observation for a suggested correction or choose **View saved exchange** to inspect the recorded messages. **Activity → Recent** shows progress while the review runs.
+
+The review reads recorded headers from the project, including eligible HAR imports. It checks for cookies missing `Secure` under HTTPS, `SameSite=None` cookies missing `Secure`, missing HSTS for eligible HTTPS sites and missing `X-Content-Type-Options` for certain document and script responses. It skips records without usable headers or with partial HAR response headers. These observations refer to the sample and the review sends no requests.
+
+Choose **Preview report** to include the visible observations or just the selected one. The JSON shows the checks, exchange IDs, counts, sources and sample coverage. It excludes URLs, cookie names and values, header values and bodies. **Save JSON…** saves the exact preview to a new file without overwriting an existing file.
+
+In **HTTP history → Filters…**, name and save the current search text, status class and **Bookmarks only** setting. Choose a saved filter and select **Apply**. **Source** and **In scope only** are set independently. Removing a saved filter leaves the current results in place. Stop capture to save or remove a filter. Both desktop apps use the same project presets, including in encrypted copies.
 
 While you inspect a selected HTTP exchange or TCP connection, WireSift saves new records and keeps the current page visible. Choose **Show New Entries** to load the latest matching results.
 
@@ -65,11 +101,39 @@ Select an HTTP exchange and press `Enter` in the history table, or choose **View
 
 To compare two saved exchanges in one project, select the baseline and choose **View → Set HTTP Comparison Baseline** or press `Ctrl+Shift+B` (`⌘⇧B` on macOS). Select the second exchange and choose **View → Compare with Exchange #…** or press `Ctrl+Shift+D` (`⌘⇧D` on macOS). The Request and Response tabs show the two exchanges side by side with their IDs. The comparison works offline, labels missing or truncated previews, and reports when the available evidence is insufficient to determine a match.
 
+In the HTML desktop app, use **Set baseline** on the first HTTP history row and **Compare** on the second. **Words** highlights changes in the recorded message text. **Body bytes** highlights changes in the exact saved body bytes. **Sync scrolling** moves both panes together. The comparison labels missing previews and large changes that are shown as a single block.
+
 For an exchange with saved client socket information, choose **View → Find Client TCP in Packet Captures…**. Select an archive from the same clock and choose **Find Opening SYN**. A single match opens the candidate frame. When several frames match, choose one to inspect. **Back to HTTP** restores the originating history view. To start from a capture, select an opening SYN and choose **Find HTTP Exchanges…**. The reconstruction window has a **Timeline** tab for archived frames and the candidate exchange’s recorded timing. [Packet capture guide](docs/packets.md#find-client-tcp-from-http-history)
 
-In the HTTP inspector, select Request or Response and choose **Base64…** to encode or decode its complete stored body. The window shows the source exchange, original body and result. Use Text or Hex to inspect the result. The decoder accepts standard Base64 with its required padding. Operations stay local to the inspector.
+In the HTML desktop app, open **Decoder** directly or choose **Decode body** from a recorded request or response. The source notice shows how much of a saved body is available, including incomplete HAR content. Choose URL encoding, Base64, Base64url, Hex, HTML entities, Binary, Octal or GZIP. Binary and Octal represent each byte with fixed-width digits. HTML entities work on UTF-8. Base64url produces unpadded output and reads canonical padded and unpadded input. [Base64url format](https://www.rfc-editor.org/rfc/rfc4648.html#section-5)
+
+GZIP encodes to Hex bytes. To reverse it, choose **Use as input**, then choose **Decode** and **Apply**. The app bounds decompressed output and shows bytes in Hex when a text field would change them. GZIP requires a desktop web view with compression stream support.
+
+Turn on **Selection only**, select part of the input and choose **Apply**. Hex selection requires whole bytes. **Use as input** passes the result to the next operation. **Step history** keeps the last 20 successful transformations in the current window. Select a step to restore its input, selection, operation and result. **Clear step history** keeps the current editor contents. Opening a different project clears the history and any working data taken from the previous project.
+
+In the classic HTTP inspector, select Request or Response and choose **Base64…** to encode or decode its complete stored body. Use Text or Hex to inspect the result. This decoder accepts standard Base64 with its required padding.
 
 The HTTP view records forwarded headers and bounded body previews. A project may contain sensitive local traffic. Store it in a private location and copy it only after closing the application.
+
+## Save Workbench drafts
+
+In the HTML desktop app, select a recorded HTTP exchange and choose **Open in Workbench** in its Request panel. Give the draft a name and enter a local HTTP destination when you want to send it. Use the response history to revisit a submitted request or restore it to the editor.
+
+Choose **Duplicate draft** to create an editable offline copy with its own name and an empty response history. Under **Compare with**, choose the original exchange, the baseline pinned in HTTP history, or another open draft. **Compare** opens the two requests side by side. Switch to **Response** to review any selected saved outcomes with their status, timing when available, and the request they came from. **Words** highlights changes in the displayed message. **Body bytes** compares the stored bytes and identifies incomplete data. **Back to Workbench** returns to the same draft.
+
+Choose **Save Workbench** to store the named tabs, current drafts, and response history in the open project. Open that project and select **Workbench** to restore the saved session. Opening a project, browsing history, and restoring a draft do not send requests. Workbench data in `.wiresiftx` is stored under the same encryption as the rest of the project.
+
+Open **Variants** in the main tool row to browse the offline copies in the current project. Select a row to compare it with its original exchange or open it in Workbench for editing. Returning from either action restores the selected row.
+
+## Compare pasted data
+
+Open **Comparer** from the main tool row. Enter up to 4,096 bytes per side in **UTF-8 text** or **Hex bytes**, then choose **Compare** to open the side-by-side results. Use **Words** for text or **Bytes** for exact differences, including comparisons between text and its hexadecimal representation. **Back to inputs** keeps both fields available for editing. Use **Clear inputs** to empty both fields. The inputs stay in the window and clear when another project opens.
+
+## Organize recorded exchanges
+
+In the HTML desktop app, select an exchange in HTTP history or the Site map and choose **Add to Organizer**. Create a named collection, then move or copy an Inbox item to it. Each item has its own note and review status.
+
+Choose **Save Organizer** to keep the collections and read-only request and response previews in the project. Reopen **Organizer** to inspect the saved previews. Copies of the same exchange share a snapshot and keep their own notes and status. Data in an encrypted project remains encrypted.
 
 ## Connect a local AI client
 
@@ -81,17 +145,19 @@ In a build with the supported SQLCipher runtime, choose **Project → New Encryp
 
 Existing `.wiresift` projects continue to open in their original SQLite format. The [encryption guide](docs/encryption.md) describes the runtime check, development verification and backup boundary.
 
-With a project open, choose **Project → Create Encrypted Copy** and set a passphrase for the new `.wiresiftx` file. Use the same command to back up an encrypted project. The snapshot includes committed exchanges and preserves the source project. To recover it on another system with a compatible SQLCipher runtime, transfer the new file and select **Open Project** with the copy's passphrase.
+With a project open, choose **Project → Create encrypted copy…**, select a new `.wiresiftx` file and enter the copy's passphrase twice. In the HTML desktop app, stop capture before starting the copy. The same command backs up an existing encrypted project. The snapshot contains committed project data. To recover it on another system with a compatible SQLCipher runtime, transfer the new file and select **Open project…** with the copy's passphrase.
 
 ## Capture from a chosen program
 
-Start capture, then select **Launch client**. Choose **Program**, browse to the executable and enter any arguments with one argument per line. The selected client must support HTTP proxy settings from its environment. This launch uses the displayed proxy address.
+In an HTML build with bundled Chromium, start the HTTP listener, then select **Open browser** in Proxy. If several listeners are running, choose the one to use first. Chromium opens a Guest window with a private temporary profile and uses the selected listener for local HTTP requests. Stopping capture or closing WireSift closes that browser and removes the profile. A `0.0.0.0` listener is reached through `127.0.0.1`. On macOS, the diagnostic browser starts with Chromium's Safe Storage key provider disabled for this launch.
 
-Choose **New Chromium window** to launch a Chromium-family executable with a separate temporary profile. The window opens at the configured fixed HTTP destination if one is set. Otherwise enter a local HTTP URL in the new window. On macOS, the browser executable is in the app bundle's `Contents/MacOS` directory. Close the diagnostic browser while WireSift is open to allow the app to remove the temporary profile. The launcher shows which executable started. The project still records traffic that reached the local listener, with process and window attribution tracked separately.
+In the classic desktop app, start capture, then select **Launch client**. Choose **Program**, browse to the executable and enter any arguments with one argument per line. The selected client must support HTTP proxy settings from its environment. This launch uses the displayed proxy address.
+
+In the classic app, **New Chromium window** opens an installed Chromium-family browser with a separate temporary profile. For an installed macOS browser, select its executable under that browser's `Contents/MacOS` directory. The window opens at the configured fixed HTTP destination if one is set. Otherwise enter a local HTTP URL in the new window. Close the diagnostic browser while WireSift is open to allow the app to remove the temporary profile. The feature matrix tracks the HTML browser integration on each platform.
 
 ### Configure FoxyProxy for a local HTTP service
 
-In **Settings → Proxy**, choose a loopback listener IP and a port. Use `127.0.0.1` or `::1` and keep **Fixed destination** cleared. The browser-to-listener protocol is HTTP/1.1. A fixed route can use a specific IP assigned to another interface, which makes the listener reachable on that interface.
+In the HTML desktop app, open **Proxy settings** and choose a listener address and port. Use `127.0.0.1` or `::1`, select `0.0.0.0` to bind all IPv4 interfaces, or enter a numeric IP assigned to this computer. The HTML listener accepts clients on this computer and routes requests to local HTTP services. For a wildcard listener, use `127.0.0.1` and the bound port as the proxy address in your local browser.
 
 Start capture, select the running listener and choose **Copy Proxy Address**. In FoxyProxy, choose the **HTTP** proxy type and enter the listener's IP and copied port in separate fields. For example, on the default listener use host `127.0.0.1`. With an automatic listener, check the port after each start. To keep the address stable, stop capture and set a free fixed port in WireSift.
 
@@ -152,13 +218,23 @@ The **Language** menu offers English, Polish, German, French, and Brazilian Port
 
 ## Export reviewed exchange evidence
 
-Select a saved HTTP exchange and choose **View → Preview Exchange Evidence** or press `Ctrl+Shift+E` (`⌘⇧E` on macOS). The preview shows the exact JSON for export. It includes a recognized method, status, duration in whole milliseconds, and recorded request and response body sizes. Missing or unsupported values appear as `null`. You can add a short note for this report, which starts blank and stays separate from the project annotation.
+In the HTML desktop app, stop capture, select an exchange in **HTTP history** or **Target → Site map**, and choose **Export…** beside the response. Review the exact output as **HAR 1.2 (Chromium)** or **JSON summary**, then choose **Save as…**. The report retains the recognized method, status, sizes and available timing. HAR uses a placeholder address and records the measured total duration, with unknown phase timings marked unavailable. The captured address, headers, bodies and project notes stay in the project. WireSift saves a new file without overwriting an existing one.
+
+In the Tk desktop app, select a saved HTTP exchange and choose **View → Preview Exchange Evidence** or press `Ctrl+Shift+E` (`⌘⇧E` on macOS). The preview shows the exact JSON for export. It includes a recognized method, status, duration in whole milliseconds, and recorded request and response body sizes. Missing or unsupported values appear as `null`. You can add a short note for this report, which starts blank and stays separate from the project annotation.
 
 Choose **Save Evidence…** and enter a new JSON filename. The file is unencrypted and contains only the previewed fields. The original URL, headers, bodies and project notes stay in the project. WireSift preserves existing output files and returns focus to the selected exchange when you close the preview.
 
+## Import a HAR archive
+
+Open a project, stop capture, and choose **Import HAR…** in **HTTP history**. Review the file, select the entries to keep, and choose **Import selected**. The preview reports skipped entries and identifies incomplete requests and responses. WireSift accepts HAR 1.2 files up to 16 MiB, reviews the first 200 archive positions, and retains up to 16 KiB per body.
+
+The saved exchanges appear in HTTP history and the Site map with a **HAR** badge. The Inspector shows the archive filename and entry number. Raw and Hex reflect the stored archive representation, which can include content already decoded by a browser. Missing parts remain marked incomplete. Importing the same entry from the same file contents reports it as already present.
+
 ## Prepare a diagnostic report
 
-Open **Support → Diagnostics**. The report preview shows the local operational event log with UTC time, event, module, severity, opaque session ID and count. Select a severity, refresh the view, and use **Export visible rows** to save JSON containing the filtered events and stable event codes. The diagnostic store is separate from project history and retains the most recent 1,024 events within a 1 MiB database. WireSift never adds captured URLs, payloads, headers, certificate paths or process arguments to these events.
+In the HTML desktop app, open **Activity → Recent** to check local HTTP capture counters and the latest HAR import. The import can finish while you view its progress. Use **Activity → Diagnostics** to search, filter and refresh the operational log. Select an entry to see its meaning, suggested checks when available, exact recorded UTC time, total count and recent entries from the same capture session. Diagnostics is available before opening a project.
+
+In the classic desktop app, use **Support → Diagnostics → Export visible rows** to save the filtered report as JSON. Both apps use the same local diagnostic store, separate from project history. It keeps up to 1,024 events within 1 MiB and excludes captured URLs, payloads, headers, certificate paths and process arguments.
 
 ## Import a packet capture
 

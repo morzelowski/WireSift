@@ -5,17 +5,20 @@ from dataclasses import replace
 import json
 from pathlib import Path
 from queue import Queue
+import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event as ThreadEvent, Thread
 from time import monotonic, sleep
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
+from uuid import UUID
 
 from tests.http_fixture import REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
 from tests.test_project import EXCHANGE
-from wiresift.capture import CaptureSession
+from wiresift.capture import HTTP_LISTENER_LIMIT, CaptureSession, HttpListenerConfig
+from wiresift.diagnostics import DiagnosticLog, Event
 from wiresift.project import PROJECT_ERRORS, Project, ProjectBusyError, ProjectChangedError, closed_project_signature
 from wiresift.project_cipher import ProjectEncryptionUnavailable, require_sqlcipher
 
@@ -29,7 +32,16 @@ def _stamp(path: Path) -> str:
     return ":".join(map(str, closed_project_signature(path)))
 
 
-_HELPER = [sys.executable, "-m", "wiresift.desktop_capture"]
+_HELPER = """
+from pathlib import Path
+import sys
+from wiresift import l10n
+from wiresift.desktop_capture import main
+
+preferences = Path(sys.argv.pop(1))
+l10n.configuration_path = lambda: preferences
+main()
+"""
 _REPLY_LIMIT = 512 * 1024
 
 
@@ -48,6 +60,12 @@ def _exchange(child, command):
 
 
 class DesktopCaptureTest(TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory(prefix="wiresift-test-diagnostics-")
+        self.addCleanup(temporary.cleanup)
+        self.diagnostic_path = Path(temporary.name) / "diagnostics.sqlite3"
+        self.helper = [sys.executable, "-c", _HELPER, str(self.diagnostic_path.with_name("preferences.json"))]
+
     def test_writer_failure_rejects_start_before_binding(self):
         with TemporaryDirectory() as folder:
             path = Path(folder).resolve() / "approved.wiresift"
@@ -64,7 +82,7 @@ class DesktopCaptureTest(TestCase):
             self.assertIsNone(session.settled_signature)
             self.assertEqual(closed_project_signature(path), signature)
 
-    def test_non_loopback_and_replaced_project_fail_before_start(self):
+    def test_invalid_address_and_replaced_project_fail_before_start(self):
         with TemporaryDirectory() as folder:
             path = Path(folder).resolve() / "approved.wiresift"
             replacement = path.with_name("replacement.wiresift")
@@ -72,21 +90,132 @@ class DesktopCaptureTest(TestCase):
                 with closing(Project(candidate)):
                     pass
             stamp = _stamp(path)
-            self._reject(path, stamp, "0.0.0.0", "invalid_request")
+            self._reject(path, stamp, "::", "invalid_request")
             replacement.replace(path)
             content = path.read_bytes()
             self._reject(path, stamp, "127.0.0.1", "project_changed")
             self.assertEqual(path.read_bytes(), content)
             self.assertEqual(set(path.parent.iterdir()), {path})
 
-    def _reject(self, path: Path, stamp: str, host: str, error: str, **fields):
-        frame = {"action": "captureStart", "bindHost": host, "port": 0,
+    def test_invalid_additional_listeners_fail_before_opening_project(self):
+        path = self.diagnostic_path.with_name("unavailable.wiresift")
+        auto = {"bindHost": "127.0.0.1", "port": 0}
+        for additional in (
+            None, [], {}, [auto] * HTTP_LISTENER_LIMIT,
+            [dict(auto, bindHost="ff02::1")], [dict(auto, port=True)], [dict(auto, port=-1)],
+            [dict(auto, port=65536)], [dict(auto, origin="http://127.0.0.1")],
+            [{"bindHost": "::1"}], [{"bindHost": "::1", "port": 8080}],
+        ):
+            with self.subTest(additional=additional):
+                self._reject(path, "synthetic-stamp", "127.0.0.1", "invalid_request",
+                             port=8080, additionalListeners=additional)
+        self.assertFalse(self.diagnostic_path.exists())
+
+    def test_failed_listener_group_discards_exchanges_received_during_bind(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "approved.wiresift"
+            with closing(Project(path)):
+                pass
+            signature = closed_project_signature(path)
+            session = CaptureSession(
+                path, None, project_signature=signature, port=8080,
+                additional_http_listeners=(HttpListenerConfig(port=8081),),
+            )
+            early_write = ThreadEvent()
+            append_batch = Project.append_http_batch
+
+            def commit(project, *args):
+                append_batch(project, *args)
+                early_write.set()
+
+            def fail_second_bind():
+                session._record(EXCHANGE)
+                early_write.wait(timeout=0.25)
+                raise OSError("synthetic additional listener bind failure")
+
+            binds = iter((lambda: 8080, fail_second_bind))
+            with (patch("wiresift.proxy.Proxy.start", side_effect=lambda: next(binds)()),
+                  patch("wiresift.proxy.Proxy.stop") as stop,
+                  patch.object(Project, "append_http_batch", autospec=True, side_effect=commit)):
+                with self.assertRaisesRegex(OSError, "synthetic additional listener"):
+                    session.start()
+                self.assertTrue(session._drained.wait(timeout=3))
+                stop.assert_called_once_with()
+            self.assertFalse(early_write.is_set())
+            self.assertEqual(session.ports, ())
+            self.assertEqual(closed_project_signature(path), signature)
+            with closing(Project(path, create=False, read_only=True)) as project:
+                self.assertEqual(len(project.history()), 0)
+
+    def _reject(self, path: Path, stamp: str, host: str, error: str, *, port=0, **fields):
+        frame = {"action": "captureStart", "bindHost": host, "port": port,
                  "_projectPath": str(path), "_projectStamp": stamp, **fields}
         result = subprocess.run(
-            _HELPER, input=json.dumps(frame).encode() + b"\n", capture_output=True, timeout=12, check=True,
+            self.helper, input=json.dumps(frame).encode() + b"\n", capture_output=True, timeout=12, check=True,
         )
         self.assertEqual(json.loads(result.stdout), {"ok": False, "error": error})
         self.assertEqual(result.stderr, b"")
+
+    @skipUnless(Listener is not None, "Requires the native Rust capture runtime")
+    def test_listener_bind_failure_records_only_the_typed_diagnostic(self):
+        with TemporaryDirectory() as folder, socket.socket() as listener:
+            path = Path(folder).resolve() / "approved private fixture.wiresift"
+            with closing(Project(path)):
+                pass
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            self._reject(path, _stamp(path), "127.0.0.1", "capture_start_failed", port=port)
+        with closing(DiagnosticLog(self.diagnostic_path, read_only=True)) as log:
+            [diagnostic] = log.recent()
+        self.assertEqual(diagnostic.event, Event.PROXY_BIND_FAILED)
+        self.assertEqual(str(UUID(diagnostic.session)), diagnostic.session)
+        self.assertNotIn(path.name.encode("utf-8"), self.diagnostic_path.read_bytes())
+
+    @skipUnless(Listener is not None, "Requires the native Rust capture runtime")
+    def test_multiple_listener_status_and_stop_keep_all_endpoints_in_order(self):
+        with TemporaryDirectory() as folder, serve_origin() as origin:
+            path = Path(folder).resolve() / "approved.wiresift"
+            with closing(Project(path)):
+                pass
+            start = {
+                "action": "captureStart", "bindHost": "127.0.0.1", "port": 0,
+                "additionalListeners": [{"bindHost": "0.0.0.0", "port": 0}],
+                "_projectPath": str(path), "_projectStamp": _stamp(path),
+            }
+            with subprocess.Popen(self.helper, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as child:
+                try:
+                    ready = _exchange(child, start)
+                    self.assertTrue(ready["ok"], ready)
+                    expected = ready["capture"]["addresses"]
+                    self.assertEqual(ready["capture"]["address"], expected[0])
+                    self.assertEqual(len(set(expected)), 2)
+                    ports = []
+                    for address, expected_host in zip(expected, ("127.0.0.1", "0.0.0.0"), strict=True):
+                        host, port = address.rsplit(":", 1)
+                        self.assertEqual(host, expected_host)
+                        ports.append(int(port))
+                        self.assertEqual(request_through_proxy(int(port), origin), (201, RESPONSE_BODY))
+                    status = _exchange(child, {"action": "captureStatus"})
+                    self.assertTrue(status["ok"], status)
+                    self.assertEqual(status["capture"]["addresses"], expected)
+                    output, error = child.communicate(b'{"action":"captureStop"}\n', timeout=10)
+                    self.assertEqual(child.returncode, 0)
+                    self.assertEqual(error, b"")
+                    stopped = json.loads(output)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+            self.assertTrue(stopped["ok"], stopped)
+            self.assertEqual(stopped["capture"]["addresses"], expected)
+            self.assertEqual(stopped["capture"]["saved"], 2)
+            self.assertEqual(stopped["_projectStamp"], _stamp(path))
+            for port in ports:
+                with closing(socket.socket()) as connection:
+                    self.assertNotEqual(connection.connect_ex(("127.0.0.1", port)), 0)
+            with closing(Project(path, create=False, read_only=True)) as project:
+                self.assertEqual([row.url for row in project.history()], [f"{origin}{REQUEST_PATH}"] * 2)
 
     def test_capture_read_restores_plain_writer_after_interrupt(self):
         self._check_writer_after_interrupt()
@@ -164,7 +293,7 @@ class DesktopCaptureTest(TestCase):
             if password is not None:
                 self._reject(path, stamp, "127.0.0.1", "unlock_failed", _passphrase=password.strip())
             with subprocess.Popen(
-                _HELPER, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                self.helper, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             ) as child:
                 try:
                     assert child.stdin is not None and child.stdout is not None
@@ -175,6 +304,9 @@ class DesktopCaptureTest(TestCase):
                     ready = _exchange(child, start)
                     self.assertTrue(ready["ok"], ready)
                     self.assertEqual(ready["capture"]["state"], "running")
+                    with closing(DiagnosticLog(self.diagnostic_path, read_only=True)) as log:
+                        [start_event] = log.recent()
+                    self.assertEqual(start_event.event, Event.PROXY_STARTED)
                     host, port = ready["capture"]["address"].rsplit(":", 1)
                     self.assertEqual(host, "127.0.0.1")
                     self.assertEqual(request_through_proxy(int(port), origin), (201, RESPONSE_BODY))
@@ -201,6 +333,10 @@ class DesktopCaptureTest(TestCase):
             })
             self.assertNotEqual(stamp, stopped["_projectStamp"])
             self.assertEqual(_stamp(path), stopped["_projectStamp"])
+            with closing(DiagnosticLog(self.diagnostic_path, read_only=True)) as log:
+                [ended, began] = log.recent()
+            self.assertEqual([ended.event, began.event], [Event.CAPTURE_STOPPED, Event.PROXY_STARTED])
+            self.assertEqual(ended.session, began.session)
             self.assertEqual(set(path.parent.iterdir()), {path})
             with closing(Project(path, create=False, read_only=True, password=password)) as restored:
                 row = restored.history()[0]

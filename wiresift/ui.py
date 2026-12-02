@@ -24,7 +24,7 @@ from .client_launch_ui import ClientLaunchDialog
 from .compare_ui import open_comparison
 from .desktop_theme import SASH_THICKNESS, apply_desktop_theme, desktop_menu_options
 from .diagnostic_ui import DiagnosticWindow
-from .diagnostics import DiagnosticLog, Event
+from .diagnostics import DiagnosticLog, Event, capture_event_counts, diagnostics_path
 from .evidence_ui import open_evidence_preview
 from .history_filters_ui import SavedHistoryFiltersDialog
 from .http_details_panel import HttpDetailsPanel
@@ -1271,7 +1271,7 @@ class WireSiftApp:
 
     def _ensure_diagnostics(self) -> DiagnosticLog:
         if self._diagnostic_log is None:
-            self._diagnostic_log = DiagnosticLog(configuration_path().parent / "diagnostics.sqlite3")
+            self._diagnostic_log = DiagnosticLog(diagnostics_path())
         return self._diagnostic_log
 
     def _record_diagnostic(self, event: Event, count: int = 1) -> None:
@@ -1298,15 +1298,7 @@ class WireSiftApp:
         self._diagnostic_window = DiagnosticWindow(self.root, log, self.tr)
 
     def _report_capture_diagnostics(self, status: CaptureStatus, stopped: bool) -> None:
-        events = (
-            (Event.TLS_VERIFICATION_FAILED, status.tls_failed),
-            (Event.WRITER_FAILED, max(status.write_failures, int(status.writer_failed))),
-            (Event.RELAY_NETWORK_FAILED if self._session_is_relay else Event.PROXY_NETWORK_FAILED,
-             max(0, status.failed - status.tls_failed - status.write_failures)),
-            (Event.LISTENER_DROPPED, status.listener_drops),
-            (Event.QUEUE_DROPPED, status.queue_drops),
-        )
-        for event, total in events:
+        for event, total in capture_event_counts(status, relay=self._session_is_relay):
             recorded = self._diagnostic_counts.get(event, 0)
             if total > recorded and (not recorded or stopped):
                 self._record_diagnostic(event, total - recorded)

@@ -3,7 +3,9 @@ param(
     [Parameter(Mandatory)]
     [string] $Installer,
     [string] $LegacyInstaller,
-    [string] $McpSdkPython
+    [string] $McpSdkPython,
+    [switch] $RequireNativeCapture,
+    [switch] $RequireChromium
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,7 +53,8 @@ try {
     if (-not (Test-Path -LiteralPath $htmlKey)) { throw 'HTML preview uninstall registration is missing.' }
     $requiredFiles = @(
         'WireSiftHtml.exe', 'Runtime\WireSiftProject.exe', 'LICENSE.txt', 'NOTICES.txt', 'PYTHON-LICENSE.txt',
-        'Assets\index.html', 'Assets\styles.css', 'Assets\app.js', 'Assets\locales.js',
+        'Assets\index.html', 'Assets\styles.css', 'Assets\app.js', 'Assets\locales.js', 'Assets\comparison.js',
+        'Assets\decoder.js',
         'licenses\DOTNET-LICENSE.txt', 'licenses\DOTNET-THIRD-PARTY-NOTICES.txt',
         'licenses\DOTNET-WINDOWS-DESKTOP-LICENSE.txt', 'licenses\WEBVIEW2-SDK-LICENSE.txt',
         'licenses\WEBVIEW2-SDK-NOTICE.txt'
@@ -63,7 +66,14 @@ try {
     }
     $launcher = Join-Path $destination 'WireSiftHtml.exe'
     $mcpLauncher = Join-Path $destination 'Runtime\WireSiftProject.exe'
-    python -m tests.windows_html_smoke --launcher $launcher --native-accept
+    $workspaceSmokeArguments = @('--launcher', $launcher, '--native-accept')
+    $chromium = Join-Path $destination 'Chromium'
+    if ($RequireChromium -or (Test-Path -LiteralPath $chromium)) {
+        python (Join-Path $PSScriptRoot 'embed-chromium.py') verify $destination
+        if ($LASTEXITCODE -ne 0) { throw 'The installed Chromium payload failed verification.' }
+    }
+    if ($RequireNativeCapture -or $RequireChromium) { $workspaceSmokeArguments += '--capture' }
+    python -m tests.windows_html_smoke @workspaceSmokeArguments
     if ($LASTEXITCODE -ne 0) { throw 'The installed Windows HTML workspace smoke failed.' }
     if ($McpSdkPython) {
         & $McpSdkPython -m tests.mcp_windows_html_installed_smoke --launcher $mcpLauncher
@@ -71,8 +81,9 @@ try {
     }
 
     Remove-Package $destination $htmlKey
-    if ((Test-Path -LiteralPath $launcher) -or (Test-Path -LiteralPath $mcpLauncher)) {
-        throw 'An HTML preview launcher remained after uninstall.'
+    if ((Test-Path -LiteralPath $launcher) -or (Test-Path -LiteralPath $mcpLauncher) -or
+        (Test-Path -LiteralPath $chromium) -or (Test-Path -LiteralPath (Join-Path $destination 'licenses\Chromium'))) {
+        throw 'An HTML preview launcher or Chromium payload remained after uninstall.'
     }
     if ($LegacyInstaller -and (
         -not (Test-Path -LiteralPath $legacyKey) -or

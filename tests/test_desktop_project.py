@@ -1,5 +1,6 @@
 """Exercise the local HTML workspace bridge with disposable projects."""
 
+from base64 import b64decode
 from contextlib import closing
 from dataclasses import replace
 import errno
@@ -16,11 +17,19 @@ from unittest.mock import patch
 
 from tests.test_project import EXCHANGE
 from wiresift import project_cipher
-from wiresift.desktop_project import _REPLY_BYTES, annotate_project, create_project, read_project
-from wiresift.model import Annotation
-from wiresift.project import APPLICATION_ID, NOTE_LIMIT, SCHEMA_VERSION, Project, closed_project_signature
+from wiresift.desktop_project import (
+    _REPLY_BYTES, annotate_project, create_project, read_project, replay_project, save_listener_settings_project,
+    save_organizer_project, save_scope_project, save_workbench_project,
+)
+from wiresift.listener_settings import DEFAULT_LISTENER_SETTINGS, LISTENER_SETTINGS_BYTES
+from wiresift.model import Annotation, ImportedHarExchange
+from wiresift.project import (
+    APPLICATION_ID, NOTE_LIMIT, SCHEMA_VERSION, WORKBENCH_SNAPSHOT_LIMIT, Project, closed_project_signature,
+    save_closed_har_import,
+)
+from wiresift.project_copy import create_encrypted_copy
 from wiresift.project_file import publish_project
-from wiresift.resource_map import HTTP_RESOURCE_PAGE_SIZE
+from wiresift.resource_map import HTTP_RESOURCE_PAGE_SIZE, SCOPE_DOCUMENT_BYTES
 
 
 class DesktopProjectTest(unittest.TestCase):
@@ -55,6 +64,125 @@ class DesktopProjectTest(unittest.TestCase):
         for left, right in ((messages[1], messages[2]), (messages[3], messages[4])):
             for mode in ("raw", "hex"):
                 self.assertEqual(left["request"][mode], right["request"][mode])
+
+    def test_message_search_matches_literal_recorded_parts_and_reports_partial_sources(self) -> None:
+        fixture = replace(
+            EXCHANGE, request_headers=(("X-Test", "Straße[.]"),), request_preview=b"\xffSTRASSE[.]",
+            request_bytes=11, response_headers=(("X-Other", "STRAßE[.]"),),
+            response_preview="Straße[.]\ufffd".encode(), response_bytes=50,
+        )
+        with closing(Project(self.path)) as writer:
+            original_id = writer.append(fixture)
+            writer.save_annotation(original_id, Annotation("straße[.]: review", bookmarked=True))
+        stamp = ":".join(map(str, closed_project_signature(self.path)))
+        archive = ImportedHarExchange(replace(fixture, response_preview=b"", response_bytes=0), 1, True, False)
+        imported_stamp, _, _ = save_closed_har_import(self.path, "a" * 64, "Fixture.har", [archive], expected_stamp=stamp)
+        stamp = ":".join(map(str, imported_stamp))
+        original = self.path.read_bytes()
+        command = {"action": "searchMessages", "query": "strasse[.]", "location": "all", "caseSensitive": False,
+                   "scopeOnly": False}
+        actual = read_project(self.path, command, expected_stamp=stamp)
+        self.assertEqual(actual, {
+            "ok": True, "scanned": 2, "incomplete": 2, "nextBefore": None, "rows": [
+                {"id": "2", "method": fixture.method, "url": fixture.url, "status": fixture.status,
+                 "fields": ["requestHeaders", "requestBody", "responseHeaders"]},
+                {"id": str(original_id), "method": fixture.method, "url": fixture.url, "status": fixture.status,
+                 "fields": ["requestHeaders", "requestBody", "responseHeaders", "responseBody", "notes"]},
+            ],
+        })
+        strict = read_project(self.path, dict(command, location="requestBody", caseSensitive=True), expected_stamp=stamp)
+        self.assertEqual(strict, {"ok": True, "rows": [], "nextBefore": None, "scanned": 2, "incomplete": 1})
+        replacement = read_project(self.path, dict(command, query="\ufffd"), expected_stamp=stamp)
+        self.assertEqual([(row["id"], row["fields"]) for row in replacement["rows"]], [(str(original_id), ["responseBody"])])
+        notes = read_project(self.path, dict(command, location="notes"), expected_stamp=stamp)
+        self.assertEqual(notes["incomplete"], 0)
+        self.assertEqual([row["fields"] for row in notes["rows"]], [["notes"]])
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_message_search_paginates_matches_and_advances_through_sparse_scope(self) -> None:
+        fixture = replace(EXCHANGE, url="https://in.example.test/", request_headers=(("X-Test", "fixture"),))
+        with closing(Project(self.path)) as writer:
+            writer.append_http_batch([fixture] * 51 + [replace(fixture, url="https://out.example.test/")] * 200)
+        stamp = ":".join(map(str, closed_project_signature(self.path)))
+        scope = json.dumps({"version": 1, "rules": [
+            {"kind": "include", "prefix": "in.example.test", "subdomains": False, "enabled": True},
+        ]})
+        saved = save_scope_project(self.path, {"action": "scopeSave", "scope": scope}, expected_stamp=stamp)
+        stamp = saved["_projectStamp"]
+        command = {"action": "searchMessages", "query": "fixture", "location": "requestHeaders", "caseSensitive": True,
+                   "scopeOnly": True}
+        empty_page = read_project(self.path, command, expected_stamp=stamp)
+        self.assertEqual(empty_page, {"ok": True, "rows": [], "nextBefore": "52", "scanned": 200, "incomplete": 0})
+        match_page = read_project(self.path, dict(command, before=empty_page["nextBefore"]), expected_stamp=stamp)
+        self.assertEqual([row["id"] for row in match_page["rows"]], list(map(str, range(51, 1, -1))))
+        self.assertEqual((match_page["scanned"], match_page["nextBefore"], match_page["incomplete"]), (50, "2", 0))
+        final_page = read_project(self.path, dict(command, before=match_page["nextBefore"]), expected_stamp=stamp)
+        self.assertEqual([row["id"] for row in final_page["rows"]], ["1"])
+        self.assertEqual((final_page["scanned"], final_page["nextBefore"]), (1, None))
+
+    def test_message_search_preserves_matches_from_other_areas_of_a_partial_record(self) -> None:
+        fixture = replace(EXCHANGE, response_headers=(("X-Test", "fixture"),))
+        with closing(Project(self.path)) as writer:
+            exchange_id = writer.append(fixture)
+            writer.save_annotation(exchange_id, Annotation("fixture", bookmarked=False))
+        with closing(sqlite3.connect(self.path)) as database, database:
+            database.execute("UPDATE exchanges SET request_headers = ? WHERE id = ?", ('{"fixture":"malformed"}', exchange_id))
+        stamp = ":".join(map(str, closed_project_signature(self.path)))
+        command = {"action": "searchMessages", "query": "fixture", "location": "all", "caseSensitive": True,
+                   "scopeOnly": False}
+        result = read_project(self.path, command, expected_stamp=stamp)
+        self.assertEqual(result["incomplete"], 1)
+        self.assertEqual([(row["id"], row["fields"]) for row in result["rows"]], [(str(exchange_id), ["responseHeaders", "notes"])])
+        notes = read_project(self.path, dict(command, location="notes"), expected_stamp=stamp)
+        self.assertEqual(notes["incomplete"], 0)
+        self.assertEqual([row["fields"] for row in notes["rows"]], [["notes"]])
+
+    def test_message_search_bounds_headers_notes_and_retains_matches_with_empty_summaries(self) -> None:
+        oversize = "fixture" + "x" * (512 * 1024)
+        fixture = replace(EXCHANGE, request_headers=(("X-Test", oversize),), response_headers=(("X-Test", "fixture"),))
+        with closing(Project(self.path)) as writer:
+            exchange_id = writer.append(fixture)
+            writer.save_annotation(exchange_id, Annotation("fixture", bookmarked=False))
+            without_url = writer.append(replace(fixture, url=""))
+            without_method = writer.append(replace(fixture, method=""))
+        with closing(sqlite3.connect(self.path)) as database, database:
+            database.execute("UPDATE exchange_annotations SET note = ? WHERE exchange_id = ?", (oversize, exchange_id))
+        stamp = ":".join(map(str, closed_project_signature(self.path)))
+        command = {"action": "searchMessages", "query": "fixture", "location": "all", "caseSensitive": True,
+                   "scopeOnly": False}
+        self.assertEqual(read_project(self.path, command, expected_stamp=stamp), {
+            "ok": True, "scanned": 3, "incomplete": 3, "nextBefore": None, "rows": [
+                {"id": str(without_method), "method": "", "url": fixture.url,
+                 "status": fixture.status, "fields": ["responseHeaders"]},
+                {"id": str(without_url), "method": fixture.method, "url": "",
+                 "status": fixture.status, "fields": ["responseHeaders"]},
+                {"id": str(exchange_id), "method": fixture.method, "url": fixture.url,
+                 "status": fixture.status, "fields": ["responseHeaders"]},
+            ],
+        })
+
+    def test_message_search_requires_a_stamp_and_validates_the_request(self) -> None:
+        with closing(Project(self.path)):
+            pass
+        stamp = ":".join(map(str, closed_project_signature(self.path)))
+        command = {"action": "searchMessages", "query": "ż" * 128, "location": "all", "caseSensitive": True,
+                   "scopeOnly": False}
+        invalid = {"ok": False, "error": "invalid_request"}
+        self.assertEqual(read_project(self.path, command), invalid)
+        self.assertEqual(read_project(self.path, command, expected_stamp="unsaved"), {"ok": False, "error": "project_changed"})
+        self.assertTrue(read_project(self.path, command, expected_stamp=stamp)["ok"])
+        for update in ({"query": "ż" * 129}, {"query": " \t"}, {"query": "\u0000"}, {"query": "\ud800"},
+                       {"location": []}, {"caseSensitive": 0}, {"scopeOnly": 1}, {"before": None},
+                       {"before": "01"}, {"before": str(2**63)}, {"path": "synthetic"}):
+            with self.subTest(update=update):
+                self.assertEqual(read_project(self.path, command | update, expected_stamp=stamp), invalid)
+        output = subprocess.run(
+            [sys.executable, "-m", "wiresift.desktop_project", "--desktop-project-read", str(self.path), stamp],
+            input=(json.dumps(command)[:-1] + ', "query":"synthetic"}').encode(),
+            capture_output=True, check=True, timeout=5,
+        )
+        self.assertEqual(json.loads(output.stdout), invalid)
 
     def test_create_cli_publishes_an_empty_project_with_a_stable_stamp(self) -> None:
         self.assertEqual(self.invoke_create({"action": "create", "path": str(self.path)}),
@@ -313,6 +441,327 @@ class DesktopProjectTest(unittest.TestCase):
             self.assertEqual(reopened.annotation(exchange_id), Annotation(note, True))
         self.assertEqual(list(self.path.parent.iterdir()), [path])
 
+    def test_workbench_round_trips_the_maximum_snapshot_between_helper_processes(self) -> None:
+        opened = create_project(self.path)
+        stamp = opened["_projectStamp"]
+        before = self.path.read_bytes()
+        load = {"action": "workbenchLoad"}
+        self.assertEqual(read_project(self.path, load, expected_stamp=stamp), {"ok": True, "snapshot": ""})
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(read_project(self.path, load), {"ok": False, "error": "invalid_request"})
+
+        prefix, suffix = '{"version":1,"active":"1","drafts":[{"id":"1","name":"Żółć","body":"', '"}]}'
+        pairs, remainder = divmod(WORKBENCH_SNAPSHOT_LIMIT - len((prefix + suffix).encode()), 2)
+        snapshot = prefix + "\\\\" * pairs + "x" * remainder + suffix
+        save = {"action": "workbenchSave", "snapshot": snapshot}
+
+        def invoke(mode: str, message: dict, approved_stamp: str) -> dict:
+            result = subprocess.run(
+                [sys.executable, "-m", "wiresift.desktop_project", mode, str(self.path), approved_stamp],
+                input=json.dumps(message, ensure_ascii=False).encode(), capture_output=True, check=True, timeout=8,
+            )
+            self.assertEqual(result.stderr, b"")
+            return json.loads(result.stdout)
+
+        oversized = dict(save, snapshot=snapshot + " ")
+        self.assertEqual(save_workbench_project(self.path, oversized, expected_stamp=stamp),
+                         {"ok": False, "error": "invalid_request"})
+        saved = invoke("--desktop-project-workbench-save", save, stamp)
+        self.assertTrue(saved["ok"], saved)
+        self.assertEqual(read_project(self.path, load, expected_stamp=stamp), {"ok": False, "error": "project_changed"})
+        self.assertEqual(save_workbench_project(self.path, save, expected_stamp=stamp),
+                         {"ok": False, "error": "project_changed"})
+        loaded = invoke("--desktop-project-read", load, saved["_projectStamp"])
+        self.assertTrue(loaded["ok"], loaded.get("error"))
+        self.assertTrue(loaded["snapshot"] == snapshot)
+        with closing(Project(self.path, create=False, read_only=True)) as reopened:
+            self.assertEqual(reopened._db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_workbench_declines_invalid_snapshots_and_unexpected_schema(self) -> None:
+        stamp = create_project(self.path)["_projectStamp"]
+        good = {"action": "workbenchSave", "snapshot": '{"version":1,"active":null,"drafts":[]}'}
+        baseline = self.path.read_bytes()
+        for snapshot in ('{"version":true,"active":null,"drafts":[]}',
+                         '{"version":1,"active":null,"drafts":[{"name":NaN}]}',
+                         json.dumps({"version": 1, "active": None, "drafts": [{}] * 13})):
+            self.assertEqual(save_workbench_project(self.path, dict(good, snapshot=snapshot), expected_stamp=stamp),
+                             {"ok": False, "error": "invalid_request"})
+        self.assertEqual(self.path.read_bytes(), baseline)
+        self.assertTrue(save_workbench_project(self.path, good, expected_stamp=stamp)["ok"])
+
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("CREATE TRIGGER workbench_probe AFTER UPDATE ON workbench_snapshot BEGIN SELECT 1; END")
+        stamp = read_project(self.path, {"action": "open"})["_projectStamp"]
+        baseline = self.path.read_bytes()
+        self.assertEqual(read_project(self.path, {"action": "workbenchLoad"}, expected_stamp=stamp),
+                         {"ok": False, "error": "workbench_load_failed"})
+        self.assertEqual(save_workbench_project(self.path, good, expected_stamp=stamp),
+                         {"ok": False, "error": "workbench_save_failed"})
+        self.assertEqual(self.path.read_bytes(), baseline)
+
+    def test_workbench_snapshot_survives_encrypted_copy(self) -> None:
+        self.require_cipher()
+        encrypted = self.path.with_suffix(".wiresiftx")
+        password = "synthetic Workbench copy password"
+        name = "Synthetic fixed draft label Żółć 🧪"
+        snapshot = json.dumps({"version": 1, "active": "1", "drafts": [{"id": "1", "name": name}]}, ensure_ascii=False)
+        stamp = create_project(self.path)["_projectStamp"]
+        self.assertTrue(save_workbench_project(self.path, {"action": "workbenchSave", "snapshot": snapshot},
+                                              expected_stamp=stamp)["ok"])
+        create_encrypted_copy(self.path, encrypted, source_password=None, destination_password=password)
+        self.assertNotIn(name.encode(), encrypted.read_bytes())
+        stamp = read_project(encrypted, {"action": "open", "_passphrase": password})["_projectStamp"]
+        self.assertEqual(read_project(encrypted, {"action": "workbenchLoad", "_passphrase": password}, expected_stamp=stamp),
+                         {"ok": True, "snapshot": snapshot})
+
+    def test_scope_applies_to_history_and_resource_rows_before_pagination(self) -> None:
+        inside = [f"https://inc.SCOPE.test/a%2FB/{index}?not-a-rule=1" for index in range(HTTP_RESOURCE_PAGE_SIZE + 1)]
+        outside = [
+            "https://bad-scope.test/a%2FB", "https://inc.scope.test:4430/a%2FB", "http://inc.scope.test:443/a%2FB",
+            "https://scope.test/a%2fb", "https://inc.scope.test/a%2FB/private", "https://scope.test/a%2FB/" + "x" * 32768,
+        ]
+        with closing(Project(self.path)) as project:
+            project.append_http_batch([replace(EXCHANGE, url=url) for url in inside + outside * 40])
+        opened = read_project(self.path, {"action": "open"})
+        original_stamp = opened["_projectStamp"]
+        original = self.path.read_bytes()
+        self.assertEqual(read_project(self.path, {"action": "scopeLoad"}, expected_stamp=original_stamp),
+                         {"ok": True, "scope": ""})
+        self.assertEqual(read_project(self.path, {"action": "history", "scopeOnly": True},
+                                      expected_stamp=original_stamp)["rows"], [])
+        self.assertEqual(self.path.read_bytes(), original)
+
+        rules = [
+            {"kind": "include", "prefix": "https://scope.test:443/a%2FB", "subdomains": True, "enabled": True},
+            {"kind": "exclude", "prefix": "inc.SCOPE.test/a%2FB/private", "subdomains": False, "enabled": True},
+            {"kind": "exclude", "prefix": "scope.test", "subdomains": True, "enabled": False},
+        ]
+        scope = json.dumps({"version": 1, "rules": rules})
+        saved = save_scope_project(self.path, {"action": "scopeSave", "scope": scope}, expected_stamp=original_stamp)
+        self.assertTrue(saved["ok"], saved)
+        self.assertEqual(saved["scope"], scope)
+        stamp = saved["_projectStamp"]
+        for action, page_size in (("history", 50), ("resources", HTTP_RESOURCE_PAGE_SIZE)):
+            with self.subTest(action=action):
+                scoped = {"action": action, "scopeOnly": True}
+                first = read_project(self.path, scoped, expected_stamp=stamp)
+                expected = list(map(str, range(len(inside), 0, -1)))
+                self.assertEqual([row["id"] for row in first["rows"]], expected[:page_size])
+                self.assertEqual(first["nextBefore"], expected[page_size - 1])
+                second = read_project(self.path, dict(scoped, before=first["nextBefore"]), expected_stamp=stamp)
+                self.assertEqual([row["id"] for row in second["rows"]], expected[page_size:2 * page_size])
+                self.assertEqual(read_project(self.path, dict(scoped, scopeOnly=1), expected_stamp=stamp),
+                                 {"ok": False, "error": "invalid_request"})
+        self.assertEqual(read_project(self.path, {"action": "history"}, expected_stamp=stamp)["rows"][0]["id"],
+                         str(len(inside) + len(outside) * 40))
+        self.assertEqual(save_scope_project(self.path, {"action": "scopeSave", "scope": scope}, expected_stamp=original_stamp),
+                         {"ok": False, "error": "project_changed"})
+
+    def test_scope_cli_bounds_input_and_declines_bad_prefixes_and_unexpected_schema(self) -> None:
+        stamp = create_project(self.path)["_projectStamp"]
+        for prefix in ("http://user@scope.test/path", "scope.test/?q", "scope.test/#section", "*.scope.test",
+                       "ftp://scope.test", "scope.test:65536", "scope.test/" + "ą" * 507):
+            rule = {"kind": "include", "prefix": prefix, "subdomains": False, "enabled": True}
+            scope = json.dumps({"version": 1, "rules": [rule]}, ensure_ascii=False)
+            self.assertEqual(save_scope_project(self.path, {"action": "scopeSave", "scope": scope}, expected_stamp=stamp),
+                             {"ok": False, "error": "invalid_scope"}, prefix[:100])
+        rule = {"kind": "include", "prefix": "scope.test/@team", "subdomains": False, "enabled": True}
+        scope = json.dumps({"version": 1, "rules": [rule]}).ljust(SCOPE_DOCUMENT_BYTES)
+        request = {"action": "scopeSave", "scope": scope}
+        self.assertEqual(save_scope_project(self.path, dict(request, scope=scope + " "), expected_stamp=stamp),
+                         {"ok": False, "error": "invalid_scope"})
+        result = subprocess.run(
+            [sys.executable, "-m", "wiresift.desktop_project", "--desktop-project-scope-save", str(self.path), stamp],
+            input=json.dumps(request).encode(), capture_output=True, check=True, timeout=5,
+        )
+        self.assertEqual(result.stderr, b"")
+        saved = json.loads(result.stdout)
+        self.assertTrue(saved["ok"], saved.get("error"))
+        self.assertTrue(saved["scope"] == scope)
+        self.assertEqual(read_project(self.path, {"action": "scopeLoad"}, expected_stamp=saved["_projectStamp"]),
+                         {"ok": True, "scope": scope})
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("CREATE TRIGGER scope_probe AFTER UPDATE ON project_scope BEGIN SELECT 1; END")
+        stamp = read_project(self.path, {"action": "open"})["_projectStamp"]
+        before = self.path.read_bytes()
+        self.assertEqual(read_project(self.path, {"action": "scopeLoad"}, expected_stamp=stamp),
+                         {"ok": False, "error": "scope_load_failed"})
+        self.assertEqual(save_scope_project(self.path, request, expected_stamp=stamp), {"ok": False, "error": "scope_save_failed"})
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_encrypted_scope_reopens_and_filters_without_leaving_sidecars(self) -> None:
+        self.require_cipher()
+        path = self.path.with_suffix(".wiresiftx")
+        passphrase = "synthetic scope fixture password"
+        private = {"_passphrase": passphrase}
+        with closing(Project(path, password=passphrase)) as project:
+            selected = project.append(replace(EXCHANGE, url="https://encrypted-scope.test/local"))
+            project.append(replace(EXCHANGE, url="https://another.test/local"))
+        stamp = read_project(path, {"action": "open", **private})["_projectStamp"]
+        rule = {"kind": "include", "prefix": "encrypted-scope.test", "subdomains": False, "enabled": True}
+        scope = json.dumps({"version": 1, "rules": [rule]})
+        saved = save_scope_project(path, {"action": "scopeSave", "scope": scope, **private}, expected_stamp=stamp)
+        self.assertTrue(saved["ok"], saved)
+        self.assertNotIn(b"encrypted-scope.test", path.read_bytes())
+        stamp = saved["_projectStamp"]
+        self.assertEqual(read_project(path, {"action": "scopeLoad", **private}, expected_stamp=stamp),
+                         {"ok": True, "scope": scope})
+        for action in ("history", "resources"):
+            filtered = read_project(path, {"action": action, "scopeOnly": True, **private}, expected_stamp=stamp)
+            self.assertEqual([row["id"] for row in filtered["rows"]], [str(selected)])
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_listener_settings_default_validation_and_stamped_cli_save(self) -> None:
+        stamp = create_project(self.path)["_projectStamp"]
+        load = {"action": "listenerSettingsLoad"}
+        self.assertEqual(read_project(self.path, load), {"ok": False, "error": "invalid_request"})
+        self.assertEqual(read_project(self.path, load, expected_stamp=stamp),
+                         {"ok": True, "settings": DEFAULT_LISTENER_SETTINGS})
+        valid = {"version": 1, "listeners": [{"bindHost": "0.0.0.0", "port": 8081},
+                                            {"bindHost": "2001:db8::1", "port": 0}], "autoStart": True}
+        document = json.dumps(valid, indent=2).ljust(LISTENER_SETTINGS_BYTES)
+        save = {"action": "listenerSettingsSave", "settings": document}
+        before = self.path.read_bytes()
+        for invalid in (
+            json.dumps(dict(valid, version=True)),
+            json.dumps(dict(valid, autoStart="true")),
+            json.dumps(dict(valid, listeners=[])),
+            json.dumps(dict(valid, listeners=[valid["listeners"][1]] * 9)),
+            json.dumps(dict(valid, listeners=[{"bindHost": "::", "port": 8081}])),
+            json.dumps(dict(valid, listeners=[{"bindHost": "127.0.0.1", "port": True}])),
+            json.dumps(dict(valid, listeners=[valid["listeners"][0]] * 2)),
+            json.dumps(valid).replace('"version": 1,', '"version": 1, "version": 1,'),
+            document + " ",
+        ):
+            self.assertEqual(save_listener_settings_project(self.path, dict(save, settings=invalid), expected_stamp=stamp),
+                             {"ok": False, "error": "invalid_listener_settings"})
+        self.assertEqual(self.path.read_bytes(), before)
+        arguments = [sys.executable, "-m", "wiresift.desktop_project", "--desktop-project-listener-settings-save",
+                     str(self.path), stamp]
+        result = subprocess.run(arguments, input=json.dumps(save).encode(), capture_output=True, check=True, timeout=5)
+        self.assertEqual(result.stderr, b"")
+        saved = json.loads(result.stdout)
+        self.assertEqual(saved, {"ok": True, "settings": document,
+                                 "_projectStamp": ":".join(map(str, closed_project_signature(self.path)))})
+        self.assertEqual(read_project(self.path, load, expected_stamp=saved["_projectStamp"]),
+                         {"ok": True, "settings": document})
+        self.assertEqual(save_listener_settings_project(self.path, save, expected_stamp=stamp),
+                         {"ok": False, "error": "project_changed"})
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_listener_settings_remain_in_encrypted_project_copies(self) -> None:
+        self.require_cipher()
+        source = self.path.with_suffix(".wiresiftx")
+        destination = self.path.with_name("Encrypted copy.wiresiftx")
+        passphrase = "synthetic listener fixture"
+        private = {"_passphrase": passphrase}
+        with closing(Project(source, password=passphrase)):
+            pass
+        stamp = read_project(source, {"action": "open", **private})["_projectStamp"]
+        settings = '{"version":1,"listeners":[{"bindHost":"::1","port":48123}],"autoStart":true}'
+        saved = save_listener_settings_project(
+            source, {"action": "listenerSettingsSave", "settings": settings, **private}, expected_stamp=stamp,
+        )
+        self.assertTrue(saved["ok"], saved)
+        self.assertNotIn(settings.encode(), source.read_bytes())
+        create_encrypted_copy(source, destination, source_password=passphrase, destination_password="synthetic copy fixture",
+                              expected_source_signature=closed_project_signature(source))
+        with closing(Project(destination, create=False, read_only=True, password="synthetic copy fixture")) as copy:
+            self.assertEqual(copy.listener_settings(), settings)
+        self.assertEqual(set(source.parent.iterdir()), {source, destination})
+
+    def test_organizer_keeps_copies_when_metadata_moves_and_drops_unreferenced_exchange(self) -> None:
+        captured = b"synthetic initial captured response"
+        with closing(Project(self.path)) as writer:
+            exchange_id = str(writer.append(replace(EXCHANGE, response_preview=captured, response_bytes=len(captured))))
+        stamp = read_project(self.path, {"action": "open"})["_projectStamp"]
+        load = {"action": "organizerLoad"}
+        before = self.path.read_bytes()
+        self.assertEqual(read_project(self.path, load, expected_stamp=stamp), {"ok": True, "organizer": ""})
+        self.assertEqual(self.path.read_bytes(), before)
+        item = {"id": "1", "exchangeId": exchange_id, "collection": "inbox", "status": "new", "note": "Check żółć"}
+        metadata = {"version": 1, "active": "inbox", "collections": [{"id": "1", "name": "Review"}], "items": [item]}
+
+        def save(approved: str) -> dict:
+            return save_organizer_project(self.path, {"action": "organizerSave", "organizer": json.dumps(metadata)},
+                                          expected_stamp=approved)
+
+        initial = save(stamp)
+        self.assertTrue(initial["ok"], initial)
+        self.assertEqual(save(stamp), {"ok": False, "error": "project_changed"})
+        evidence = json.loads(initial["organizer"])["snapshots"][exchange_id]
+        self.assertEqual(set(evidence), {"id", "method", "url", "status", "request", "response"})
+        self.assertIn(captured.decode(), evidence["response"]["raw"])
+        self.assertIn("73 79 6e 74", evidence["response"]["hex"])
+        self.assertEqual(evidence["response"]["bodyBytes"], len(captured))
+
+        changed = b"synthetic source changed outside Organizer"
+        with closing(Project(self.path, create=False)) as writer, writer._db:
+            writer._db.execute("UPDATE exchanges SET response_preview = ?, response_bytes = ? WHERE id = ?",
+                               (changed, len(changed), int(exchange_id)))
+        stamp = read_project(self.path, {"action": "open"})["_projectStamp"]
+        self.assertIn(changed.decode(), read_project(self.path, {"action": "message", "id": exchange_id},
+                                                     expected_stamp=stamp)["response"]["raw"])
+        item.update(collection="1", status="done")
+        metadata["active"] = "1"
+        moved = save(stamp)
+        self.assertTrue(moved["ok"], moved)
+        reopened = read_project(self.path, load, expected_stamp=moved["_projectStamp"])
+        self.assertEqual(reopened["organizer"], moved["organizer"])
+        state = json.loads(reopened["organizer"])
+        self.assertEqual(state["items"], [item])
+        self.assertEqual(state["snapshots"], {exchange_id: evidence})
+        metadata["items"].clear()
+        removed = save(moved["_projectStamp"])
+        self.assertTrue(removed["ok"], removed)
+        self.assertEqual(json.loads(removed["organizer"])["snapshots"], {})
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_organizer_refuses_forged_evidence_invalid_membership_and_missing_exchanges(self) -> None:
+        stamp = create_project(self.path)["_projectStamp"]
+        before = self.path.read_bytes()
+        item = {"id": "1", "exchangeId": "99", "collection": "inbox", "status": "review", "note": "A note"}
+        metadata = {"version": 1, "active": "inbox", "collections": [], "items": [item]}
+
+        def save(data: dict) -> dict:
+            return save_organizer_project(self.path, {"action": "organizerSave", "organizer": json.dumps(data)},
+                                          expected_stamp=stamp)
+
+        for invalid in (dict(metadata, snapshots={}), dict(metadata, active="2"), dict(metadata, items=[item, item]),
+                        dict(metadata, items=[dict(item, collection="2")]), dict(metadata, items=[dict(item, id="01")])):
+            self.assertEqual(save(invalid), {"ok": False, "error": "invalid_organizer"})
+        self.assertEqual(save(metadata), {"ok": False, "error": "not_found"})
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_encrypted_organizer_cli_reopens_without_plaintext_or_sidecars(self) -> None:
+        self.require_cipher()
+        path = self.path.with_suffix(".wiresiftx")
+        password = "synthetic Organizer fixture password"
+        captured = b"synthetic encrypted Organizer evidence"
+        note = "Encrypted synthetic Organizer note żółć"
+        with closing(Project(path, password=password)) as writer:
+            exchange_id = str(writer.append(replace(EXCHANGE, response_preview=captured, response_bytes=len(captured))))
+        stamp = read_project(path, {"action": "open", "_passphrase": password})["_projectStamp"]
+        metadata = {"version": 1, "active": "inbox", "collections": [], "items": [
+            {"id": "1", "exchangeId": exchange_id, "collection": "inbox", "status": "new", "note": note},
+        ]}
+        request = {"action": "organizerSave", "organizer": json.dumps(metadata), "_passphrase": password}
+        result = subprocess.run(
+            [sys.executable, "-m", "wiresift.desktop_project", "--desktop-project-organizer-save", str(path), stamp],
+            input=json.dumps(request).encode(), capture_output=True, check=True, timeout=5,
+        )
+        self.assertEqual(result.stderr, b"")
+        self.assertNotIn(password.encode(), result.stdout)
+        saved = json.loads(result.stdout)
+        self.assertTrue(saved["ok"], saved.get("error"))
+        loaded = read_project(path, {"action": "organizerLoad", "_passphrase": password}, expected_stamp=saved["_projectStamp"])
+        self.assertEqual(loaded, {"ok": True, "organizer": saved["organizer"]})
+        self.assertIn(captured.decode(), json.loads(loaded["organizer"])["snapshots"][exchange_id]["response"]["raw"])
+        self.assertNotIn(captured, path.read_bytes())
+        self.assertNotIn(note.encode(), path.read_bytes())
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_existing_project_history_pagination_and_message_modes(self) -> None:
         exchange = replace(
             EXCHANGE, url="https://inventory.test/orders?", request_preview=b'{"sku":12,"sku":1e2}',
@@ -343,8 +792,121 @@ class DesktopProjectTest(unittest.TestCase):
         self.assertIn("00 3c 65 78", message["response"]["hex"])
         self.assertIn("ff", message["response"]["hex"])
         self.assertIn("<example>", message["response"]["raw"])
+        self.assertEqual(b64decode(message["request"]["bodyBase64"], validate=True), exchange.request_preview)
+        self.assertEqual(b64decode(message["response"]["bodyBase64"], validate=True), exchange.response_preview)
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(set(self.path.parent.iterdir()), directory)
+
+    def test_selected_exchange_reports_ordered_http_details_and_raw_decode_provenance(self) -> None:
+        form = b"item=one&item=%C5%BC%C3%B3%C5%82%C4%87&blank=&flag&broken=%GG"
+        expires = "Wed, 21 Oct 2015 07:28:00 GMT"
+        request_headers = (("Cookie", 'sid=old; q="v;w"; invalid'), ("Cookie", "sid=new; blank="),
+                           ("Content-Type", 'application/x-www-form-urlencoded; charset="UTF-8"'),
+                           ("Content-Length", str(len(form))))
+        response_headers = (("Set-Cookie", f"sid=1; Path=/; Expires={expires}; HttpOnly; Path=/later"),
+                            ("Set-Cookie", "sid=2; Path=/test; Secure"))
+        fixture = replace(
+            EXCHANGE, method="POST", url="https://inventory.test/%2F/orders?ref=one&ref=two+words&flag&blank=&bad=%ZZ&byte=%FF",
+            request_headers=request_headers, response_headers=response_headers, request_preview=form, request_bytes=len(form),
+        )
+        with closing(Project(self.path)) as writer:
+            exchange_id = str(writer.append(fixture))
+        reply = read_project(self.path, {"action": "message", "id": exchange_id})
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual([(header["name"], header["value"]) for header in reply["request"]["headers"]], list(request_headers))
+        self.assertEqual([(header["name"], header["value"]) for header in reply["response"]["headers"]], list(response_headers))
+        self.assertFalse(reply["request"]["headersTruncated"])
+        self.assertFalse(reply["response"]["headersTruncated"])
+        details = reply["details"]
+        self.assertEqual(details["attributes"], {"method": "POST", "scheme": "https", "path": "/%2F/orders",
+                                                 "httpVersion": None, "truncated": False})
+        query = details["query"]["rows"]
+        self.assertEqual([(row["name"], row["value"], row["decode"]) for row in query], [
+            ("ref", "one", "raw"), ("ref", "two words", "decoded"), ("flag", None, "raw"),
+            ("blank", "", "raw"), ("bad", "%ZZ", "invalid"), ("byte", "%FF", "invalid"),
+        ])
+        self.assertEqual(query[1]["rawValue"], "two+words")
+        self.assertIsNone(query[2]["rawValue"])
+        self.assertEqual(query[3]["rawValue"], "")
+        self.assertEqual(details["form"]["state"], "parsed")
+        self.assertEqual([(row["name"], row["value"], row["decode"]) for row in details["form"]["rows"]], [
+            ("item", "one", "raw"), ("item", "żółć", "decoded"), ("blank", "", "raw"),
+            ("flag", None, "raw"), ("broken", "%GG", "invalid"),
+        ])
+        self.assertEqual([(row["name"], row["value"], row["decode"]) for row in details["requestCookies"]["rows"]], [
+            ("sid", "old", "raw"), ("q", "v;w", "quoted"), ("invalid", None, "invalid"),
+            ("sid", "new", "raw"), ("blank", "", "raw"),
+        ])
+        cookies = details["responseCookies"]["rows"]
+        self.assertEqual([(row["name"], row["value"]) for row in cookies], [("sid", "1"), ("sid", "2")])
+        self.assertEqual([(row["name"], row["value"]) for row in cookies[0]["attributes"]], [
+            ("Path", "/"), ("Expires", expires), ("HttpOnly", None), ("Path", "/later"),
+        ])
+
+    def test_selected_exchange_refuses_untrusted_form_and_marks_missing_sources(self) -> None:
+        body = b"safe=1&last=part"
+        urlencoded = (("Content-Type", "application/x-www-form-urlencoded"),)
+        with closing(Project(self.path)) as writer:
+            partial_id = writer.append(replace(EXCHANGE, url="https://inventory.test/orders?value=" + "a" * 8300,
+                                               request_headers=urlencoded, request_preview=body, request_bytes=len(body) + 10))
+            method_id = writer.append(replace(EXCHANGE, method="A" * 300, url="https://inventory.test/orders?complete=1"))
+            damaged_target_id = writer.append(replace(EXCHANGE, url="https://inventory.test/orders?cut=1\0rest"))
+            multipart_id = writer.append(replace(EXCHANGE, request_headers=(("Content-Type", "multipart/form-data; boundary=example"),),
+                                                 request_preview=body, request_bytes=len(body)))
+            omitted_id = writer.append(replace(EXCHANGE, request_headers=(("X-Large", "a" * (512 * 1024)),)))
+
+        def selected(exchange_id: int) -> dict:
+            return read_project(self.path, {"action": "message", "id": str(exchange_id)})
+
+        partial = selected(partial_id)["details"]
+        for group in (partial["query"], partial["form"]):
+            self.assertEqual(group, {"state": "incomplete", "rows": [], "truncated": True})
+        long_method = selected(method_id)
+        self.assertTrue(long_method["request"]["previewTruncated"])
+        self.assertTrue(long_method["details"]["attributes"]["truncated"])
+        self.assertEqual([(row["name"], row["value"]) for row in long_method["details"]["query"]["rows"]], [("complete", "1")])
+        self.assertEqual(long_method["details"]["query"]["state"], "parsed")
+        self.assertEqual(selected(damaged_target_id)["details"]["query"], {"state": "incomplete", "rows": [], "truncated": True})
+        self.assertEqual(selected(multipart_id)["details"]["form"], {"state": "unsupported", "rows": [], "truncated": False})
+        omitted = selected(omitted_id)
+        self.assertTrue(omitted["request"]["headersOmitted"])
+        self.assertFalse(omitted["request"]["headersTruncated"])
+        for group in (omitted["details"]["form"], omitted["details"]["requestCookies"]):
+            self.assertEqual(group, {"state": "unavailable", "rows": [], "truncated": False})
+
+    def test_selected_message_frame_retains_payloads_and_bounds_detail_rows(self) -> None:
+        headers = tuple((f"X-Large-{index}", "🧪" * 520) for index in range(20))
+        request_headers = headers + (("Cookie", "; ".join(f"c{index}=v" for index in range(40))),)
+        attributes = "; ".join(f"Attr{index}=abc" for index in range(15))
+        response_headers = headers + (("Set-Cookie", "session=example; " + attributes),)
+        query = "&".join(f"p{index}={'a' * 110}" for index in range(40))
+        body = ("🧪" * 1024).encode()
+        fixture = replace(EXCHANGE, url="https://inventory.test/data?" + query, request_headers=request_headers,
+                          response_headers=response_headers, request_preview=body, request_bytes=len(body),
+                          response_preview=body, response_bytes=len(body))
+        with closing(Project(self.path)) as writer:
+            exchange_ids = [str(writer.append(fixture)) for _ in range(2)]
+        stamp = read_project(self.path, {"action": "open"})["_projectStamp"]
+        for exchange_id in exchange_ids:
+            result = subprocess.run(
+                [sys.executable, "-m", "wiresift.desktop_project", "--desktop-project-read", str(self.path), stamp],
+                input=json.dumps({"action": "message", "id": exchange_id}).encode(), capture_output=True, check=True, timeout=5,
+            )
+            self.assertEqual(result.stderr, b"")
+            self.assertLessEqual(len(result.stdout), _REPLY_BYTES)
+            reply = json.loads(result.stdout)
+            self.assertTrue(reply["ok"], reply.get("error"))
+            self.assertEqual(reply["id"], exchange_id)
+            self.assertEqual(b64decode(reply["request"]["bodyBase64"], validate=True), body)
+            self.assertTrue(reply["request"]["headersTruncated"])
+            self.assertTrue(reply["response"]["headersTruncated"])
+            details = reply["details"]
+            self.assertEqual(len(details["query"]["rows"]), 32)
+            self.assertTrue(details["query"]["truncated"])
+            self.assertEqual(len(details["requestCookies"]["rows"]), 32)
+            self.assertTrue(details["requestCookies"]["truncated"])
+            self.assertEqual(len(details["responseCookies"]["rows"][0]["attributes"]), 12)
+            self.assertTrue(details["responseCookies"]["truncated"])
 
     def test_generic_errors_and_old_schema_remains_unchanged(self) -> None:
         with closing(Project(self.path)) as project:
@@ -358,6 +920,26 @@ class DesktopProjectTest(unittest.TestCase):
         encrypted = self.path.with_suffix(".wiresiftx")
         self.assertEqual(read_project(encrypted, {"action": "open"})["error"], "unsupported_project")
         self.assertEqual(read_project(self.path, {"action": "open", "_passphrase": "synthetic"})["error"], "invalid_request")
+
+    def test_replay_validates_destination_and_source_before_using_edited_binary_request(self) -> None:
+        captured = replace(EXCHANGE, url="https://inventory.test/captured", request_headers=(("Authorization", "sample"),))
+        with closing(Project(self.path)) as project:
+            source_id = str(project.append(captured))
+        stamp = read_project(self.path, {"action": "open"})["_projectStamp"]
+        before = self.path.read_bytes()
+        body = b"\x00\xff"
+        command = {"action": "replay", "id": source_id, "origin": "http://127.0.0.1:8000",
+                   "method": "POST", "path": "/edited", "contentType": "application/octet-stream",
+                   "bodyBase64": "AP8="}
+
+        with patch("wiresift.desktop_project._send_replay", return_value={"ok": True}) as send:
+            self.assertEqual(replay_project(self.path, {**command, "origin": "http://inventory.test:8000"},
+                                            expected_stamp=stamp)["error"], "replay_invalid_destination")
+            self.assertEqual(replay_project(self.path, command, expected_stamp="outdated")["error"], "project_changed")
+            send.assert_not_called()
+            self.assertEqual(replay_project(self.path, command, expected_stamp=stamp), {"ok": True})
+            send.assert_called_once_with("127.0.0.1", 8000, "POST", "/edited", "application/octet-stream", body)
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_active_project_and_replaced_selection_are_rejected(self) -> None:
         with closing(Project(self.path)) as writer:

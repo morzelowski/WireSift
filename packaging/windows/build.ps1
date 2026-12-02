@@ -6,15 +6,22 @@ param(
     [string] $SqlcipherWheel,
     [switch] $HtmlWorkspace,
     [switch] $IncludeNativeCapture,
-    [string] $NativeCaptureNotices
+    [string] $NativeCaptureNotices,
+    [string] $ChromiumArchive,
+    [string] $ChromiumLicense,
+    [string] $ChromiumCredits
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 if ($HtmlWorkspace) {
-    if ($IncludeNativeCapture) { throw 'The HTML preview packages the project helper only.' }
     if (-not $PSBoundParameters.ContainsKey('OutputDirectory')) { $OutputDirectory = 'dist/windows-html' }
+}
+$includeChromium = [bool]($ChromiumArchive -or $ChromiumLicense -or $ChromiumCredits)
+if ($includeChromium -and (-not $HtmlWorkspace -or -not $IncludeNativeCapture -or
+    -not $ChromiumArchive -or -not $ChromiumLicense -or -not $ChromiumCredits)) {
+    throw 'Bundled Chromium requires -HtmlWorkspace, -IncludeNativeCapture and all three Chromium input files.'
 }
 
 $repo = git rev-parse --show-toplevel
@@ -78,7 +85,8 @@ if ($SqlcipherWheel) {
     $extensionHash = (Get-FileHash -LiteralPath $extension -Algorithm SHA256).Hash
 }
 if ($IncludeNativeCapture) {
-    & $python (Join-Path $repo 'engine\build_extension.py')
+    # Both installers reuse Cargo artifacts built against the same caller Python.
+    python (Join-Path $repo 'engine\build_extension.py')
     if ($LASTEXITCODE -ne 0) { throw 'Building the Rust capture extension failed.' }
     $nativeSource = Join-Path $repo 'wiresift\_native_capture.pyd'
     $nativeCaptureHash = (Get-FileHash -LiteralPath $nativeSource -Algorithm SHA256).Hash
@@ -88,6 +96,7 @@ if ($IncludeNativeCapture) {
     if (-not (Test-Path -LiteralPath $stablePythonDll -PathType Leaf)) {
         throw 'The selected Python runtime does not include python3.dll.'
     }
+    $stablePythonHash = (Get-FileHash -LiteralPath $stablePythonDll -Algorithm SHA256).Hash
 }
 
 $dist = Join-Path $work 'frozen'
@@ -104,6 +113,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Freezing WireSift failed.' }
 $outputName = 'WireSift-Setup'
 $noticePath = Join-Path $PSScriptRoot 'NOTICES.txt'
 $payload = Join-Path $dist 'WireSift'
+$pythonPayload = $payload
 $launchers = @((Join-Path $payload 'WireSift.exe'), (Join-Path $payload 'WireSiftMCP.exe'))
 if ($HtmlWorkspace) {
     $outputName = 'WireSift-HTML-Setup'
@@ -113,15 +123,25 @@ if ($HtmlWorkspace) {
         $_.Name -match '^(_tkinter\.pyd|tcl\d+.*\.dll|tk\d+.*\.dll|_tcl_data|_tk_data)$'
     })
     if ($tkRuntime.Count -ne 0) { throw 'The HTML preview unexpectedly contains Tk.' }
+    $yamlExtensions = @(Get-ChildItem -LiteralPath $projectHelper -Filter '_yaml*.pyd' -File -Recurse |
+        Where-Object { $_.Directory.Name -ceq 'yaml' })
+    if ($yamlExtensions.Count -ne 1) { throw 'Expected one PyYAML extension in the frozen HTML project helper.' }
     $payload = Join-Path $work 'html-payload'
     $project = Join-Path $PSScriptRoot 'html\WireSiftHtml.csproj'
     $dotnetArtifacts = Join-Path $work 'dotnet'
     dotnet publish $project --configuration Release --output $payload --artifacts-path $dotnetArtifacts `
         "-p:Version=$Version"
     if ($LASTEXITCODE -ne 0) { throw 'Publishing the WireSift HTML host failed.' }
-    $runtime = Join-Path $payload 'Runtime'
-    Copy-Item -LiteralPath $projectHelper -Destination $runtime -Recurse
-    $launchers = @((Join-Path $payload 'WireSiftHtml.exe'), (Join-Path $runtime 'WireSiftProject.exe'))
+    $pythonPayload = Join-Path $payload 'Runtime'
+    Copy-Item -LiteralPath $projectHelper -Destination $pythonPayload -Recurse
+    if ($includeChromium) {
+        $chromiumPackager = Join-Path $PSScriptRoot 'embed-chromium.py'
+        & $python $chromiumPackager stage $ChromiumArchive $ChromiumLicense $ChromiumCredits $payload
+        if ($LASTEXITCODE -ne 0) { throw 'Staging the pinned Windows Chromium payload failed.' }
+        & $python $chromiumPackager verify $payload
+        if ($LASTEXITCODE -ne 0) { throw 'Verifying the staged Windows Chromium payload failed.' }
+    }
+    $launchers = @((Join-Path $payload 'WireSiftHtml.exe'), (Join-Path $pythonPayload 'WireSiftProject.exe'))
 }
 
 $launcherProbe = @'
@@ -145,16 +165,19 @@ if ($SqlcipherWheel) {
 }
 $nativeExtensions = @(Get-ChildItem -LiteralPath $payload -Filter '_native_capture*.pyd' -File -Recurse)
 if ($IncludeNativeCapture) {
-    $expectedNative = Join-Path $payload '_internal\wiresift\_native_capture.pyd'
+    $expectedNative = Join-Path $pythonPayload '_internal\wiresift\_native_capture.pyd'
     if ($nativeExtensions.Count -ne 1 -or -not (Test-Path -LiteralPath $expectedNative -PathType Leaf)) {
         throw 'Expected one Stable ABI Rust capture extension in the frozen WireSift package.'
     }
     if ((Get-FileHash -LiteralPath $expectedNative -Algorithm SHA256).Hash -ne $nativeCaptureHash) {
         throw 'The frozen Rust capture extension differs from the native build.'
     }
-    $embeddedDll = Join-Path $payload '_internal\python3.dll'
+    $embeddedDll = Join-Path $pythonPayload '_internal\python3.dll'
     if (-not (Test-Path -LiteralPath $embeddedDll -PathType Leaf)) {
         throw 'The frozen WireSift package is missing the Stable ABI Python DLL.'
+    }
+    if ((Get-FileHash -LiteralPath $embeddedDll -Algorithm SHA256).Hash -ne $stablePythonHash) {
+        throw 'The frozen Stable ABI Python DLL differs from the verified runtime.'
     }
     $probe = @'
 import sys
@@ -169,6 +192,11 @@ if binary.FILE_HEADER.Machine != 0x8664 or python_imports != {b"python3.dll"}:
     & $python -c $probe $expectedNative
     if ($LASTEXITCODE -ne 0) { throw 'Inspecting the frozen Rust capture extension failed.' }
     Write-Host 'Verified the frozen Rust capture extension and Stable ABI Python DLL.'
+    if ($HtmlWorkspace) {
+        $captureProbe = if ($SqlcipherWheel) { '--check-native-encrypted-capture' } else { '--check-native-capture' }
+        & (Join-Path $pythonPayload 'WireSiftProject.exe') $captureProbe
+        if ($LASTEXITCODE -ne 0) { throw 'The frozen HTML project helper failed its Rust capture check.' }
+    }
 } elseif ($nativeExtensions.Count -ne 0) {
     throw 'The Python-only package unexpectedly contains the Rust capture extension.'
 }
@@ -193,6 +221,13 @@ foreach ($line in $licenseEntries) {
     Copy-Item -LiteralPath $license -Destination $licenseDestination.FullName
 }
 if ($HtmlWorkspace) {
+    $yamlNotices = Join-Path $repo 'packaging\licenses'
+    foreach ($name in @('PyYAML-6.0.4.txt', 'LibYAML-0.2.6.txt')) {
+        $license = Join-Path $yamlNotices $name
+        $hash = (Get-FileHash -LiteralPath $license -Algorithm SHA256).Hash.ToLowerInvariant()
+        Copy-Item -LiteralPath $license -Destination $licenseDestination.FullName
+        $licenseEntries += "$hash  $name"
+    }
     $licenseEntries | Set-Content -Encoding ascii (Join-Path $licenseDestination.FullName 'SHA256SUMS')
 } else {
     Copy-Item -LiteralPath $licenseChecksums -Destination $licenseDestination.FullName
@@ -206,7 +241,10 @@ if ($IncludeNativeCapture) {
 }
 
 $installerArguments = @('/Qp', "/O$($output.FullName)", "/DWireSiftVersion=$Version", "/DWireSiftPayload=$payload")
-if ($HtmlWorkspace) { $installerArguments += '/DWireSiftHtml=1' }
+if ($HtmlWorkspace) {
+    $installerArguments += '/DWireSiftHtml=1'
+    if ($IncludeNativeCapture) { $installerArguments += '/DWireSiftNativeCapture=1' }
+}
 & $compiler @installerArguments (Join-Path $PSScriptRoot 'WireSift.iss')
 if ($LASTEXITCODE -ne 0) { throw 'Building WireSift Setup failed.' }
 

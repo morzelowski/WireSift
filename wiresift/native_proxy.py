@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from ipaddress import ip_address
 from os import PathLike
 
 from .model import Exchange, HttpClientSocket, TlsMetadata
@@ -19,8 +20,8 @@ class NativeProxy:
         self, origin: str | None, on_exchange: Callable[[Exchange], None], *, port: int = 0,
         ca_file: str | PathLike[str] | None = None, bind_host: str = DEFAULT_HTTP_BIND_HOST,
     ):
-        self._bind_host = normalize_bind_host(bind_host)
-        self._origin = _parse_listener_origin(origin, self._bind_host)
+        self._bind_host = normalize_bind_host(bind_host, allow_ipv4_wildcard=origin is None)
+        self._origin = None if origin is None else _parse_listener_origin(origin, self._bind_host)
         if not isinstance(port, int) or not 0 <= port <= 65535:
             raise ValueError("Enter a port between 0 and 65535.")
         if ca_file is not None and (self._origin is None or self._origin.scheme != "https"):
@@ -29,9 +30,15 @@ class NativeProxy:
             from ._native_capture import Listener
         except ImportError:
             raise NativeProxyUnavailable("The Rust HTTP capture engine is unavailable.") from None
+        self._request_listener = None
         if self._origin is None:
             if not callable(getattr(Listener, "from_request", None)):
                 raise NativeProxyUnavailable("The installed Rust engine does not support request-selected routing.")
+            self._request_listener = Listener.from_request
+            if not ip_address(self._bind_host).is_loopback:
+                self._request_listener = getattr(Listener, "from_local_interfaces", None)
+                if not callable(self._request_listener):
+                    raise NativeProxyUnavailable("The installed Rust engine does not support same-device interface listeners.")
         elif self._bind_host != DEFAULT_HTTP_BIND_HOST and not getattr(Listener, "SUPPORTS_BIND_HOST", False):
             raise NativeProxyUnavailable("The installed Rust engine does not support a custom listener address.")
 
@@ -65,8 +72,8 @@ class NativeProxy:
 
     def _start_listener(self):
         origin = self._origin
-        if origin is None:
-            return self._listener_type.from_request(self._port, self._bind_host)
+        if self._request_listener is not None:
+            return self._request_listener(self._port, self._bind_host)
         options = {} if self._bind_host == DEFAULT_HTTP_BIND_HOST else {"bind_host": self._bind_host}
         try:
             return self._listener_type(origin.scheme, origin.host, origin.port, self._port, self._ca_file, **options)

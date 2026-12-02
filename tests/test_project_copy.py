@@ -1,6 +1,7 @@
 """Verify portable encrypted project snapshots using disposable fixture data."""
 
 import errno
+import json
 import os
 import sqlite3
 import stat
@@ -19,8 +20,11 @@ from tests.test_pcap import ipv4, pcap_header, pcap_record
 from tests.test_project import CLIENT_SOCKET, RELAY
 from tests.test_project_encryption import exchange
 from wiresift import project_cipher, project_copy
-from wiresift.model import Annotation, HttpOpeningCandidate
-from wiresift.project import SCHEMA_VERSION, Project, ProjectEncryptionUnavailable, ProjectFormatError, ProjectUnlockError
+from wiresift.model import Annotation, HttpOpeningCandidate, ImportedHarExchange
+from wiresift.project import (
+    SCHEMA_VERSION, Project, ProjectChangedError, ProjectEncryptionUnavailable, ProjectFormatError, ProjectUnlockError,
+    closed_project_signature, save_closed_har_import,
+)
 from wiresift.project_copy import ProjectCopyCancelled, ProjectCopyDurabilityError, create_encrypted_copy
 
 
@@ -62,6 +66,130 @@ class ProjectCopyTests(unittest.TestCase):
     def assert_no_copy(self) -> None:
         self.assertFalse(os.path.lexists(self.destination))
         self.assertEqual(list(self.work.glob(".wiresift-copy-*")), [])
+
+    def desktop_copy(self, command, *, stamp=None, script=None):
+        if stamp is None:
+            stamp = ":".join(map(str, closed_project_signature(self.source)))
+        invocation = ("-m", "wiresift.desktop_project") if script is None else ("-c", script)
+        result = subprocess.run(
+            [sys.executable, *invocation, "--desktop-project-encrypted-copy", str(self.source), stamp],
+            input=command if isinstance(command, bytes) else json.dumps(command).encode(),
+            capture_output=True, check=True, timeout=15,
+        )
+        self.assertEqual(len(result.stdout.splitlines()), 1)
+        return json.loads(result.stdout)
+
+    def desktop_command(self, **fields):
+        return {"action": "projectEncryptedCopy", "_destination": str(self.destination),
+                "_copyPassphrase": self.destination_password, **fields}
+
+    def test_desktop_copy_seals_plain_and_encrypted_sources_without_touching_them(self):
+        sample = exchange(b"synthetic closed desktop project response")
+        for password in (None, self.source_password):
+            with self.subTest(encrypted=password is not None):
+                if password is not None:
+                    self.source = self.source.with_suffix(".wiresiftx")
+                with closing(Project(self.source, password=password)) as source:
+                    record_id = source.append(sample)
+                    note = Annotation("Synthetic desktop copy notice", True)
+                    source.save_annotation(record_id, note)
+                    saved_filter = source.save_history_filter("Synthetic scoped filter", "sample", status_class=2)
+                source_stamp = ":".join(map(str, closed_project_signature(self.source)))
+                archive_entry = ImportedHarExchange(sample, 1, False, False, True)
+                save_closed_har_import(self.source, "a" * 64, "Synthetic archive.har", [archive_entry],
+                                       expected_stamp=source_stamp, password=password)
+                signature = closed_project_signature(self.source)
+                original = self.source.read_bytes()
+                secret_fields = {} if password is None else {"_passphrase": password}
+
+                if password is not None:
+                    self.assertEqual(self.desktop_copy(self.desktop_command(_passphrase="Wrong synthetic passphrase")),
+                                     {"ok": False, "error": "unlock_failed"})
+                    self.assert_no_copy()
+                self.assertEqual(self.desktop_copy(self.desktop_command(**secret_fields)), {"ok": True})
+
+                self.assertEqual(closed_project_signature(self.source), signature)
+                self.assertEqual(self.source.read_bytes(), original)
+                closed_project_signature(self.destination)
+                self.assertNotIn(sample.response_preview, self.destination.read_bytes())
+                with closing(Project(self.destination, create=False, read_only=True, password=self.destination_password)) as copied:
+                    self.assertEqual(copied.get(record_id), sample)
+                    self.assertEqual(copied.annotation(record_id), note)
+                    self.assertEqual(copied.history_filters(), [saved_filter])
+                    imported_id = next(item.id for item in copied.history() if item.id != record_id)
+                    self.assertEqual(copied.har_provenance(imported_id).source_name, "Synthetic archive.har")
+                self.destination.unlink()
+        self.assert_no_copy()
+
+    def test_desktop_copy_rejects_bad_requests_stale_source_and_destination_collisions(self):
+        with closing(Project(self.source)):
+            pass
+        stamp = ":".join(map(str, closed_project_signature(self.source)))
+        command = self.desktop_command()
+        for invalid in (
+            self.desktop_command(_passphrase="unexpected"), self.desktop_command(_copyPassphrase=""),
+            self.desktop_command(_copyPassphrase="ż" * 513), self.desktop_command(_destination="relative.wiresiftx"),
+            self.desktop_command(_destination=str(self.destination.with_suffix(".wiresift"))),
+            (json.dumps(command)[:-1] + ', "action":"projectEncryptedCopy"}').encode(),
+        ):
+            self.assertEqual(self.desktop_copy(invalid, stamp=stamp), {"ok": False, "error": "invalid_request"})
+        self.assertEqual(self.desktop_copy(command, stamp=stamp + ":0"), {"ok": False, "error": "project_changed"})
+
+        sidecar = Path(f"{self.source}-wal")
+        sidecar.touch()
+        self.assertEqual(self.desktop_copy(command, stamp=stamp), {"ok": False, "error": "project_busy"})
+        self.assertTrue(sidecar.exists())
+        sidecar.unlink()
+
+        self.destination.write_bytes(b"synthetic preexisting destination")
+        self.assertEqual(self.desktop_copy(command, stamp=stamp), {"ok": False, "error": "project_exists"})
+        self.assertEqual(self.destination.read_bytes(), b"synthetic preexisting destination")
+        self.destination.unlink()
+        self.source.unlink()
+        self.assertEqual(self.desktop_copy(command, stamp=stamp), {"ok": False, "error": "project_changed"})
+        self.assert_no_copy()
+
+    def test_closed_copy_rechecks_approved_revision_after_verifying_staged_file(self):
+        with closing(Project(self.source)):
+            pass
+        stamp = closed_project_signature(self.source)
+        verify_stage = project_copy._verify_staged_copy
+
+        def verify_then_change_source(*args):
+            verify_stage(*args)
+            metadata = self.source.stat()
+            os.utime(self.source, ns=(metadata.st_atime_ns, metadata.st_mtime_ns + 1_000_000_000))
+
+        with patch.object(project_copy, "_verify_staged_copy", side_effect=verify_then_change_source):
+            with self.assertRaises(ProjectChangedError):
+                self.copy(expected_source_signature=stamp)
+        self.assert_no_copy()
+        closed_project_signature(self.source)
+
+    @unittest.skipUnless(os.name == "posix", "SIGTERM allows graceful cleanup on POSIX")
+    def test_desktop_copy_cleans_encrypted_staging_on_sigterm_before_publication(self):
+        with closing(Project(self.source)):
+            pass
+        stamp = closed_project_signature(self.source)
+        script = dedent("""
+            import os
+            import signal
+            from unittest.mock import patch
+            from wiresift import desktop_project, project_copy
+
+            verify = project_copy._verify_staged_copy
+
+            def terminate_after_verification(*args):
+                verify(*args)
+                os.kill(os.getpid(), signal.SIGTERM)
+
+            with patch.object(project_copy, "_verify_staged_copy", side_effect=terminate_after_verification):
+                desktop_project.main()
+        """)
+        self.assertEqual(self.desktop_copy(self.desktop_command(), script=script),
+                         {"ok": False, "error": "project_copy_failed"})
+        self.assertEqual(closed_project_signature(self.source), stamp)
+        self.assert_no_copy()
 
     def test_converts_legacy_plaintext_and_migrates_only_the_copy(self):
         sample = exchange(b"synthetic legacy project response")

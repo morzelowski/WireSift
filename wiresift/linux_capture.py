@@ -1,13 +1,20 @@
 """Private, deadline-bounded capture helper transport for the Linux desktop."""
 
+from __future__ import annotations
+
 import json
 import os
 import selectors
 import subprocess
 from threading import Event
 import time
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .capture import HttpListenerConfig
 
 LIVE_READ_ACTIONS = frozenset({"history", "message"})
+HISTORY_COMMAND_LIMIT = 32 * 1024
 
 _FRAME_LIMIT = 8192
 _LIVE_READ_REPLY_LIMIT = 512 * 1024
@@ -17,10 +24,12 @@ _GRACEFUL_CLOSE_SECONDS = 5
 class CaptureClient:
     """Own one child and one request at a time on the host's worker thread."""
 
-    def __init__(self, arguments: tuple[str, ...]) -> None:
+    def __init__(self, arguments: tuple[str, ...], *, listeners: tuple[HttpListenerConfig, ...] = ()) -> None:
         self._arguments = arguments
         self._process: subprocess.Popen | None = None
         self._closing = Event()
+        self.listeners = listeners
+        self.bound_addresses: tuple[str, ...] = ()
 
     @property
     def alive(self) -> bool:
@@ -31,13 +40,14 @@ class CaptureClient:
         self._closing.set()
 
     def exchange(self, fields: dict, *, timeout: float = 8.0) -> dict:
+        action = fields["action"]
         frame = json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
-        if len(frame) > _FRAME_LIMIT:
+        if len(frame) > (HISTORY_COMMAND_LIMIT if action == "history" else _FRAME_LIMIT):
             raise ValueError("Invalid capture request frame")
         deadline = time.monotonic() + timeout
         if self._closing.is_set():
             raise OSError("Capture helper is closing")
-        if fields["action"] == "captureStart" and self._process is None:
+        if action == "captureStart" and self._process is None:
             self._process = subprocess.Popen(
                 self._arguments, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, bufsize=0,
@@ -47,7 +57,7 @@ class CaptureClient:
         if not self.alive or self._process.stdin.closed or self._process.stdout.closed:
             raise OSError("Capture helper is unavailable")
         self._write(self._process.stdin.fileno(), frame, deadline)
-        reply_limit = _LIVE_READ_REPLY_LIMIT if fields["action"] in LIVE_READ_ACTIONS else _FRAME_LIMIT
+        reply_limit = _LIVE_READ_REPLY_LIMIT if action in LIVE_READ_ACTIONS else _FRAME_LIMIT
         return self._read(self._process.stdout.fileno(), deadline, reply_limit)
 
     @staticmethod

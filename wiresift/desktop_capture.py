@@ -1,13 +1,19 @@
-"""Own one Rust loopback HTTP capture for a desktop window over private stdio."""
+"""Own a Rust same-device HTTP capture session for a desktop window over private stdio."""
 
 from functools import partial
 import json
 from pathlib import Path
+import sqlite3
 import sys
 from time import monotonic, sleep
+from uuid import uuid4
 
-from .capture import CaptureSession
-from .desktop_project import _history, _history_request, _id, _passphrase, _reply_frame, _selected_exchange
+from .capture import CaptureSession, CaptureStatus, HttpListenerConfig
+from .desktop_project import (
+    _history, _history_request, _history_selectors, _id, _passphrase, _reply_frame, _scope_only, _selected_exchange,
+)
+from .diagnostics import DiagnosticLog, Event, capture_event_counts, diagnostics_path
+from .listener_settings import HTTP_LISTENER_LIMIT, listener_endpoints
 from .native_proxy import NativeProxyUnavailable
 from .project import (
     ENCRYPTED_PROJECT_SUFFIX, PROJECT_ERRORS, ProjectBusyError, ProjectChangedError,
@@ -15,18 +21,53 @@ from .project import (
 )
 
 _FRAME_LIMIT = 8192
+_HISTORY_FRAME_LIMIT = 32 * 1024
 _STOP_TIMEOUT = 4
-_LOOPBACK = ("127.0.0.1", "::1")
+_DIAGNOSTICS_TIMEOUT = 0.05
+
+
+class _CaptureDiagnostics:
+    """Best-effort operational events for one validated capture session."""
+
+    def __init__(self) -> None:
+        self._session = str(uuid4())
+        self._counts: dict[Event, int] = {}
+        self._log: DiagnosticLog | None = None
+        self._disabled = False
+
+    def record(self, event: Event, count: int = 1) -> None:
+        if self._disabled:
+            return
+        try:
+            if self._log is None:
+                self._log = DiagnosticLog(diagnostics_path(), timeout=_DIAGNOSTICS_TIMEOUT)
+            self._log.record(event, session=self._session, count=count)
+        except (OSError, sqlite3.Error, ValueError):
+            self._disabled = True
+
+    def observe(self, status: CaptureStatus, *, stopped: bool = False) -> None:
+        for event, total in capture_event_counts(status):
+            recorded = self._counts.get(event, 0)
+            if total > recorded and (not recorded or stopped):
+                self.record(event, total - recorded)
+                self._counts[event] = total
+
+    def close(self) -> None:
+        if self._log is not None:
+            try:
+                self._log.close()
+            except sqlite3.Error:
+                pass
 
 
 def _read_frame() -> dict | None:
-    line = sys.stdin.buffer.readline(_FRAME_LIMIT + 1)
+    line = sys.stdin.buffer.readline(_HISTORY_FRAME_LIMIT + 1)
     if not line:
         return None
-    if len(line) > _FRAME_LIMIT or not line.endswith(b"\n"):
+    if len(line) > _HISTORY_FRAME_LIMIT or not line.endswith(b"\n"):
         raise ValueError("Invalid capture command framing")
     command = json.loads(line)
-    if not isinstance(command, dict):
+    if not isinstance(command, dict) or (len(line) > _FRAME_LIMIT and command.get("action") != "history"):
         raise ValueError("Invalid capture command")
     return command
 
@@ -40,32 +81,49 @@ def _error(code: str) -> None:
     _reply(ok=False, error=code)
 
 
-def _status(session: CaptureSession, address: str, *, stopped: bool = False) -> dict:
-    state = session.status
-    return {
-        "state": "stopped" if stopped else "running", "address": address,
+def _status(state: CaptureStatus, addresses: tuple[str, ...], *, stopped: bool = False) -> dict:
+    status = {
+        "state": "stopped" if stopped else "running", "address": addresses[0],
         "saved": state.saved, "skipped": state.skipped, "failed": state.failed,
         "writerFailed": state.writer_failed,
     }
+    if len(addresses) > 1:
+        status["addresses"] = addresses
+    return status
 
 
-def _stop(session: CaptureSession) -> bool:
+def _stop(session: CaptureSession, diagnostics: _CaptureDiagnostics | None = None) -> bool:
     session.stop()
     deadline = monotonic() + _STOP_TIMEOUT
     while not (session.stopped or session.stop_failed) and monotonic() < deadline:
         sleep(0.02)
-    return session.stopped
+    stopped = session.stopped
+    if diagnostics is not None:
+        diagnostics.observe(session.status, stopped=stopped)
+        if stopped:
+            diagnostics.record(Event.CAPTURE_STOPPED)
+    return stopped
 
 
-def _start_details(command: dict) -> tuple[Path, str, str, int, str | None]:
+def _capture_listeners(fields: dict) -> tuple[HttpListenerConfig, ...]:
+    """Validate the public listener fields before any project or socket access."""
+    additional = fields.get("additionalListeners", ())
+    if "additionalListeners" in fields and (
+        not isinstance(additional, list) or not 1 <= len(additional) < HTTP_LISTENER_LIMIT
+    ):
+        raise ValueError("Invalid additional capture listeners")
+    endpoints = listener_endpoints([{"bindHost": fields.get("bindHost"), "port": fields.get("port")}, *additional])
+    return tuple(HttpListenerConfig(port=port, bind_host=host, same_device_bind=True) for host, port in endpoints)
+
+
+def _start_details(command: dict) -> tuple[Path, str, tuple[HttpListenerConfig, ...], str | None]:
     raw_path, stamp = command.get("_projectPath"), command.get("_projectStamp")
-    if (command.keys() - {"action", "bindHost", "port", "_projectPath", "_projectStamp", "_passphrase"}
+    if (command.keys() - {"action", "bindHost", "port", "additionalListeners", "_projectPath", "_projectStamp", "_passphrase"}
             or command.get("action") != "captureStart"
-            or command.get("bindHost") not in _LOOPBACK
-            or type(command.get("port")) is not int or not 0 <= command["port"] <= 65535
             or not isinstance(raw_path, str) or "\0" in raw_path
             or not isinstance(stamp, str) or not 1 <= len(stamp) <= 160):
         raise ValueError("Invalid capture settings")
+    listeners = _capture_listeners(command)
     path = Path(raw_path)
     if not path.is_absolute() or path.suffix.casefold() not in (".wiresift", ENCRYPTED_PROJECT_SUFFIX):
         raise ValueError("Invalid project path")
@@ -73,7 +131,7 @@ def _start_details(command: dict) -> tuple[Path, str, str, int, str | None]:
     if not encrypted and "_passphrase" in command:
         raise ValueError("Unexpected capture credential")
     password = _passphrase(command.pop("_passphrase", None)) if encrypted else None
-    return path, stamp, command["bindHost"], command["port"], password
+    return path, stamp, listeners, password
 
 
 def main() -> None:
@@ -81,12 +139,14 @@ def main() -> None:
         _error("invalid_request")
         return
     session = None
+    diagnostics = None
+    started = False
     try:
         try:
             command = _read_frame()
             if command is None:
                 return
-            selected, expected_stamp, host, port, password = _start_details(command)
+            selected, expected_stamp, listeners, password = _start_details(command)
         except ProjectUnlockError:
             raise
         except (ValueError, RecursionError):
@@ -96,14 +156,31 @@ def main() -> None:
         signature = closed_project_signature(path)
         if ":".join(map(str, signature)) != expected_stamp or path.suffix.casefold() != selected.suffix.casefold():
             raise ProjectChangedError("The capture project changed")
+        listener = listeners[0]
         session = CaptureSession(
-            path, None, bind_host=host, port=port, http_engine="rust", password=password, project_signature=signature,
+            path, None, bind_host=listener.bind_host, port=listener.port, additional_http_listeners=listeners[1:],
+            http_engine="rust", password=password, project_signature=signature, same_device_bind=True,
         )
         del password
-        actual_port = session.start()
-        address = f"[{host}]:{actual_port}" if host == "::1" else f"{host}:{actual_port}"
-        _reply(ok=True, capture=_status(session, address))
-        _serve_running(session, address, path)
+        diagnostics = _CaptureDiagnostics()
+        try:
+            session.start()
+        except (ProjectBusyError, ProjectChangedError, ProjectEncryptionUnavailable, ProjectUnlockError):
+            raise
+        except PROJECT_ERRORS as error:
+            status = session.status
+            diagnostics.observe(status)
+            if isinstance(error, OSError) and not status.writer_failed:
+                diagnostics.record(Event.PROXY_BIND_FAILED)
+            raise
+        started = True
+        diagnostics.record(Event.PROXY_STARTED)
+        addresses = tuple(
+            f"[{config.bind_host}]:{port}" if ":" in config.bind_host else f"{config.bind_host}:{port}"
+            for config, port in zip(listeners, session.ports, strict=True)
+        )
+        _reply(ok=True, capture=_status(session.status, addresses))
+        _serve_running(session, addresses, path, diagnostics)
     except NativeProxyUnavailable:
         _error("capture_unavailable")
     except ProjectBusyError:
@@ -119,15 +196,25 @@ def main() -> None:
     except PROJECT_ERRORS:
         _error("capture_start_failed")
     finally:
-        if session is not None and not session.stopped:
-            _stop(session)
+        try:
+            if session is not None and not session.stopped:
+                _stop(session, diagnostics if started else None)
+        finally:
+            if diagnostics is not None:
+                diagnostics.close()
 
 
 def _read_capture_project(session: CaptureSession, path: Path, command: dict) -> dict:
     try:
-        if command["action"] == "history" and command.keys() <= {"action", "query", "before"}:
+        if command["action"] == "history" and command.keys() <= {
+            "action", "query", "before", "scopeOnly", "statusClass", "bookmarkedOnly", "source",
+        }:
             query, before = _history_request(command)
-            operation = partial(_history, path=path, query=query, before=before)
+            status_class, bookmarked_only, source = _history_selectors(command)
+            operation = partial(
+                _history, path=path, query=query, before=before, scope_only=_scope_only(command),
+                status_class=status_class, bookmarked_only=bookmarked_only, source=source,
+            )
         elif command["action"] == "message" and command.keys() == {"action", "id"}:
             operation = partial(_selected_exchange, exchange_id=_id(command["id"]))
         else:
@@ -145,7 +232,7 @@ def _read_capture_project(session: CaptureSession, path: Path, command: dict) ->
         return {"ok": False, "error": "project_read_failed"}
 
 
-def _serve_running(session: CaptureSession, address: str, path: Path) -> None:
+def _serve_running(session: CaptureSession, addresses: tuple[str, ...], path: Path, diagnostics: _CaptureDiagnostics) -> None:
     while True:
         try:
             command = _read_frame()
@@ -155,19 +242,21 @@ def _serve_running(session: CaptureSession, address: str, path: Path) -> None:
         if command is None:
             return
         if command == {"action": "captureStatus"}:
-            _reply(ok=True, capture=_status(session, address))
+            status = session.status
+            diagnostics.observe(status)
+            _reply(ok=True, capture=_status(status, addresses))
         elif command.get("action") in ("history", "message"):
             reply = _read_capture_project(session, path, command)
             _reply(**reply)
             if reply.get("error") == "project_changed":
                 return
         elif command == {"action": "captureStop"}:
-            if _stop(session):
+            if _stop(session, diagnostics):
                 settled = session.settled_signature
                 if settled is None:
                     _error("capture_unconfirmed")
                 else:
-                    _reply(ok=True, capture=_status(session, address, stopped=True),
+                    _reply(ok=True, capture=_status(session.status, addresses, stopped=True),
                            _projectStamp=":".join(map(str, settled)))
                 return
             if not session.stop_failed:

@@ -254,7 +254,7 @@ MESSAGES = {
     "diag_event_proxy_started": "Captura HTTP iniciada",
     "diag_event_proxy_bind_failed": "Falha ao iniciar a escuta HTTP",
     "diag_event_proxy_config_invalid": "Configuração HTTP ou TLS inválida",
-    "diag_event_proxy_network_failed": "Falha na conexão HTTP",
+    "diag_event_proxy_network_failed": "Falhas do proxy HTTP",
     "diag_event_tls_verification_failed": "Falha de TLS com a origem",
     "diag_event_writer_failed": "Falha ao gravar o projeto",
     "diag_event_relay_started": "Relay TCP iniciado",

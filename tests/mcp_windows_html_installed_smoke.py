@@ -18,73 +18,85 @@ from mcp import ClientSession, StdioServerParameters, types
 from mcp.client import stdio
 from mcp.shared.exceptions import MCPError
 
+from tests.installed_windows_compare_smoke import CompareDesktop
 from tests.mcp_sdk_smoke import CLIENT, PASSPHRASE, SDK_VERSION, TOOL, create_fixture, discover, result_page
 from tests.mcp_windows_installed_smoke import InstalledWindows, MESSAGES_EN, WM_GETTEXT, wait_for
 from tests.windows_html_smoke import DesktopWindows
 
 
 _BM_CLICK = 0x00F5
+_VK_MENU = 0x12
 _FILE_NAME_INPUT = r"""
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-$window = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr][long]$env:WIRESIFT_SMOKE_PICKER)
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class SmokePickerWindows {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll")] public static extern bool IsChild(IntPtr parent, IntPtr window);
+}
+'@
+$picker = [IntPtr][long]$env:WIRESIFT_SMOKE_PICKER
+$approval = [IntPtr][long]$env:WIRESIFT_SMOKE_PICKER_OWNER
 $ownerId = [int]$env:WIRESIFT_SMOKE_PICKER_PID
+$window = [System.Windows.Automation.AutomationElement]::FromHandle($picker)
 if ($window.Current.ProcessId -ne $ownerId -or $window.Current.ClassName -ne '#32770') {
     throw 'The chooser does not belong to the bundled approval peer.'
 }
-$scope = [System.Windows.Automation.TreeScope]::Descendants
-$editCondition = [System.Windows.Automation.PropertyCondition]::new(
-    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-    [System.Windows.Automation.ControlType]::Edit
-)
 $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
-$fieldIds = @('1148', '1152')  # Win32 cmb13 and edt1.
-$hostIds = @('FileNameControlHost', '1148')
-$fieldLabel = '^\s*&?File\s+&?name\s*:?\s*$'
+function Test-OwnedPickerForeground {
+    [SmokePickerWindows]::GetForegroundWindow() -eq $picker -and
+        [SmokePickerWindows]::GetWindow($picker, 4) -eq $approval  # GW_OWNER
+}
+function Test-FocusedOwnedEdit($candidate) {
+    if ($null -eq $candidate -or -not (Test-OwnedPickerForeground)) { return $false }
+    $current = $candidate.Current
+    if ($current.ControlType -ne [System.Windows.Automation.ControlType]::Edit -or
+        -not $current.HasKeyboardFocus -or -not $current.IsEnabled -or $current.IsOffscreen) { return $false }
+    # Logical shell controls can have no HWND. Require a native child along the path to the exact picker.
+    $nativeChild = $false
+    $element = $candidate
+    for ($depth = 0; $depth -lt 32 -and $null -ne $element; $depth++) {
+        $state = $element.Current
+        if ($state.ProcessId -ne $ownerId) { return $false }
+        if ($element.Equals($window)) { return $nativeChild }
+        $handle = [IntPtr]$state.NativeWindowHandle
+        if ($handle -ne [IntPtr]::Zero -and $handle -ne $picker) {
+            if (-not [SmokePickerWindows]::IsChild($picker, $handle)) { return $false }
+            $nativeChild = $true
+        }
+        $element = $walker.GetParent($element)
+    }
+    return $false
+}
 $deadline = [Diagnostics.Stopwatch]::StartNew()
 do {
-    $enabledEdits = @($window.FindAll($scope, $editCondition) | Where-Object {
-        $state = $_.Current
-        $state.ProcessId -eq $ownerId -and $state.IsEnabled -and -not $state.IsOffscreen
-    })
-    $fields = @(foreach ($candidate in $enabledEdits) {
-        $state = $candidate.Current
-        if ($state.AutomationId -in $fieldIds -or $state.Name -match $fieldLabel -or
-            ($state.LabeledBy -and $state.LabeledBy.Current.Name -match $fieldLabel)) {
-            $candidate
-            continue
-        }
-        for ($parent = $walker.GetParent($candidate); $parent -and -not $parent.Equals($window);
-             $parent = $walker.GetParent($parent)) {
-            if ($parent.Current.ProcessId -ne $ownerId) { break }
-            if ($parent.Current.AutomationId -in $hostIds) {
-                $candidate
-                break
-            }
-        }
-    })
-    if ($fields.Count -gt 1) { throw 'More than one filename field matched the owned chooser.' }
-    if ($fields.Count -eq 1) { break }
-    if ($enabledEdits.Count -eq 1 -and $enabledEdits[0].Current.AutomationId -eq '1001') {
-        $fields = $enabledEdits
-        break
-    }
+    if (-not (Test-OwnedPickerForeground)) { throw 'The owned chooser lost the foreground.' }
+    $edit = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if (Test-FocusedOwnedEdit $edit) { break }
     Start-Sleep -Milliseconds 50
 } while ($deadline.Elapsed.TotalSeconds -lt 5)
-if ($fields.Count -ne 1) {
-    throw "Could not identify a filename field in the owned chooser ($($enabledEdits.Count) visible editable controls)."
-}
-$edit = $fields[0]
-if ($edit.Current.ProcessId -ne $ownerId -or -not $edit.Current.IsEnabled -or $edit.Current.IsOffscreen) {
-    throw 'The verified filename field changed before selection.'
+if (-not (Test-FocusedOwnedEdit $edit)) {
+    throw 'The filename access key did not focus an editable control in the owned chooser.'
 }
 $value = $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+if ($value.Current.IsReadOnly -or -not (Test-FocusedOwnedEdit $edit) -or
+    -not $edit.Equals([System.Windows.Automation.AutomationElement]::FocusedElement)) {
+    throw 'The focused chooser field changed before selection.'
+}
 $value.SetValue($env:WIRESIFT_SMOKE_PROJECT)
 if ($value.Current.Value -cne $env:WIRESIFT_SMOKE_PROJECT) {
     throw 'The filename field does not match the disposable project.'
 }
 """
+
+
+class _PickerKeyboard(CompareDesktop):
+    def keyboard_ready(self, window: int) -> bool:
+        return self.user.GetForegroundWindow() == window and self.focus(window) not in (None, window)
 
 
 class _ProcessEntry(ctypes.Structure):
@@ -155,15 +167,15 @@ def _shows_project(desktop: InstalledWindows, owner: int, name: str) -> bool:
     return False
 
 
-def _set_picker_filename(pid: int, picker: int, fixture: Path) -> None:
-    # UI Automation exposes different filename roles across Windows chooser providers.
+def _set_picker_filename(pid: int, owner: int, picker: int, fixture: Path) -> None:
     powershell = Path(os.environ["SystemRoot"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     command = b64encode(_FILE_NAME_INPUT.encode("utf-16-le")).decode("ascii")
     result = subprocess.run(
         [powershell, "-NoProfile", "-NonInteractive", "-MTA", "-EncodedCommand", command],
         env={**os.environ, "WIRESIFT_SMOKE_PICKER": str(picker), "WIRESIFT_SMOKE_PICKER_PID": str(pid),
-             "WIRESIFT_SMOKE_PROJECT": str(fixture)},
+             "WIRESIFT_SMOKE_PICKER_OWNER": str(owner), "WIRESIFT_SMOKE_PROJECT": str(fixture)},
         stdin=subprocess.DEVNULL, capture_output=True, timeout=12, text=True, errors="replace",
+        creationflags=subprocess.CREATE_NO_WINDOW,
     )
     assert result.returncode == 0, f"Could not select the synthetic project in the native chooser. {result.stderr}"
 
@@ -182,7 +194,13 @@ async def _approve(console, gui: Path, fixture: Path, passphrase: str | None, pe
     process = SimpleNamespace(pid=pid, returncode=None, poll=lambda: console.returncode)
     picker = await wait_for(lambda: windows._find(pid, approval, prompt=False), "owned native file picker")
     assert desktop.window(MESSAGES_EN["project_open"], "#32770") == picker
-    await asyncio.to_thread(_set_picker_filename, pid, picker, fixture)
+    keyboard = _PickerKeyboard(process)
+    keyboard.user.SetForegroundWindow(picker)
+    await wait_for(lambda: keyboard.keyboard_ready(picker), "foreground and focus in the owned native file picker")
+    assert windows._find(pid, approval, prompt=False) == picker
+    # Alt+N is the English File Open filename access key. Send no filename through SendInput.
+    keyboard.keys(picker, (_VK_MENU, ord("N")))
+    await asyncio.to_thread(_set_picker_filename, pid, approval, picker, fixture)
     windows.accept_picker(process, approval, picker)
     allow = await wait_for(lambda: _button(desktop, approval, MESSAGES_EN["mcp_allow"]), "explicit Allow")
     assert _shows_project(desktop, approval, fixture.name), "Consent does not name the synthetic selection"

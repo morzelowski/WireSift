@@ -43,8 +43,25 @@ Name: de; MessagesFile: "compiler:Languages\German.isl"
 Name: fr; MessagesFile: "compiler:Languages\French.isl"
 Name: pt_BR; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 
+#ifdef WireSiftHtml
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\Chromium"; Check: HasInstalledChromium
+Type: filesandordirs; Name: "{app}\licenses\Chromium"; Check: HasInstalledChromium
+  #ifndef WireSiftNativeCapture
+Type: files; Name: "{app}\Runtime\_internal\wiresift\_native_capture.pyd"
+  #endif
+#endif
+
 [Files]
 Source: "{#WireSiftPayload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{userprograms}\{#ProductName}"; Filename: "{app}\{#ProductExe}"; WorkingDir: "{app}"
+
+#ifdef WireSiftHtml
+[Code]
+function HasInstalledChromium: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\licenses\Chromium\Payload.json'));
+end;
+#endif

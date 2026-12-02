@@ -6,7 +6,7 @@ With an approved SQLCipher 4.20.0 Community and OpenSSL 3.5 LTS runtime installe
 
 The Linux Tk test created an encrypted project, captured a synthetic POST 201, observed encrypted database and WAL files while capture was active, and reopened the same exchange in a separate process after rejecting a wrong passphrase. Ordinary SQLite rejected the encrypted schema. Run `python3 -m tests.gui_encryption_smoke` with the approved runtime and a desktop session. [Automated check](../tests/gui_encryption_smoke.py), [storage tests](../tests/test_project_encryption.py)
 
-Choose **Project → Create Encrypted Copy** from an open plaintext or encrypted project. Select a new `.wiresiftx` filename and confirm a passphrase for the copy. WireSift captures a snapshot of committed changes, including committed frames still in the WAL. Capture can continue while the copy runs. The source remains available for inspection and later backups.
+Choose **Project → Create encrypted copy…** from an open plaintext or encrypted project. Select a new `.wiresiftx` filename and enter the copy's passphrase twice. In the HTML desktop app, stop capture first. The native dialog takes the copy's passphrase. The copy leaves the current project selected. In the classic app, capture can continue during a copy. That workflow takes a snapshot that includes committed WAL frames.
 
 Run the operation from an open project on a local filesystem where SQLite can access the project's WAL and coordination sidecars. Save the verified copy on a local filesystem that supports atomic publication. You can then transfer the resulting file to removable media or another system.
 

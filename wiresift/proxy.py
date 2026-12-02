@@ -70,8 +70,8 @@ class TrustAnchorError(ValueError):
     """The selected PEM trust anchor could not be configured."""
 
 
-def normalize_bind_host(host: str) -> str:
-    """Return a numeric unicast address. The socket bind checks local availability."""
+def normalize_bind_host(host: str, *, allow_ipv4_wildcard: bool = False) -> str:
+    """Return a numeric bind address. The socket bind checks local availability."""
     message = "Enter a numeric unicast IPv4 or IPv6 listener address."
     if not isinstance(host, str) or not 1 <= len(host) <= 45 or "%" in host:
         raise ValueError(message)
@@ -79,6 +79,8 @@ def normalize_bind_host(host: str) -> str:
         address = ipaddress.ip_address(host)
     except ValueError:
         raise ValueError(message) from None
+    if allow_ipv4_wildcard and isinstance(address, ipaddress.IPv4Address) and address.is_unspecified:
+        return str(address)
     if (address.is_unspecified or address.is_multicast or address == ipaddress.IPv4Address("255.255.255.255")
             or isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None):
         raise ValueError(message)

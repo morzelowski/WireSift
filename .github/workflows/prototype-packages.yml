@@ -86,6 +86,8 @@ jobs:
     name: Windows x64 prototype installer
     runs-on: windows-2025
     timeout-minutes: 35
+    env:
+      WIRESIFT_HTML_VERSION: '0.1.43'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -142,11 +144,24 @@ jobs:
         with:
           dotnet-version: '10.0.404'
           skip-lts-prepass: true
-      - name: Build the separate Windows HTML workspace installer
+      - name: Verify the Chromium archive and extract its notices
         shell: pwsh
         run: |
-          ./packaging/windows/build.ps1 -HtmlWorkspace -Version 0.1.5 `
-            -SqlcipherWheel dist/windows-sqlcipher/sqlcipher3-0.6.5-cp313-cp313-win_amd64.whl
+          python -m pip install --only-binary=:all: --no-deps 'Brotli==1.2.0'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/prepare-chromium.py windows-x64 (Join-Path $env:RUNNER_TEMP 'wiresift-chromium')
+      - name: Build the Windows HTML workspace with native capture and Chromium
+        shell: pwsh
+        run: |
+          $notices = Join-Path $env:RUNNER_TEMP 'wiresift-native-capture-notices'
+          $browser = Join-Path $env:RUNNER_TEMP 'wiresift-chromium'
+          $archives = @(Get-ChildItem -LiteralPath $browser -Filter '*.zip' -File)
+          if ($archives.Count -ne 1) { throw 'Expected one verified Chromium archive.' }
+          ./packaging/windows/build.ps1 -HtmlWorkspace -Version $env:WIRESIFT_HTML_VERSION `
+            -IncludeNativeCapture -NativeCaptureNotices $notices `
+            -SqlcipherWheel dist/windows-sqlcipher/sqlcipher3-0.6.5-cp313-cp313-win_amd64.whl `
+            -ChromiumArchive ($archives[0].FullName) -ChromiumLicense (Join-Path $browser 'LICENSE.txt') `
+            -ChromiumCredits (Join-Path $browser 'Credits.html')
       - name: Install WebView2 Evergreen on runners that need it
         shell: pwsh
         run: |
@@ -174,8 +189,9 @@ jobs:
           $testRuntime = Join-Path $env:RUNNER_TEMP 'wiresift-sqlcipher-desktop'
           $env:PYTHONPATH = $testRuntime
           $mcpClient = Join-Path $env:RUNNER_TEMP 'wiresift-mcp-windows-sdk/Scripts/python.exe'
-          ./packaging/windows/smoke-html.ps1 -Installer dist/windows-html/WireSift-HTML-Setup-0.1.5-windows-x64.exe `
-            -McpSdkPython $mcpClient `
+          $htmlInstaller = "dist/windows-html/WireSift-HTML-Setup-${env:WIRESIFT_HTML_VERSION}-windows-x64.exe"
+          ./packaging/windows/smoke-html.ps1 -Installer $htmlInstaller `
+            -RequireNativeCapture -RequireChromium -McpSdkPython $mcpClient `
             -LegacyInstaller dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
       - name: Install, check encryption, capture, comparison and MCP consent, and remove Windows prototype
         if: ${{ !cancelled() && steps.windows-installer.outcome == 'success' && steps.windows-mcp-sdk.outcome == 'success' }}
@@ -196,7 +212,7 @@ jobs:
         with:
           name: wiresift-windows-x64-html-workspace
           path: |
-            dist/windows-html/WireSift-HTML-Setup-0.1.5-windows-x64.exe
+            dist/windows-html/WireSift-HTML-Setup-${{ env.WIRESIFT_HTML_VERSION }}-windows-x64.exe
             dist/windows-html/SHA256SUMS
           if-no-files-found: error
 

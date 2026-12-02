@@ -22,6 +22,16 @@ mkdir -p "$3"
 output_dir=$(cd "$3" && pwd)
 notice_dir=$(cd "$4" && pwd)
 sqlcipher_wheel=${WIRESIFT_SQLCIPHER_WHEEL:-}
+chromium_app=${WIRESIFT_CHROMIUM_APP:-}
+chromium_license=${WIRESIFT_CHROMIUM_LICENSE:-}
+chromium_credits=${WIRESIFT_CHROMIUM_CREDITS:-}
+if [[ -n $chromium_app || -n $chromium_license || -n $chromium_credits ]]; then
+    if [[ ! -d $chromium_app || ! -f $chromium_license || ! -s $chromium_license \
+          || ! -f $chromium_credits || ! -s $chromium_credits ]]; then
+        echo "Set WIRESIFT_CHROMIUM_APP, WIRESIFT_CHROMIUM_LICENSE, and WIRESIFT_CHROMIUM_CREDITS for the chosen Chromium build." >&2
+        exit 2
+    fi
+fi
 if [[ ! -f $sqlcipher_wheel ]]; then
     echo "Set WIRESIFT_SQLCIPHER_WHEEL to the wheel produced by build-sqlcipher-wheel.sh." >&2
     exit 2
@@ -46,6 +56,12 @@ fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/wiresift-html-build.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
+app="$work/image/$app_name"
+contents="$app/Contents"
+mkdir -p "$contents/MacOS" "$contents/Helpers" "$contents/Resources/Desktop" "$contents/Resources/ThirdPartyNotices"
+if [[ -n $chromium_app ]]; then
+    bash "$script_dir/embed-chromium-app.sh" "$chromium_app" "$chromium_license" "$contents" "$chromium_credits"
+fi
 python3 -m venv "$work/venv"
 python="$work/venv/bin/python"
 "$python" -m pip install --no-cache-dir --require-hashes --only-binary=:all: -r "$script_dir/build-requirements.txt"
@@ -56,8 +72,8 @@ MACOSX_DEPLOYMENT_TARGET=13.0 "$python" "$source_root/engine/build_extension.py"
 (cd "$source_root" && "$python" -c '
 from wiresift._native_capture import Listener
 
-if not callable(getattr(Listener, "from_request", None)):
-    raise SystemExit("The HTML workspace requires request-selected routing in the Rust runtime")
+if not all(callable(getattr(Listener, name, None)) for name in ("from_request", "from_local_interfaces")):
+    raise SystemExit("The HTML workspace requires loopback and same-device listeners in the Rust runtime")
 ')
 
 cat > "$work/WireSift.py" <<'PY'
@@ -81,16 +97,16 @@ PYTHONHASHSEED=0 PYINSTALLER_CONFIG_DIR="$work/pyinstaller" \
     --paths "$source_root" \
     --specpath "$work" --workpath "$work/bundle-build" --distpath "$work/bundle-dist" "$work/WireSift.py"
 
-app="$work/image/$app_name"
-contents="$app/Contents"
-mkdir -p "$contents/MacOS" "$contents/Helpers" "$contents/Resources/Desktop" "$contents/Resources/ThirdPartyNotices"
 /usr/bin/ditto "$work/bundle-dist/WireSift.app" "$contents/Helpers/WireSiftRuntime.app"
-for asset in index.html styles.css app.js locales.js; do
+for asset in index.html styles.css app.js locales.js comparison.js decoder.js; do
     cp "$source_root/wiresift/desktop_html/$asset" "$contents/Resources/Desktop/$asset"
 done
 cp "$source_root/LICENSE" "$contents/Resources/LICENSE"
 for notice in "${notices[@]}"; do
     cp "$notice_dir/$notice.txt" "$contents/Resources/ThirdPartyNotices/$notice.txt"
+done
+for notice in PyYAML-6.0.4 LibYAML-0.2.6; do
+    cp "$source_root/packaging/licenses/$notice.txt" "$contents/Resources/ThirdPartyNotices/$notice.txt"
 done
 /usr/bin/ditto "$native_notices" "$contents/Resources/ThirdPartyNotices/RustCapture"
 "$python" - "$contents/Info.plist" "$version" <<'PY'
@@ -114,12 +130,16 @@ path.write_bytes(plistlib.dumps({
 PY
 /usr/bin/swiftc -O -parse-as-library -target arm64-apple-macos13.0 -module-cache-path "$work/swift-cache" \
     "$script_dir/html-main.swift" "$script_dir/html-capture.swift" "$script_dir/html-capture-smoke.swift" "$script_dir/html-mcp.swift" \
+    "$script_dir/html-browser.swift" \
     -o "$contents/MacOS/WireSift"
 /usr/bin/codesign --force --sign - "$app"
 /usr/bin/codesign --verify --deep --strict "$app"
 test "$(/usr/bin/lipo -archs "$contents/MacOS/WireSift")" = arm64
 runtime="$contents/Helpers/WireSiftRuntime.app/Contents/MacOS/WireSift"
 frameworks="$contents/Helpers/WireSiftRuntime.app/Contents/Frameworks"
+yaml_module=$(find "$frameworks" -type f -path '*/yaml/_yaml*.so')
+test -f "$yaml_module"
+test "$(/usr/bin/lipo -archs "$yaml_module")" = arm64
 cipher_module=$(find "$frameworks" -type f -path '*/sqlcipher3/_sqlite3*.so')
 test -f "$cipher_module"
 test "$(/usr/bin/lipo -archs "$cipher_module")" = arm64
@@ -168,5 +188,9 @@ ln -s /Applications "$work/image/Applications"
     printf 'SQLCipher wheel SHA-256 %s\n' "${cipher_digest%% *}"
     printf '\nRust capture module linkage\n%s\n' "$native_links"
     /usr/bin/vtool -show-build "$native_module"
+    if [[ -n $chromium_app ]]; then
+        printf '\nBundled Chromium\n'
+        cat "$contents/Resources/ThirdPartyNotices/Chromium/Build.txt"
+    fi
     git -C "$source_root" rev-parse HEAD
 } > "$output_dir/macos-html-build-runtime.txt"

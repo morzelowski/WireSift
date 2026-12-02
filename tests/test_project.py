@@ -15,15 +15,16 @@ from threading import Barrier
 from unittest.mock import patch
 
 from tests.test_pcap import ipv4, pcap_header, pcap_record
+from wiresift import project_cipher
 from wiresift.model import (
-    Annotation, Exchange, HttpClientSocket, HttpExchangePreview, HttpMessagePreview, HttpOpeningCandidate,
-    HttpTimelineTiming, RelayConnection, TlsMetadata,
+    Annotation, Exchange, HarProvenance, HttpClientSocket, HttpExchangePreview, HttpMessagePreview,
+    HttpOpeningCandidate, HttpTimelineTiming, ImportedHarExchange, RelayConnection, TlsMetadata,
 )
 from wiresift.packet_archive import PacketArchive, TcpEndpointPair
 from wiresift.project import (
     APPLICATION_ID, HISTORY_FILTER_LIMIT, HISTORY_FILTER_NAME_LIMIT, HISTORY_FILTER_QUERY_LIMIT,
     HTTP_OPENING_CANDIDATE_LIMIT, NOTE_LIMIT, SCHEMA_VERSION, HistoryFilterConflict, HistoryFilterLimit,
-    Project, ProjectFormatError, SavedHistoryFilter,
+    Project, ProjectFormatError, SavedHistoryFilter, closed_project_signature, save_closed_har_import,
 )
 
 
@@ -94,6 +95,102 @@ class ProjectTest(unittest.TestCase):
             self.assertEqual(reopened.history(before_id=second)[0].id, first)
             self.assertEqual(reopened.history("missing"), [])
             self.assertIsNone(reopened.get(0))
+
+    def test_har_import_persists_provenance_and_deduplicates_by_archive_entry(self) -> None:
+        try:
+            project_cipher.require_sqlcipher()
+        except project_cipher.ProjectEncryptionUnavailable:
+            formats = ((".wiresift", None),)
+        else:
+            formats = ((".wiresift", None), (".wiresiftx", "synthetic-project-key"))
+        digest = "a" * 64
+        source_name = "Zażółć 🚦.har"
+        request = replace(EXCHANGE, url="https://fixture.invalid/first", duration_ns=0,
+                          request_preview=b"", request_bytes=0)
+        first = ImportedHarExchange(request, 1, True, False, duration_known=False)
+        second = ImportedHarExchange(replace(EXCHANGE, url="https://fixture.invalid/second"), 3, False, True)
+
+        for suffix, password in formats:
+            with self.subTest(suffix=suffix):
+                path = self.path.with_suffix(suffix)
+                with closing(Project(path, password=password)) as original:
+                    captured = original.append(EXCHANGE)
+                    self.assertEqual(original.har_imported_duration_flags([captured]), {})
+                    self.assertIsNone(original.har_provenance(captured))
+
+                stamp, imported, duplicates = save_closed_har_import(
+                    path, digest, source_name, [first], password=password,
+                    expected_stamp=":".join(map(str, closed_project_signature(path))),
+                )
+                self.assertEqual((imported, duplicates), (1, 0))
+                stamp, imported, duplicates = save_closed_har_import(
+                    path, digest, "Renamed.har", [first, second], password=password,
+                    expected_stamp=":".join(map(str, stamp)),
+                )
+                self.assertEqual((imported, duplicates), (1, 1))
+                settled, imported, duplicates = save_closed_har_import(
+                    path, digest, source_name, [first, second], password=password,
+                    expected_stamp=":".join(map(str, stamp)),
+                )
+                self.assertEqual((settled, imported, duplicates), (stamp, 0, 2))
+                with closing(Project(path, create=False, read_only=True, password=password)) as project:
+                    latest, earlier, original = [row.id for row in project.history()]
+                    self.assertEqual(original, captured)
+                    self.assertEqual(project.har_imported_duration_flags([latest, earlier, original]), {latest: True, earlier: False})
+                    self.assertEqual(project.har_provenance(earlier), HarProvenance(digest, source_name, 1, True, False, False))
+                    self.assertEqual(project.har_provenance(latest), HarProvenance(digest, "Renamed.har", 3, False, True))
+                    self.assertEqual(project.get(earlier), first.exchange)
+                    self.assertEqual(project.get(latest), second.exchange)
+                    self.assertEqual(project.get(original), EXCHANGE)
+                    earlier_metrics = project.get_exchange_metrics(earlier)
+                    self.assertIsNone(earlier_metrics.duration_ns)
+                    self.assertIsNone(earlier_metrics.request_bytes)
+                    self.assertEqual(earlier_metrics.response_bytes, EXCHANGE.response_bytes)
+                    latest_metrics = project.get_exchange_metrics(latest)
+                    self.assertEqual(latest_metrics.duration_ns, EXCHANGE.duration_ns)
+                    self.assertEqual(latest_metrics.request_bytes, EXCHANGE.request_bytes)
+                    self.assertIsNone(latest_metrics.response_bytes)
+                    original_metrics = project.get_exchange_metrics(original)
+                    self.assertEqual(original_metrics.request_bytes, EXCHANGE.request_bytes)
+                    self.assertEqual(original_metrics.response_bytes, EXCHANGE.response_bytes)
+                if password is not None:
+                    self.assertNotIn(source_name.encode("utf-8"), path.read_bytes())
+
+    def test_failed_har_import_rolls_back_exchanges_and_provenance_table(self) -> None:
+        with closing(Project(self.path)) as project:
+            existing = project.append(EXCHANGE)
+        before = self.path.read_bytes()
+        stamp = ":".join(map(str, closed_project_signature(self.path)))
+        first = ImportedHarExchange(EXCHANGE, 1, False, False)
+        invalid = ImportedHarExchange(replace(EXCHANGE, status=0), 2, False, False)
+        with self.assertRaises(sqlite3.IntegrityError):
+            save_closed_har_import(self.path, "b" * 64, "Fixture.har", [first, invalid], expected_stamp=stamp)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(":".join(map(str, closed_project_signature(self.path))), stamp)
+        with closing(Project(self.path, create=False, read_only=True)) as project:
+            self.assertEqual([row.id for row in project.history()], [existing])
+            self.assertIsNone(project._db.execute(
+                "SELECT 1 FROM main.sqlite_schema WHERE name = 'har_imported_exchanges'"
+            ).fetchone())
+        with self.assertRaises(ValueError):
+            save_closed_har_import(self.path, "b" * 64, "Fixture.har", [first, first], expected_stamp=stamp)
+
+    def test_har_import_rejects_an_altered_provenance_table_without_writing(self) -> None:
+        with closing(Project(self.path)) as project:
+            existing = project.append(EXCHANGE)
+            project._db.execute("CREATE TABLE har_imported_exchanges (exchange_id INTEGER PRIMARY KEY)")
+        before = self.path.read_bytes()
+        stamp = ":".join(map(str, closed_project_signature(self.path)))
+        item = ImportedHarExchange(EXCHANGE, 1, False, False)
+        with self.assertRaises(ProjectFormatError):
+            save_closed_har_import(self.path, "b" * 64, "Fixture.har", [item], expected_stamp=stamp)
+        self.assertEqual(self.path.read_bytes(), before)
+        with closing(Project(self.path, create=False, read_only=True)) as project:
+            self.assertEqual(project.get(existing), EXCHANGE)
+            with self.assertRaises(ProjectFormatError):
+                project.har_provenance(existing)
+            with self.assertRaises(ProjectFormatError):
+                project.har_imported_duration_flags([existing])
 
     def test_client_socket_round_trips_and_metadata_read_loads_only_three_fields(self) -> None:
         ipv4 = replace(EXCHANGE, client_socket=CLIENT_SOCKET)

@@ -193,6 +193,7 @@ class WorkspaceSmoke:
         }})()""")
 
     def annotate(self) -> None:
+        self.click("#details-notes-view")
         self.js(f"""(() => {{
             const editor = document.querySelector('#annotation-editor');
             if (!editor.open) editor.querySelector('summary').click();
@@ -209,9 +210,11 @@ class WorkspaceSmoke:
         )
 
     def check_note(self) -> None:
+        self.click("#details-notes-view")
         self.wait_js(
             f"document.querySelector('#annotation-note').value === {json.dumps(_NOTE.note)} && "
-            "document.querySelector('#annotation-bookmarked').checked",
+            "document.querySelector('#annotation-bookmarked').checked && "
+            "!document.querySelector('#details-notes').hidden",
             "saved note and bookmark read back in the workspace",
         )
 

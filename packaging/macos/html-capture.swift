@@ -1,30 +1,126 @@
+import CoreFoundation
 import Darwin
 import Foundation
 
-struct DesktopCaptureStatus: Decodable, Sendable {
+private enum CaptureIPAddress: Hashable, Sendable {
+    case ipv4(UInt32)
+    case ipv6([UInt8])
+
+    private static let literalBytes = Set("0123456789abcdefABCDEF.:".utf8)
+
+    init?(_ host: String) {
+        guard !host.isEmpty, host.utf8.count <= 45, host.utf8.allSatisfy(Self.literalBytes.contains) else { return nil }
+        var ipv4 = in_addr()
+        if inet_pton(AF_INET, host, &ipv4) == 1 {
+            let address = UInt32(bigEndian: ipv4.s_addr)
+            guard Self.canonicalIPv4(host[...]), address != UInt32.max, address >> 28 != 0xe else { return nil }
+            self = .ipv4(address)
+            return
+        }
+        if host.contains("."), let tail = host.split(separator: ":").last, !Self.canonicalIPv4(tail) { return nil }
+        var ipv6 = in6_addr()
+        guard inet_pton(AF_INET6, host, &ipv6) == 1 else { return nil }
+        let address = withUnsafeBytes(of: ipv6) { Array($0) }
+        let mapped = address.prefix(10).allSatisfy { $0 == 0 } && address[10] == 0xff && address[11] == 0xff
+        guard address[0] != 0xff, !mapped, address.contains(where: { $0 != 0 }) else { return nil }
+        self = .ipv6(address)
+    }
+
+    private static func canonicalIPv4(_ text: Substring) -> Bool {
+        let octets = text.split(separator: ".", omittingEmptySubsequences: false)
+        return octets.count == 4 && octets.allSatisfy { part in
+            guard let octet = UInt8(part) else { return false }
+            return String(octet) == part
+        }
+    }
+
+    var usesBrackets: Bool {
+        if case .ipv6 = self { return true }
+        return false
+    }
+}
+
+fileprivate struct DesktopCaptureEndpoint: Hashable {
+    fileprivate let host: CaptureIPAddress
+    fileprivate let port: UInt16
+}
+
+struct DesktopCaptureListener: Encodable, Sendable {
+    let bindHost: String
+    let port: Int
+    private let ipAddress: CaptureIPAddress
+
+    private enum CodingKeys: String, CodingKey { case bindHost, port }
+
+    init?(bindHost: Any?, port: Any?) {
+        guard let host = bindHost as? String, let ipAddress = CaptureIPAddress(host),
+              let number = port as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              (0...65535).contains(number.doubleValue), number.doubleValue == Double(number.intValue) else { return nil }
+        self.bindHost = host
+        self.port = number.intValue
+        self.ipAddress = ipAddress
+    }
+
+    fileprivate func endpoint(_ address: String) -> DesktopCaptureEndpoint? {
+        guard address.utf8.count <= 53, let separator = address.lastIndex(of: ":") else { return nil }
+        var host = address[..<separator]
+        if ipAddress.usesBrackets {
+            guard host.first == "[", host.last == "]" else { return nil }
+            host = host.dropFirst().dropLast()
+        }
+        let segment = address[address.index(after: separator)...]
+        guard CaptureIPAddress(String(host)) == ipAddress,
+              let boundPort = UInt16(segment), boundPort > 0, String(boundPort) == segment,
+              port == 0 || port == Int(boundPort) else { return nil }
+        return DesktopCaptureEndpoint(host: ipAddress, port: boundPort)
+    }
+}
+
+struct DesktopCaptureStatus: Sendable {
     let state: String
     let address: String
+    let addresses: [String]?
     let saved: Int
     let skipped: Int
     let failed: Int
     let writerFailed: Bool
 
-    static let idle = Self(state: "stopped", address: "", saved: 0, skipped: 0, failed: 0, writerFailed: false)
+    static let idle = Self(state: "stopped", address: "", addresses: nil, saved: 0, skipped: 0, failed: 0, writerFailed: false)
 
     var bridgeFields: [String: Any] {
-        ["state": state, "address": address, "saved": saved, "skipped": skipped,
-         "failed": failed, "writerFailed": writerFailed]
+        var fields: [String: Any] = ["state": state, "address": address, "saved": saved, "skipped": skipped,
+                                     "failed": failed, "writerFailed": writerFailed]
+        if let addresses { fields["addresses"] = addresses }
+        return fields
     }
 
-    func isValid(for bindHost: String, running: Bool) -> Bool {
+    func isValid(for listeners: [DesktopCaptureListener], running: Bool) -> Bool {
         let safeCount = 0...9_007_199_254_740_991
         guard safeCount.contains(saved), safeCount.contains(skipped), safeCount.contains(failed),
-              address.utf8.count <= 32 else { return false }
-        if !running && address.isEmpty { return true }
-        let prefix = bindHost == "::1" ? "[::1]:" : "127.0.0.1:"
-        guard address.hasPrefix(prefix) else { return false }
-        let port = address.dropFirst(prefix.count)
-        return UInt16(port).map { $0 > 0 && String($0) == port } ?? false
+              let first = listeners.first else { return false }
+        if listeners.count == 1 {
+            return addresses == nil && ((!running && address.isEmpty) || first.endpoint(address) != nil)
+        }
+        guard let addresses, addresses.first == address, addresses.count == listeners.count else { return false }
+        let endpoints = zip(listeners, addresses).compactMap { $0.endpoint($1) }
+        return Set(endpoints).count == listeners.count
+    }
+}
+
+extension DesktopCaptureStatus: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case state, address, addresses, saved, skipped, failed, writerFailed
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        state = try fields.decode(String.self, forKey: .state)
+        address = try fields.decode(String.self, forKey: .address)
+        addresses = fields.contains(.addresses) ? try fields.decode([String].self, forKey: .addresses) : nil
+        saved = try fields.decode(Int.self, forKey: .saved)
+        skipped = try fields.decode(Int.self, forKey: .skipped)
+        failed = try fields.decode(Int.self, forKey: .failed)
+        writerFailed = try fields.decode(Bool.self, forKey: .writerFailed)
     }
 }
 
@@ -41,6 +137,7 @@ final class DesktopCaptureProcess: @unchecked Sendable {
         let action = Action.captureStart.rawValue
         let bindHost: String
         let port: Int
+        let additionalListeners: [DesktopCaptureListener]?
         let _projectPath: String
         let _projectStamp: String
         let _passphrase: String?
@@ -66,15 +163,18 @@ final class DesktopCaptureProcess: @unchecked Sendable {
     }
 
     private static let frameLimit = 8192
+    private static let historyCommandLimit = 32 * 1024
     private static let projectReplyLimit = 512 * 1024
-    private static let readErrors: Set<String> = ["busy", "invalid_request", "not_found", "project_read_failed"]
+    private static let readErrors: Set<String> = [
+        "busy", "invalid_request", "not_found", "project_read_failed", "invalid_scope", "scope_load_failed",
+    ]
     private static let startupErrors: Set<String> = [
         "capture_unavailable", "capture_start_failed", "project_busy", "project_changed",
         "unlock_failed", "encryption_unavailable", "invalid_request",
     ]
 
     private let runtime: URL
-    private let bindHost: String
+    private let listeners: [DesktopCaptureListener]
     private let queue = DispatchQueue(label: "WireSift.DesktopCapture", qos: .userInitiated)
     private let lock = NSLock()
     private var closing = false
@@ -82,10 +182,11 @@ final class DesktopCaptureProcess: @unchecked Sendable {
     private var writer: FileHandle?
     private var reader: FileHandle?
     private var completion: Closure?
+    private var boundAddresses: [String]?
 
-    init(runtime: URL, bindHost: String) {
+    init(runtime: URL, listeners: [DesktopCaptureListener]) {
         self.runtime = runtime
-        self.bindHost = bindHost
+        self.listeners = listeners
     }
 
     func exchange(_ action: Action, bootstrap: Bootstrap? = nil, read: Data? = nil) async -> Result {
@@ -149,7 +250,7 @@ final class DesktopCaptureProcess: @unchecked Sendable {
             }
             frame.append(10)
             defer { frame.resetBytes(in: frame.startIndex..<frame.endIndex) }
-            guard frame.count <= Self.frameLimit else {
+            guard frame.count <= (action == .history ? Self.historyCommandLimit : Self.frameLimit) else {
                 return .failure("invalid_request", alive: process?.isRunning == true)
             }
             if action == .captureStart {
@@ -187,8 +288,10 @@ final class DesktopCaptureProcess: @unchecked Sendable {
             }
             let running = action != .captureStop
             guard let status = reply.capture, status.state == (running ? "running" : "stopped"),
-                  status.isValid(for: bindHost, running: running) else { return uncertain() }
+                  status.isValid(for: listeners, running: running),
+                  boundAddresses == nil || boundAddresses == status.addresses else { return uncertain() }
             if running, process?.isRunning == true {
+                boundAddresses = status.addresses
                 return .running(status)
             }
             guard !running, let stamp = reply._projectStamp, !stamp.isEmpty, stamp.utf8.count <= 160 else {

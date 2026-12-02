@@ -1,5 +1,22 @@
 # Prototype packages and distribution
 
+## Chromium in the HTML workspace
+
+Prepare the pinned browser payload on the target build system. The preparation tool verifies the upstream archive's SHA-256 and extracts the full credits from that exact browser. The browser binaries and generated notices stay in the build output.
+
+```sh
+python3 -m pip install --only-binary=:all: --no-deps 'Brotli==1.2.0'
+python3 packaging/prepare-chromium.py macos-arm64 dist/chromium-macos
+```
+
+Use `linux-amd64` or `windows-x64` for the other native targets. Add `--archive` and `--license` to use already downloaded copies verified against the same pins.
+
+- macOS passes the prepared `Chromium.app`, `LICENSE.txt` and `Credits.html` through `WIRESIFT_CHROMIUM_APP`, `WIRESIFT_CHROMIUM_LICENSE` and `WIRESIFT_CHROMIUM_CREDITS` to `packaging/macos/build-html-app.sh`. [macOS build](../packaging/macos/README.md#optional-chromium-payload)
+- Linux passes the prepared tar archive, the digest in `SHA256.txt`, `LICENSE.txt` and `Credits.html` through `WIRESIFT_CHROMIUM_ARCHIVE`, `WIRESIFT_CHROMIUM_SHA256`, `WIRESIFT_CHROMIUM_LICENSE` and `WIRESIFT_CHROMIUM_CREDITS` to `packaging/linux/build-deb.sh VERSION OUTPUT --html`. The package uses Chromium's standard user-namespace sandbox.
+- Windows passes the prepared ZIP, `LICENSE.txt` and `Credits.html` through `-ChromiumArchive`, `-ChromiumLicense` and `-ChromiumCredits` to `packaging/windows/build.ps1 -HtmlWorkspace -IncludeNativeCapture`. The prototype workflow supplies the pinned inputs and checks the installed payload.
+
+Open **Proxy → Open browser** while a listener is running. The browser starts a temporary Guest session, derives its proxy from the selected listener, and closes when capture stops or WireSift closes. The browser retains its own sandbox. On macOS, the diagnostic launch skips Chromium's Safe Storage key provider.
+
 ## Development builds with MCP and the WireSift license
 
 These artifacts were verified at [`00d4e8c`](https://github.com/morzelowski/WireSift/commit/00d4e8caf0f1783551986035d98f9d8f8a5fa253). Each includes the project license and the platform's local MCP launcher. The Linux archives contain the base, Rust, and SQLCipher packages plus SHA-256 checksums. The macOS image is ad-hoc signed. The Windows development installer is unsigned.
@@ -131,20 +148,24 @@ The prototype is a per-user installer with five language options. Verification u
 
 ### HTML workspace on Windows
 
-Install the per-user **WireSift HTML** x64 development preview alongside the capture workspace. WireSift HTML includes its own read-only MCP launcher with native project selection, approval, and revocation. Installed MCP verification is pending. [MCP configuration](mcp.md) The preview opens its bundled HTML in a WinForms window using the installed Microsoft Edge WebView2 Evergreen Runtime. The installer includes the x64 .NET runtime and the project helper. It works offline when Windows already has WebView2 Evergreen. If it is missing, install Microsoft's Evergreen Runtime first. [Microsoft WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
+Install the per-user **WireSift HTML** x64 development preview alongside the established desktop. The preview uses WinForms and Microsoft Edge WebView2 Evergreen Runtime. The installer includes the x64 .NET runtime and the project helper. Offline installation assumes the Evergreen Runtime is already present. The read-only MCP launcher asks for native project selection and approval. [Microsoft WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/) · [MCP configuration](mcp.md)
 
-Use the .NET 10.0.404 SDK alongside the existing Windows build prerequisites. Build with the checksummed SQLCipher wheel from the approved Windows runtime build for encrypted project support. [Build the SQLCipher wheel](encryption.md)
+The Rust capture build exposes **Proxy settings** for a loopback HTTP listener. Open or create a current-format project, choose a loopback address and port, then select **Start capture** in Proxy. Send authorized local HTTP traffic to the displayed address. Search or inspect the committed exchanges while the listener runs. Stop closes the listener and settles the project. Encrypted projects use the packaged SQLCipher runtime.
+
+Use the .NET 10.0.404 SDK and the pinned Rust toolchain alongside the existing Windows build prerequisites. The native build below includes the checksummed SQLCipher wheel and the notices for the captured Rust dependency graph. A project-only build uses `-HtmlWorkspace` with the SQLCipher wheel. [Build the SQLCipher wheel](encryption.md) · [Rust toolchain](../engine/README.md)
 
 ```powershell
-./packaging/windows/build.ps1 -HtmlWorkspace -Version 0.1.5 `
+python engine/collect_notices.py dist/windows-rust-notices
+./packaging/windows/build.ps1 -HtmlWorkspace -Version 0.1.6 -IncludeNativeCapture `
+  -NativeCaptureNotices dist/windows-rust-notices `
   -SqlcipherWheel dist/windows-sqlcipher/sqlcipher3-0.6.5-cp313-cp313-win_amd64.whl
 ```
 
-Open `dist/windows-html/WireSift-HTML-Setup-0.1.5-windows-x64.exe` and then select **WireSift HTML** in the Start menu. To exercise installation, project operations and removal in an isolated graphical Windows account, run the smoke below with the same SQLCipher runtime installed in the testing Python. For the MCP consent checks, pass the path to a Python with the official SDK and the SQLCipher runtime via `-McpSdkPython`.
+Open `dist/windows-html/WireSift-HTML-Setup-0.1.6-windows-x64.exe` and select **WireSift HTML** in the Start menu. To exercise installation, project operations, live capture and removal, use an isolated graphical Windows account and the same SQLCipher runtime in the testing Python. Pass the pinned MCP SDK test environment through `-McpSdkPython` to include the SDK consent check.
 
 ```powershell
-./packaging/windows/smoke-html.ps1 -Installer dist/windows-html/WireSift-HTML-Setup-0.1.5-windows-x64.exe `
-  -LegacyInstaller dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
+./packaging/windows/smoke-html.ps1 -Installer dist/windows-html/WireSift-HTML-Setup-0.1.6-windows-x64.exe `
+  -RequireNativeCapture -LegacyInstaller dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
 ```
 
 See the [license inventory](licenses.md), [platform verification report](verification.md) and [feature matrix](feature-matrix.md).

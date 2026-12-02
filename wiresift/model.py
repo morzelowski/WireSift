@@ -49,6 +49,25 @@ class Exchange:
 
 
 @dataclass(frozen=True, slots=True)
+class ImportedHarExchange:
+    exchange: Exchange
+    source_index: int
+    request_incomplete: bool
+    response_incomplete: bool
+    duration_known: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class HarProvenance:
+    source_digest: str
+    source_name: str
+    source_index: int
+    request_incomplete: bool
+    response_incomplete: bool
+    duration_known: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class HttpMessagePreview:
     headers: tuple[tuple[str, str], ...] | None
     body: bytes
@@ -64,6 +83,17 @@ class HttpExchangePreview:
     request: HttpMessagePreview
     response: HttpMessagePreview
     has_tls: bool
+    url_truncated: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class RecordedResponseHead:
+    exchange_id: int
+    url: str
+    method: str
+    status: int
+    headers: tuple[tuple[str, str], ...]
+    imported: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +103,7 @@ class HttpExchangeMetrics:
     duration_ns: int | None
     request_bytes: int | None
     response_bytes: int | None
+    started_ns: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

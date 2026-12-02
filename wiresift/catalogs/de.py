@@ -252,7 +252,7 @@ MESSAGES = {
     "diag_event_proxy_started": "HTTP-Aufzeichnung gestartet",
     "diag_event_proxy_bind_failed": "HTTP-Listener konnte nicht gestartet werden",
     "diag_event_proxy_config_invalid": "Ungültige HTTP- oder TLS-Konfiguration",
-    "diag_event_proxy_network_failed": "HTTP-Verbindung fehlgeschlagen",
+    "diag_event_proxy_network_failed": "HTTP-Proxyfehler",
     "diag_event_tls_verification_failed": "TLS zum Ursprung fehlgeschlagen",
     "diag_event_writer_failed": "Projektspeicherung fehlgeschlagen",
     "diag_event_relay_started": "TCP-Relay gestartet",

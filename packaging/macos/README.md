@@ -45,3 +45,15 @@ python3 -m venv "$wheel_dir/html-smoke"
 ```
 
 The app bundles the approved SQLCipher runtime and the arm64 Rust capture module with their dependency notices. The build verifies the Rust module's stable Python ABI and the deep ad-hoc signature, checks the helper's private pipe entry point and verifies that the bundle excludes Tk. It provides a separate DMG and SHA-256 manifest.
+
+### Optional Chromium payload
+
+Choose a specific Apple Silicon Chromium build and verify the publisher's download before extracting it. Set `WIRESIFT_CHROMIUM_APP` to the extracted `Chromium.app`, `WIRESIFT_CHROMIUM_LICENSE` to the upstream `LICENSE` from the exact source revision and `WIRESIFT_CHROMIUM_CREDITS` to the complete third-party credits HTML for that build. You can save the browser's real `chrome://credits` page as HTML. Some snapshots include a placeholder credits page. Leave the three variables unset for a development build without the browser. The build makes no Chromium downloads.
+
+```bash
+WIRESIFT_CHROMIUM_APP="$chromium_app" WIRESIFT_CHROMIUM_LICENSE="$chromium_license" \
+  WIRESIFT_CHROMIUM_CREDITS="$chromium_credits" \
+  WIRESIFT_SQLCIPHER_WHEEL="$wheel" bash packaging/macos/build-html-app.sh . 0.1.7 dist/html-browser "$notices"
+```
+
+The build copies the complete browser bundle into `Contents/Helpers/Chromium.app`. It records the version, source revision and signing method beside the preserved license and credits in `Contents/Resources/ThirdPartyNotices/Chromium`. A valid input seal stays intact. For snapshots with linker signatures and unsealed bundle resources, the build verifies the existing executable signatures before sealing locally from the helper apps up. It preserves signing flags and entitlements. The final strict verification checks both the nested browser and WireSift. Developer ID signing and notarization remain separate distribution steps.

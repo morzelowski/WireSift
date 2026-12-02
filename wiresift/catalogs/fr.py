@@ -252,7 +252,7 @@ MESSAGES = {
     "diag_event_proxy_started": "Capture HTTP démarrée",
     "diag_event_proxy_bind_failed": "Impossible de démarrer l’écoute HTTP",
     "diag_event_proxy_config_invalid": "Configuration HTTP ou TLS non valide",
-    "diag_event_proxy_network_failed": "Échec de la connexion HTTP",
+    "diag_event_proxy_network_failed": "Échecs du proxy HTTP",
     "diag_event_tls_verification_failed": "Échec TLS vers l’origine",
     "diag_event_writer_failed": "Échec de l’écriture du projet",
     "diag_event_relay_started": "Relais TCP démarré",

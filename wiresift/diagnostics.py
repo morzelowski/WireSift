@@ -12,9 +12,14 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import UUID
 
+from . import l10n
 from .report_file import write_report
+
+if TYPE_CHECKING:
+    from .capture import CaptureStatus
 
 APPLICATION_ID = 0x5753444C
 SCHEMA_VERSION = 1
@@ -55,6 +60,24 @@ class Event(StrEnum):
     LISTENER_DROPPED = ("listener_dropped", "warning", "capture")
     QUEUE_DROPPED = ("queue_dropped", "warning", "capture")
     CAPTURE_STOPPED = ("capture_stopped", "info", "capture")
+
+
+def diagnostics_path() -> Path:
+    try:
+        return l10n.configuration_path().with_name("diagnostics.sqlite3")
+    except RuntimeError as error:
+        raise OSError("Could not locate the diagnostics store") from error
+
+
+def capture_event_counts(status: CaptureStatus, *, relay: bool = False) -> tuple[tuple[Event, int], ...]:
+    return (
+        (Event.TLS_VERIFICATION_FAILED, status.tls_failed),
+        (Event.WRITER_FAILED, max(status.write_failures, int(status.writer_failed))),
+        (Event.RELAY_NETWORK_FAILED if relay else Event.PROXY_NETWORK_FAILED,
+         max(0, status.failed - status.tls_failed - status.write_failures)),
+        (Event.LISTENER_DROPPED, status.listener_drops),
+        (Event.QUEUE_DROPPED, status.queue_drops),
+    )
 
 
 def _utc_text(value: datetime) -> str:
@@ -114,26 +137,39 @@ def _prepare_path(path: Path) -> None:
         pass
     else:
         os.close(descriptor)
+    _check_path(path)
+
+
+def _check_path(path: Path) -> None:
     metadata = path.lstat()
     if not stat.S_ISREG(metadata.st_mode):
         raise ValueError("Diagnostics storage requires a regular file.")
     if os.name == "posix" and (metadata.st_uid != os.getuid() or metadata.st_mode & 0o077):
         raise PermissionError("Diagnostics storage must be private to the current user.")
+    if metadata.st_size > PAGE_BYTES * MAX_PAGES:
+        raise ValueError("The diagnostics store exceeds its size limit.")
 
 
 class DiagnosticLog:
     """Rolling support log separate from capture history and project files."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, read_only: bool = False, timeout: float = 1.0) -> None:
         path = path.absolute()
-        _prepare_path(path)
+        if read_only:
+            _check_path(path)
+        else:
+            _prepare_path(path)
         self._lock = threading.Lock()
-        self._db = sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=1.0, check_same_thread=False)
+        mode = "ro" if read_only else "rw"
+        self._db = sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=timeout, check_same_thread=False)
         try:
             self._db.execute("PRAGMA trusted_schema = OFF")
-            self._db.execute("PRAGMA synchronous = FULL")
-            self._db.execute(f"PRAGMA page_size = {PAGE_BYTES}")
-            self._open_store(path)
+            if read_only:
+                self._validate_store()
+            else:
+                self._db.execute("PRAGMA synchronous = FULL")
+                self._db.execute(f"PRAGMA page_size = {PAGE_BYTES}")
+                self._open_store(path)
         except BaseException:
             self._db.close()
             raise
@@ -155,17 +191,21 @@ class DiagnosticLog:
                 """)
                 self._db.execute(f"PRAGMA application_id = {APPLICATION_ID}")
                 self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            elif application != APPLICATION_ID:
-                raise ValueError("The file is not a WireSift diagnostics store.")
-            version = self._db.execute("PRAGMA user_version").fetchone()[0]
-            page_size = self._db.execute("PRAGMA page_size").fetchone()[0]
-            journal_mode = self._db.execute("PRAGMA journal_mode").fetchone()[0]
-            if version != SCHEMA_VERSION or page_size != PAGE_BYTES or journal_mode != "delete":
-                raise ValueError("The diagnostics storage format is unsupported.")
-            self._db.execute("SELECT id, time_utc, event, session, count FROM diagnostic_events LIMIT 0")
+            self._validate_store()
             max_pages = self._db.execute(f"PRAGMA max_page_count = {MAX_PAGES}").fetchone()[0]
             if max_pages != MAX_PAGES:
                 raise ValueError("The diagnostics store exceeds its size limit.")
+
+    def _validate_store(self) -> None:
+        application = self._db.execute("PRAGMA application_id").fetchone()[0]
+        if application != APPLICATION_ID:
+            raise ValueError("The file is not a WireSift diagnostics store.")
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        page_size = self._db.execute("PRAGMA page_size").fetchone()[0]
+        journal_mode = self._db.execute("PRAGMA journal_mode").fetchone()[0]
+        if version != SCHEMA_VERSION or page_size != PAGE_BYTES or journal_mode != "delete":
+            raise ValueError("The diagnostics storage format is unsupported.")
+        self._db.execute("SELECT id, time_utc, event, session, count FROM diagnostic_events LIMIT 0")
 
     def record(self, event: Event, *, session: str | None = None, count: int = 1) -> None:
         _check_value(event, session, count)

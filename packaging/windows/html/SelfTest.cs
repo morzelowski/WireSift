@@ -1,10 +1,15 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 
 namespace WireSiftDesktop;
 
 internal sealed class SelfTest(
-    string mode, string? project, string? passphrase, string? expectedError, bool nativeChooser = false)
+    string mode, string? project, string? passphrase, string? expectedError, bool nativeChooser = false,
+    int originPort = 0)
 {
     private const string Note = "  Synthetic note żółć 🧪\n<review> & details  ";
     private const string NoProject = """
@@ -18,6 +23,9 @@ internal sealed class SelfTest(
     {
         if (args.Length == 0) return null;
         if (args is ["--self-test", "chooser"]) return new SelfTest("chooser", null, null, null);
+        if (args is ["--self-test", "capture" or "capture-close", _, "--origin-port", _] &&
+            int.TryParse(args[4], NumberStyles.None, CultureInfo.InvariantCulture, out int port) && port is > 0 and <= 65535)
+            return new SelfTest(args[1], FixturePath(args[2]), null, null, nativeChooser: true, originPort: port);
         if (args.Length < 3 || args[0] != "--self-test" ||
             args[1] is not ("open" or "create" or "annotate" or "read-note"))
             throw InvalidArguments();
@@ -86,7 +94,7 @@ internal sealed class SelfTest(
 
     internal void PrepareNativePicker(FileDialog dialog, string action)
     {
-        if (!nativeChooser || project is null || action != mode) return;
+        if (!nativeChooser || project is null || action != (mode == "create" ? "create" : "open")) return;
         dialog.InitialDirectory = Path.GetDirectoryName(project)!;
         dialog.FileName = Path.GetFileName(project);
         dialog.FileOk += (_, result) =>
@@ -119,15 +127,156 @@ internal sealed class SelfTest(
                 await Task.Delay(50, limit.Token);
         }
 
+        async Task Capture()
+        {
+            var oldBrowserProfiles = Directory.EnumerateDirectories(Path.GetTempPath(), "WireSift-Chromium-*")
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            IEnumerable<string> NewBrowserProfiles() =>
+                Directory.EnumerateDirectories(Path.GetTempPath(), "WireSift-Chromium-*").Except(oldBrowserProfiles, StringComparer.OrdinalIgnoreCase);
+
+            const string running = "document.querySelector('#capture-status').dataset.state === 'running'";
+            const string firstButton = """document.querySelector('#history-rows tr[data-row-id="3"] .row-button')""";
+            const string newestButton = """document.querySelector('#history-rows tr[data-row-id="4"] .row-button')""";
+            const string newestSelected = """
+                document.querySelector('#search').value === 'inventory' &&
+                document.querySelector('#history-rows tr[data-selected="true"]')?.dataset.rowId === '4' &&
+                document.querySelector('#request-message').textContent.includes('capture-two') &&
+                document.querySelector('#request-message').textContent.includes('large-live-request') &&
+                document.querySelector('#response-message').textContent.includes('large-live-response') &&
+                !document.querySelector('#request-notice').hidden &&
+                !document.querySelector('#response-notice').hidden
+                """;
+            await Wait("capture capability", "window.wiresiftCapabilities?.capture === true");
+            await Script("document.querySelector('#proxy-settings-toggle').click()");
+            await Wait("capture settings", """
+                document.querySelector('#capture-port').getClientRects().length > 0 &&
+                !document.querySelector('#capture-port').disabled
+                """);
+            await Script("""
+                (() => {
+                    document.querySelector('#capture-host').value = '127.0.0.1';
+                    document.querySelector('#capture-port').value = '0';
+                    document.querySelector('#proxy-settings-toggle').click();
+                })()
+                """);
+            await Wait("capture controls", "!document.querySelector('#capture-start').disabled");
+            await Script("document.querySelector('#capture-start').click()");
+            await Wait("listener started", $$"""
+                {{running}} && !document.querySelector('#search').disabled &&
+                ['#new-project', '#open-project', '#workspace-target'].every(id => document.querySelector(id).disabled)
+                """);
+            const string loopback = "127.0.0.1:";
+            var address = JsonSerializer.Deserialize<string>(await Script("document.querySelector('#capture-address').textContent"));
+            if (address is null || !address.StartsWith(loopback, StringComparison.Ordinal) ||
+                !int.TryParse(address.AsSpan(loopback.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int port) ||
+                port is < 1 or > 65535 || port == originPort)
+                throw new InvalidDataException();
+            Console.WriteLine($"WireSift HTML self-test loopback port {port}.");
+
+            await Search("synthetic-live-no-match");
+            await Wait("live search excludes history", "document.querySelectorAll('#history-rows tr').length === 0");
+            await Search("inventory");
+            await Wait("live search restores history", """
+                document.querySelectorAll('#history-rows tr').length === 1 &&
+                document.querySelector('#history-rows tr[data-selected="true"]')?.dataset.rowId === '1'
+                """);
+            using var client = new HttpClient(new HttpClientHandler
+            {
+                Proxy = new WebProxy($"http://{loopback}{port}", BypassOnLocal: false),
+                AllowAutoRedirect = false,
+            }) { MaxResponseContentBufferSize = 16 * 1024 };
+            async Task Request(bool large)
+            {
+                string payload = large
+                    ? "{\"fixture\":\"large-live-request\",\"padding\":\"" + new string('q', 9216) + "\"}"
+                    : "{\"fixture\":\"wire-check-request\"}";
+                using var request = new HttpRequestMessage(HttpMethod.Post, $"http://{loopback}{originPort}/synthetic/inventory-check")
+                {
+                    Content = new StringContent(payload, Encoding.UTF8, "application/json"),
+                };
+                request.Headers.Add("X-Fixture", large ? "capture-two" : "capture-one");
+                using var response = await client.SendAsync(request, limit.Token);
+                if (response.StatusCode != HttpStatusCode.Created) throw new InvalidDataException();
+            }
+            stage = "first synthetic request";
+            await Request(large: false);
+            await Wait("first committed exchange", $$"""
+                {{running}} && {{firstButton}}?.matches(':enabled') &&
+                document.querySelector('#history-rows tr')?.dataset.rowId === '3'
+                """);
+            await Script($$"""{{firstButton}}.click()""");
+            await Wait("first live inspection", """
+                document.querySelector('#request-message').textContent.includes('capture-one') &&
+                document.querySelector('#response-message').textContent.includes('wire-check-response')
+                """);
+            if (await Script("window.wiresiftBrowserAvailable") == "true")
+            {
+                await Wait("Chromium action", "document.querySelector('#browser-open').matches(':enabled')");
+                await Script("document.querySelector('#browser-open').click()");
+                await Wait("Chromium Guest launch", "document.querySelector('#browser-status').dataset.state === 'opened'");
+                if (NewBrowserProfiles().Count() != 1) throw new InvalidDataException("Chromium did not use one temporary profile.");
+            }
+            if (mode == "capture-close") return;
+
+            await Script($$"""{{firstButton}}.focus()""");
+            await Wait("first live row focus", $$"""document.activeElement === {{firstButton}}""");
+            stage = "large synthetic request";
+            await Request(large: true);
+            await Wait("focused live refresh", $$"""
+                {{running}} && document.querySelector('#history-rows tr')?.dataset.rowId === '4' &&
+                document.querySelectorAll('#history-rows tr').length === 3 &&
+                document.querySelector('#search').value === 'inventory' &&
+                document.querySelector('#history-rows tr[data-selected="true"]')?.dataset.rowId === '3' &&
+                document.activeElement === {{firstButton}} &&
+                document.querySelector('#request-message').textContent.includes('capture-one')
+                """);
+            await Script($$"""{{newestButton}}.click()""");
+            await Wait("large live inspection", $$"""
+                {{running}} && ({{newestSelected}}) && document.querySelector('#annotation-note').readOnly &&
+                document.querySelector('#annotation-bookmarked').disabled && document.querySelector('#annotation-save').disabled
+                """);
+            await Script("document.querySelector('#capture-stop').click()");
+            await Wait("closed project inspection", $$"""
+                document.querySelector('#capture-status').dataset.state === 'stopped' && ({{newestSelected}}) &&
+                ['#new-project', '#open-project', '#workspace-target', '#annotation-bookmarked'].every(
+                    id => !document.querySelector(id).disabled) && !document.querySelector('#annotation-note').readOnly
+                """);
+            if (NewBrowserProfiles().Any()) throw new InvalidDataException("The Chromium profile remained after Stop.");
+            stage = "stopped listener released";
+            using var listenerProbe = new TcpClient();
+            try { await listenerProbe.ConnectAsync(IPAddress.Loopback, port, limit.Token); }
+            catch (SocketException error) when (error.SocketErrorCode == SocketError.ConnectionRefused) { return; }
+            throw new InvalidDataException();
+        }
+
         try
         {
             await Wait("workspace", """
                 document.readyState === 'complete' &&
                 typeof window.webkit?.messageHandlers?.wiresift?.postMessage === 'function' &&
+                typeof window.wiresiftBrowserAvailable === 'boolean' &&
                 typeof window.wiresiftLocales === 'object' &&
                 !!document.querySelector('#status-text')?.textContent
                 """);
             if (!string.Equals(form.View.Source, MainForm.PageUri, StringComparison.Ordinal)) return false;
+            await Script("""
+                void (async () => {
+                    const bridge = window.webkit.messageHandlers.wiresift;
+                    const invalid = [{}, {listenerIndex: true}, {listenerIndex: -1}, {listenerIndex: 8},
+                                     {listenerIndex: 1.5}, {listenerIndex: '0'}, {listenerIndex: 0, url: 'about:blank'}];
+                    for (const fields of invalid) {
+                        if ((await bridge.postMessage({ action: 'browserOpen', ...fields })).error !== 'invalid_request') {
+                            document.documentElement.dataset.browserProbe = 'failed';
+                            return;
+                        }
+                    }
+                    const result = await bridge.postMessage({ action: 'browserOpen', listenerIndex: 0 });
+                    const expected = window.wiresiftBrowserAvailable ? 'browser_requires_capture' : 'browser_unavailable';
+                    document.documentElement.dataset.browserProbe = result.error === expected ? 'passed' : 'failed';
+                })()
+                """);
+            await Wait("Chromium bridge validation", "Boolean(document.documentElement.dataset.browserProbe)");
+            if (await Script("document.documentElement.dataset.browserProbe === 'passed'") != "true") return false;
             await Script("document.querySelector('#project-menu-toggle').click()");
             await Wait("project menu", "document.querySelector('#project-menu').open");
             stage = "project action";
@@ -163,6 +312,11 @@ internal sealed class SelfTest(
                 document.querySelectorAll('#history-rows tr').length === {{rows}}
                 """);
             if (mode == "create") return true;
+            if (originPort != 0)
+            {
+                await Capture();
+                return true;
+            }
 
             stage = "history search";
             await Search("inventory");
@@ -178,6 +332,8 @@ internal sealed class SelfTest(
                 """);
             if (mode == "open") return true;
 
+            await Script("document.querySelector('#details-notes-view').click()");
+            await Wait("notes view", "!document.querySelector('#details-notes').hidden");
             if (mode == "annotate")
             {
                 stage = "annotation input";
@@ -243,9 +399,9 @@ internal sealed class SelfTest(
                     document.querySelector('#workspace-settings').getAttribute('aria-current') === 'page' &&
                     document.querySelector('#settings-appearance').getClientRects().length > 0 &&
                     document.activeElement === document.querySelector('#settings-theme') &&
-                    document.querySelector('#settings-listeners-nav').hidden &&
+                    document.querySelector('#settings-listeners-nav').hidden === (window.wiresiftCapabilities?.capture !== true) &&
                     document.querySelector('#capture-host').getClientRects().length === 0 &&
-                    document.querySelector('#proxy-settings-toggle').hidden &&
+                    (window.wiresiftCapabilities?.capture === true || document.querySelector('#proxy-settings-toggle').hidden) &&
                     document.querySelector('#capture-controls').hidden
                     """);
                 stage = "appearance theme";
