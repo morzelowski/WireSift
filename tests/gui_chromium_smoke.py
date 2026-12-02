@@ -11,7 +11,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 from tkinter import TclError
 from unittest.mock import patch
 
@@ -30,6 +30,7 @@ class BrowserOrigin(BaseHTTPRequestHandler):
         if self.path != "/":
             self.send_error(404)
             return
+        self.server.navigation_seen.set()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(PAGE)))
@@ -43,10 +44,11 @@ class BrowserOrigin(BaseHTTPRequestHandler):
 @contextmanager
 def serve_browser_origin():
     with NumericHTTPServer(("127.0.0.1", 0), BrowserOrigin) as server:
+        server.navigation_seen = Event()
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            yield f"http://127.0.0.1:{server.server_port}"
+            yield f"http://127.0.0.1:{server.server_port}", server.navigation_seen
         finally:
             server.shutdown()
             worker.join()
@@ -207,6 +209,13 @@ def record_project(path: Path, origin: str, executable: Path):
                 else:
                     error.add_note(f"Synthetic GET 200 visible in WireSift history: {navigation_seen}.")
                 if sys.platform == "win32":
+                    try:
+                        local_state = (browser.profile / "Local State").is_file()
+                        preferences = (browser.profile / "Default" / "Preferences").is_file()
+                    except OSError as diagnostic_error:
+                        error.add_note(f"Chromium profile milestones unavailable (errno {diagnostic_error.errno}).")
+                    else:
+                        error.add_note(f"Chromium initialized Local State: {local_state}, Default preferences: {preferences}.")
                     counts: dict[str, int] = {}
                     try:
                         owns_window(process.pid, counts=counts)
@@ -276,14 +285,22 @@ def main():
             if version:
                 print(f"Browser bundle version: {version}", flush=True)
 
-    with tempfile.TemporaryDirectory(prefix="wiresift-browser-gui-") as temporary, serve_browser_origin() as origin:
+    with (
+        tempfile.TemporaryDirectory(prefix="wiresift-browser-gui-") as temporary,
+        serve_browser_origin() as (origin, navigation_seen),
+    ):
         project = Path(temporary) / "browser-launch.wiresift"
         env = dict(os.environ, TMPDIR=temporary, TEMP=temporary, TMP=temporary)
         for mode in ("record", "reopen"):
-            subprocess.run(
-                [sys.executable, "-m", "tests.gui_chromium_smoke", mode, str(project), origin],
-                check=True, timeout=90, env=env,
-            )
+            try:
+                subprocess.run(
+                    [sys.executable, "-m", "tests.gui_chromium_smoke", mode, str(project), origin],
+                    check=True, timeout=90, env=env,
+                )
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                if sys.platform == "win32" and mode == "record":
+                    error.add_note(f"Synthetic origin independently received a navigation: {navigation_seen.is_set()}.")
+                raise
 
 
 if __name__ == "__main__":
