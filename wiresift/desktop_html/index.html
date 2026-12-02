@@ -53,24 +53,68 @@
       </div>
     </header>
     <section id="proxy-settings-panel" class="proxy-settings-panel" aria-labelledby="workspace-title" tabindex="-1" hidden>
-      <section class="surface proxy-settings-card" aria-labelledby="capture-title">
-        <h2 id="capture-title" data-i18n="captureTitle">Local HTTP capture</h2>
-        <div class="capture-settings-fields">
-          <label><span data-i18n="captureInterface">Interface</span>
-            <select id="capture-host">
-              <option value="127.0.0.1">127.0.0.1 (IPv4)</option>
-              <option value="::1">::1 (IPv6)</option>
-            </select>
-          </label>
-          <label><span data-i18n="capturePort">Port</span>
-            <input id="capture-port" type="number" inputmode="numeric" min="0" max="65535" step="1" value="0" aria-describedby="capture-port-hint" aria-errormessage="capture-port-error">
-          </label>
-          <span id="capture-port-hint" class="muted" data-i18n="captureAutomaticPort">0 = automatic</span>
-        </div>
-        <p id="capture-port-error" data-i18n="captureInvalidPort" role="alert" hidden>Enter a whole number from 0 to 65535.</p>
-        <p id="capture-settings-locked" class="muted" data-i18n="captureSettingsLocked" hidden>Stop capture to change the interface or port.</p>
-        <p class="muted" data-i18n="captureAfterStop">History refreshes when capture stops.</p>
-      </section>
+      <nav id="settings-nav" class="surface settings-nav" data-aria="proxySettings" aria-label="Proxy settings">
+        <button id="settings-listeners-nav" type="button" class="settings-nav-button" data-i18n="proxyListeners" aria-controls="settings-listeners" aria-current="page">Proxy listeners</button>
+        <button id="settings-appearance-nav" type="button" class="settings-nav-button" data-i18n="appearance" aria-controls="settings-appearance">Appearance</button>
+      </nav>
+      <div class="settings-content">
+        <section id="settings-listeners" aria-labelledby="settings-listeners-title">
+          <header class="settings-title">
+            <h2 id="settings-listeners-title" data-i18n="proxyListeners">Proxy listeners</h2>
+            <p data-i18n="listenerDescription">Choose the loopback address and port for local HTTP capture.</p>
+          </header>
+          <section class="surface settings-card" aria-labelledby="listener-list-title">
+            <header class="panel-header"><h3 id="listener-list-title" data-i18n="listenerList">Listeners</h3></header>
+            <div class="listener-scroll" tabindex="0" aria-labelledby="listener-list-title">
+              <table id="proxy-listeners" class="listener-table">
+                <thead><tr>
+                  <th scope="col" data-i18n="listenerName">Name</th>
+                  <th scope="col" data-i18n="captureInterface">Bind address</th>
+                  <th scope="col" data-i18n="capturePort">Port</th>
+                  <th scope="col" data-i18n="listenerProtocol" class="listener-wide">Protocol</th>
+                  <th scope="col" data-i18n="listenerEndpoint">Bound endpoint</th>
+                  <th scope="col" data-i18n="status">Status</th>
+                  <th scope="col" data-i18n="listenerActions">Actions</th>
+                </tr></thead>
+                <tbody><tr>
+                  <th scope="row"><span data-i18n="localProxy">Local proxy</span><small class="muted listener-compact">HTTP</small></th>
+                  <td><code id="listener-host">127.0.0.1</code></td>
+                  <td><span id="listener-port"></span></td>
+                  <td class="listener-wide">HTTP</td>
+                  <td><code id="listener-endpoint">—</code></td>
+                  <td><span id="listener-state" class="listener-state" data-state="idle"></span></td>
+                  <td><button id="capture-edit" type="button" data-i18n="listenerDone" aria-controls="capture-editor" aria-expanded="true">Done</button></td>
+                </tr></tbody>
+              </table>
+            </div>
+          </section>
+          <section id="capture-editor" class="surface settings-card capture-editor" aria-labelledby="capture-title">
+            <h3 id="capture-title" data-i18n="listenerEditTitle">Edit listener</h3>
+            <div class="capture-settings-fields">
+              <label><span data-i18n="captureInterface">Bind address</span>
+                <select id="capture-host">
+                  <option value="127.0.0.1">127.0.0.1 (IPv4)</option>
+                  <option value="::1">::1 (IPv6)</option>
+                </select>
+              </label>
+              <label><span data-i18n="capturePort">Port</span>
+                <input id="capture-port" type="number" inputmode="numeric" min="0" max="65535" step="1" value="0" aria-describedby="capture-port-hint" aria-errormessage="capture-port-error">
+              </label>
+              <span id="capture-port-hint" class="muted" data-i18n="captureAutomaticPort">0 = automatic</span>
+            </div>
+            <p id="capture-port-error" data-i18n="captureInvalidPort" role="alert" hidden>Enter a whole number from 0 to 65535.</p>
+            <p id="capture-settings-locked" class="muted" data-i18n="captureSettingsLocked" hidden>Stop capture to change the interface or port.</p>
+          </section>
+          <p class="muted settings-hint" data-i18n="captureAfterStop">History refreshes when capture stops.</p>
+        </section>
+        <section id="settings-appearance" aria-labelledby="settings-appearance-title" hidden>
+          <header class="settings-title"><h2 id="settings-appearance-title" data-i18n="appearance">Appearance</h2></header>
+          <section class="surface settings-card appearance-card">
+            <label for="settings-theme" data-i18n="theme">Theme</label>
+            <select id="settings-theme"><option value="dark" data-i18n="dark">Dark violet</option><option value="light" data-i18n="light">Light violet</option><option value="graphite" data-i18n="graphite">Graphite</option></select>
+          </section>
+        </section>
+      </div>
     </section>
     <div id="history-controls" class="toolbar">
       <label class="search"><span class="sr-only" data-i18n="search">Search HTTP history</span>

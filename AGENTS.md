@@ -25,7 +25,8 @@
 
 ## Before promoting a change to `main`
 
-1. Assign an independent quality reviewer when subagents are available. Otherwise, make a distinct review pass against the proposed commit. Report actionable findings with code locations, impact, and a proposed fix. The primary agent resolves blockers and verifies the fixes before promotion.
-2. Check the actual product entry point, dependency use, readability, and maintainability. Verify existing callers, older project formats, packaging, and the handoff before removing code. Keep unrelated cleanup in a small separate commit.
-3. Check that tracked changes omit caches, logs, traffic captures, private projects, credentials, and build outputs. Keep explicit provenance or a stated purpose for synthetic fixtures, published benchmark results, and required notices.
-4. Inspect the worktree and exact commit contents. Run `git diff --check` on the change and run the relevant tests, formatter, and lint. Document platform-specific evidence and check CI for the exact commit promoted to `main`.
+1. Use available subagents to develop and verify independent work in parallel. Give each agent a clear deliverable and ownership of its files or checkout, and coordinate shared contracts before integrating the changes.
+2. Schedule independent quality review when a coherent increment is ready and before it goes to `main`. Group related small edits into one review. When subagents are unavailable, make a distinct review pass against the proposed commit. Report actionable findings with code locations, impact, and a proposed fix. The primary agent resolves blockers and verifies the fixes before promotion.
+3. Check the actual product entry point, dependency use, readability, and maintainability. Verify existing callers, older project formats, packaging, and the handoff before removing code. Keep unrelated cleanup in a small separate commit.
+4. Check that tracked changes omit caches, logs, traffic captures, private projects, credentials, and build outputs. Keep explicit provenance or a stated purpose for synthetic fixtures, published benchmark results, and required notices.
+5. Inspect the worktree and exact commit contents. Run `git diff --check` on the change and run the relevant tests, formatter, and lint. Document platform-specific evidence and check CI for the exact commit promoted to `main`.

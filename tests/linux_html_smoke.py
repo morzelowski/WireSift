@@ -283,10 +283,121 @@ class WorkspaceSmoke:
             self.inspect(exchange_id)
             self.check_note()
 
+    def history_selection(self):
+        return self.js("""[document.querySelector('#search').value,
+                         document.querySelector('#history-rows tr[data-selected=true]')?.dataset.rowId]""")
+
+    def check_proxy_settings(self) -> None:
+        history_before = self.history_selection()
+        self.desktop.window.resize(720, 480)
+        self.wait_js("innerWidth === 720", "minimum-width Proxy settings")
+        self.click("#proxy-settings-toggle")
+        self.wait_js("""(() => {
+            const nav = document.querySelector('#settings-nav').getBoundingClientRect();
+            const page = document.querySelector('#settings-listeners').getBoundingClientRect();
+            return nav.width > 0 && nav.right <= page.left && page.right <= innerWidth &&
+                document.querySelector('#settings-listeners-nav').getAttribute('aria-current') === 'page' &&
+                document.querySelectorAll('#proxy-listeners tbody tr').length === 1 &&
+                document.querySelector('#history-controls').hidden;
+        })()""", "listener table beside the category navigation")
+        assert self.js("""(() => {
+            const locale = document.querySelector('#locale');
+            const initial = locale.value;
+            const set = (value) => {
+                locale.value = value;
+                locale.dispatchEvent(new Event('change', { bubbles: true }));
+            };
+            const controls = ['#settings-listeners-nav', '#settings-appearance-nav', '#capture-host', '#capture-port'];
+            try {
+                return [...locale.options].every(({ value }) => {
+                    set(value);
+                    return controls.every(selector => {
+                        const bounds = document.querySelector(selector).getBoundingClientRect();
+                        return bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth;
+                    });
+                });
+            } finally { set(initial); }
+        })()"""), "Settings controls fit the minimum width in every locale"
+        self.click("#capture-edit")
+        self.wait_js("document.querySelector('#capture-editor').hidden", "collapsed inline listener editor")
+        self.click("#capture-edit")
+        self.wait_js("""!document.querySelector('#capture-editor').hidden &&
+                     document.querySelector('#capture-edit').getAttribute('aria-expanded') === 'true'""",
+                     "expanded inline listener editor")
+        self.js("""(() => {
+            const port = document.querySelector('#capture-port');
+            port.value = '65536';
+            port.dispatchEvent(new Event('input', { bubbles: true }));
+        })()""")
+        self.click("#capture-edit")
+        self.wait_js("""document.activeElement.id === 'capture-port' &&
+                     document.querySelector('#capture-port').getAttribute('aria-invalid') === 'true' &&
+                     !document.querySelector('#capture-port-error').hidden""",
+                     "invalid listener port stays in the editor and receives focus")
+        self.js("""(() => {
+            const port = document.querySelector('#capture-port');
+            port.value = '49163';
+            port.dispatchEvent(new Event('input', { bubbles: true }));
+        })()""")
+        self.click("#capture-edit")
+        self.wait_js("""document.querySelector('#capture-editor').hidden &&
+                     document.querySelector('#listener-port').textContent === '49163'""",
+                     "the listener row shows the corrected port after Done")
+        self.click("#settings-appearance-nav")
+        self.wait_js("""!document.querySelector('#settings-appearance').hidden &&
+                     document.querySelector('#settings-listeners').hidden &&
+                     document.querySelector('#settings-appearance-nav').getAttribute('aria-current') === 'page'""",
+                     "Appearance category replaces the listener panel")
+        assert self.js("""(() => {
+            const menu = document.querySelector('#settings-theme');
+            const initial = menu.value;
+            const set = (value) => {
+                menu.value = value;
+                menu.dispatchEvent(new Event('change', { bubbles: true }));
+            };
+            const next = initial === 'light' ? 'graphite' : 'light';
+            try {
+                set(next);
+                return document.body.dataset.theme === next && document.querySelector('#theme').value === next;
+            } finally { set(initial); }
+        })()"""), "Appearance applies and synchronizes the real theme preference"
+        assert self.js("""(() => {
+            const theme = document.querySelector('#settings-theme');
+            theme.focus();
+            if (document.activeElement !== theme) return false;
+            theme.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            return true;
+        })()""")
+        self.wait_js("""document.querySelector('#proxy-settings-panel').hidden &&
+                     !document.querySelector('#history-controls').hidden &&
+                     document.activeElement.id === 'proxy-settings-toggle'""",
+                     "Escape returns to filtered history and restores toggle focus")
+        assert self.history_selection() == history_before
+        self.desktop.window.resize(1200, 780)
+
+    def check_running_proxy_settings(self, port: int) -> None:
+        history_before = self.history_selection()
+        self.click("#proxy-settings-toggle")
+        self.wait_js(f"""!document.querySelector('#settings-listeners').hidden &&
+                     document.querySelector('#listener-endpoint').textContent.trim() === '127.0.0.1:{port}' &&
+                     document.querySelector('#listener-endpoint').getClientRects().length > 0 &&
+                     document.querySelector('#listener-state').dataset.state === 'running' &&
+                     document.querySelector('#capture-status').dataset.state === 'running' &&
+                     ['#capture-host', '#capture-port', '#capture-edit'].every(
+                         selector => document.querySelector(selector).disabled
+                     ) &&
+                     document.querySelector('#capture-port').getClientRects().length > 0 &&
+                     !document.querySelector('#capture-settings-locked').hidden""",
+                     "the real listening endpoint and read-only configuration are visible during capture")
+        self.click("#proxy-settings-toggle")
+        self.wait_js("""document.querySelector('#proxy-settings-panel').hidden &&
+                     !document.querySelector('#capture-stop').disabled""", "return to running capture controls")
+        assert self.history_selection() == history_before
+
     def start_capture(self) -> int:
         assert self.js("window.wiresiftCapabilities?.capture === true")
         assert self.js("!document.querySelector('#capture-controls').hidden")
-        history_before = self.js("[document.querySelector('#search').value, document.querySelector('[data-selected=true]')?.dataset.rowId]")
+        history_before = self.history_selection()
         self.click("#proxy-settings-toggle")
         self.wait_js("!document.querySelector('#proxy-settings-panel').hidden && "
                      "document.querySelector('#capture-host').getClientRects().length > 0 && "
@@ -297,7 +408,7 @@ class WorkspaceSmoke:
         })()""")
         self.click("#proxy-settings-toggle")
         self.wait_js("document.querySelector('#proxy-settings-panel').hidden", "return to HTTP history")
-        assert self.js("[document.querySelector('#search').value, document.querySelector('[data-selected=true]')?.dataset.rowId]") == history_before
+        assert self.history_selection() == history_before
         self.click("#capture-start")
         self.wait_js("['running', 'error'].includes(document.querySelector('#capture-status').dataset.state)",
                      "Rust capture start result")
@@ -357,6 +468,7 @@ class WorkspaceSmoke:
             self.wait_project(path, int(encrypted))
             if initial_id is not None:
                 self.inspect(int(initial_id))
+                self.check_proxy_settings()
 
             with serve_origin() as first, serve_origin() as second:
                 fixtures = ((first, "capture-one"), (second, "capture-two"))
@@ -364,6 +476,8 @@ class WorkspaceSmoke:
                 for count, (origin, marker) in enumerate(fixtures, start=1):
                     assert request_through_proxy(port, origin, fixture=marker) == (201, RESPONSE_BODY)
                     self.wait_saved(count)
+                    if not encrypted and count == 1:
+                        self.check_running_proxy_settings(port)
                 self.click("#capture-stop")
                 self.wait_js("document.querySelector('#capture-status').dataset.state === 'stopped'", "capture stopped")
                 self.wait_capture_closed(path, port)

@@ -152,6 +152,14 @@ Apple Silicon macOS 27.0.1 opened the 0.1.7 HTML workspace from the read-only DM
 
 The shared workspace also passed its GTK smoke at 720 px with all five locales and combined splitter extremes. The project menu restored focus on Escape, and the Details control stayed visible in the Response panel. [GTK smoke](../tests/linux_html_smoke.py)
 
+### Categorized Proxy settings in the HTML workspace
+
+Proxy settings uses a category rail, a listener table and a same-window address and port editor. The listener row distinguishes the configured port from the address bound at runtime. Appearance selects the same theme as the toolbar control. The editor remains readable during capture. Returning to HTTP history preserves the filter and selected exchange.
+
+The Ubuntu 24.04 source smoke exercised the new controls at the minimum window width in all five locales, rejected an invalid port with focus on the field, synchronized the theme, and verified the bound endpoint and disabled editor while the Rust listener kept recording. It ran the bundled renderer in WebKitGTK with real local fixtures and both project formats. [GTK smoke](../tests/linux_html_smoke.py)
+
+Apple Silicon macOS 27.0.1 opened the 0.1.8 app from the read-only DMG and a separate installed copy. WKWebView exercised category navigation, the theme selection state, the editor disclosure and history return. Both copies also passed the 11 project bridge cases and local HTTP recording into plain and encrypted projects, including listener release after closing the window. [Installed smoke](../packaging/macos/smoke-html-app.py)
+
 ### Installed preview restoration
 
 The Ubuntu development DEB from `192bcf4` ran `/usr/bin/wiresift` as an unprivileged user on private Xvfb in a network-disabled Ubuntu 24.04.5 amd64 container. The package SHA-256 `d1af4097c3dfcf19b04906eb0bd2e9829c61b36a1235298ebfb808773c8a2a40` matched the manifest. The later `cf564a8` commit changes only the source GUI test. [Ubuntu artifact and manifest](https://github.com/morzelowski/WireSift/actions/runs/46705488583/artifacts/15519395325) · [Package job](https://github.com/morzelowski/WireSift/actions/runs/46705488583/job/142850342469)

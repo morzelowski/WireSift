@@ -30,6 +30,10 @@ enum CaptureSmoke {
             const panel = find('#proxy-settings-panel');
             const host = find('#capture-host');
             const port = find('#capture-port');
+            const appearance = find('#settings-appearance-nav');
+            const listeners = find('#settings-listeners-nav');
+            const editor = find('#capture-editor');
+            const edit = find('#capture-edit');
             const visible = (element) => element?.getClientRects().length > 0 &&
                                          getComputedStyle(element).visibility === 'visible';
             if (window.wiresiftCapabilities?.capture !== true ||
@@ -47,6 +51,16 @@ enum CaptureSmoke {
             if (!await wait(() => visible(panel) && [host, port].every(
                 (field) => panel.contains(field) && visible(field) && !field.disabled
             ))) return null;
+            if (![appearance, listeners, editor, edit, find('#proxy-listeners tbody tr')].every(visible)) return null;
+            appearance.click();
+            if (appearance.getAttribute('aria-current') !== 'page' || visible(editor) ||
+                !visible(find('#settings-theme')) || find('#settings-theme').value !== find('#theme').value) return null;
+            listeners.click();
+            if (listeners.getAttribute('aria-current') !== 'page' || !visible(editor) || !visible(port)) return null;
+            edit.click();
+            if (edit.getAttribute('aria-expanded') !== 'false' || visible(editor)) return null;
+            edit.click();
+            if (edit.getAttribute('aria-expanded') !== 'true' || !visible(editor)) return null;
             host.value = '127.0.0.1';
             host.dispatchEvent(new Event('change', { bubbles: true }));
             port.value = '0';

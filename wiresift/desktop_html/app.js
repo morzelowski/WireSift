@@ -37,6 +37,7 @@
   }
 
   const state = { locale: "en", project: "", view: "proxy", proxySettings: false, projectAction: null, pendingQuery: false, error: "" };
+  const settings = { category: "listeners", editorOpen: true };
   let proxy = workspaceState();
   let target = workspaceState();
   let resources = resourceState();
@@ -417,15 +418,43 @@
   }
 
   function syncProxySubview() {
-    const settings = state.proxySettings;
-    document.querySelector(".workspace").dataset.proxySettings = String(settings);
-    $("proxy-settings-panel").hidden = !settings;
-    $("history-controls").hidden = $("workspace-body").hidden = settings;
+    const open = state.proxySettings;
+    document.querySelector(".workspace").dataset.proxySettings = String(open);
+    $("proxy-settings-panel").hidden = !open;
+    $("history-controls").hidden = $("workspace-body").hidden = open;
     const title = $("workspace-title");
-    const key = state.view === "target" ? "siteMap" : settings ? "proxySettings" : "history";
+    const key = state.view === "target" ? "siteMap" : open ? "proxySettings" : "history";
     if (title.dataset.i18n !== key) {
       title.dataset.i18n = key;
       title.textContent = tr(key);
+    }
+  }
+
+  function listenerConfig() {
+    const input = $("capture-port");
+    const port = input.value === "" ? 0 : input.valueAsNumber;
+    const bindHost = $("capture-host").value;
+    return input.validity.valid && Number.isInteger(port) && port >= 0 && port <= 65535 && captureHosts.has(bindHost)
+      ? { bindHost, port } : null;
+  }
+
+  function syncListenerSettings(locked, phase, snapshot) {
+    const config = listenerConfig();
+    $("listener-host").textContent = $("capture-host").value;
+    $("listener-port").textContent = !config ? "—" : config.port === 0 ? tr("listenerAutomatic") : String(config.port);
+    $("listener-endpoint").textContent = !capture.uncertain && snapshot?.state === "running" ? snapshot.address : "—";
+    const badge = $("listener-state");
+    const label = capture.pending || capture.uncertain || phase === "running" ? phase : "stopped";
+    badge.dataset.state = label;
+    badge.textContent = tr(label === "stopped" ? "listenerStopped" : captureLabels[label]);
+    $("capture-editor").hidden = !settings.editorOpen;
+    const edit = $("capture-edit");
+    edit.disabled = locked;
+    edit.setAttribute("aria-expanded", String(settings.editorOpen));
+    const key = settings.editorOpen ? "listenerDone" : "listenerEdit";
+    if (edit.dataset.i18n !== key) {
+      edit.dataset.i18n = key;
+      edit.textContent = tr(key);
     }
   }
 
@@ -434,19 +463,19 @@
     const active = captureActive();
     const locked = workspaceLocked();
     const inProxy = state.view === "proxy";
-    const settings = state.proxySettings;
+    const inSettings = state.proxySettings;
     const toggle = $("proxy-settings-toggle");
-    const toggleKey = settings ? "history" : "proxySettings";
+    const toggleKey = inSettings ? "history" : "proxySettings";
     toggle.hidden = !inProxy;
     toggle.disabled = state.projectAction !== null || pendingAnnotation !== null;
-    toggle.setAttribute("aria-expanded", String(settings));
+    toggle.setAttribute("aria-expanded", String(inSettings));
     if (toggle.dataset.i18n !== toggleKey) {
       toggle.dataset.i18n = toggleKey;
       toggle.textContent = tr(toggleKey);
     }
-    $("capture-controls").hidden = !inProxy || settings;
+    $("capture-controls").hidden = !inProxy || inSettings;
     $("capture-host").disabled = $("capture-port").disabled = locked;
-    $("capture-start").disabled = !state.project || locked || settings || annotationReadingPage();
+    $("capture-start").disabled = !state.project || locked || inSettings || annotationReadingPage();
     $("capture-stop").disabled = !active || Boolean(capture.pending);
     const { snapshot, error } = capture;
     const invalidPort = error === "captureInvalidPort";
@@ -471,6 +500,7 @@
     alert.hidden = !warning;
     const message = warning ? tr(warning) : "";
     if (alert.textContent !== message) alert.textContent = message;
+    syncListenerSettings(locked, phase, snapshot);
   }
 
   function syncControls() {
@@ -521,7 +551,7 @@
   function setTheme(theme) {
     const current = supportedThemes.has(theme) ? theme : "dark";
     document.body.dataset.theme = current;
-    $("theme").value = current;
+    $("theme").value = $("settings-theme").value = current;
     preference("theme", current);
   }
 
@@ -638,16 +668,14 @@
     const restoreFocus = document.activeElement === control;
     const data = { action };
     if (action === "captureStart") {
-      const input = $("capture-port");
-      const port = input.value === "" ? 0 : input.valueAsNumber;
-      const bindHost = $("capture-host").value;
-      if (!input.validity.valid || !Number.isInteger(port) || port < 0 || port > 65535 || !captureHosts.has(bindHost)) {
+      const config = listenerConfig();
+      if (!config) {
         capture.error = "captureInvalidPort";
         showProxySettings(true, false);
-        input.focus();
+        $("capture-port").focus();
         return;
       }
-      Object.assign(data, { bindHost, port });
+      Object.assign(data, config);
       capture.snapshot = null;
     }
     clearTimeout(captureTimer);
@@ -886,13 +914,29 @@
   }
 
   function focusProxySettings() {
-    const control = $("capture-host");
-    (control.disabled ? $("proxy-settings-panel") : control).focus({ preventScroll: true });
+    const control = settings.category === "appearance" ? $("settings-theme")
+      : $("capture-host").disabled || !settings.editorOpen ? $("settings-listeners-nav") : $("capture-host");
+    control.focus({ preventScroll: true });
+  }
+
+  function showSettingsCategory(category) {
+    settings.category = category;
+    for (const name of ["listeners", "appearance"]) {
+      const current = name === category;
+      $(`settings-${name}`).hidden = !current;
+      const button = $(`settings-${name}-nav`);
+      if (current) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    }
   }
 
   function showProxySettings(open, takeFocus = true) {
     if (!captureAvailable || state.view !== "proxy" || state.proxySettings === open) return;
-    if (open) proxy.scrollTop = $("history-scroll").scrollTop;
+    if (open) {
+      proxy.scrollTop = $("history-scroll").scrollTop;
+      settings.editorOpen = true;
+      showSettingsCategory("listeners");
+    }
     state.proxySettings = open;
     syncControls();
     if (!open) $("history-scroll").scrollTop = proxy.scrollTop;
@@ -1016,11 +1060,26 @@
   $("open-project").addEventListener("click", () => void selectProject("open"));
   if (captureAvailable) {
     $("proxy-settings-toggle").addEventListener("click", () => showProxySettings(!state.proxySettings));
+    for (const category of ["listeners", "appearance"]) {
+      $(`settings-${category}-nav`).addEventListener("click", () => showSettingsCategory(category));
+    }
+    $("capture-edit").addEventListener("click", () => {
+      if (settings.editorOpen && !listenerConfig()) {
+        capture.error = "captureInvalidPort";
+        syncCaptureControls();
+        $("capture-port").focus();
+        return;
+      }
+      settings.editorOpen = !settings.editorOpen;
+      syncCaptureControls();
+      if (settings.editorOpen) focusProxySettings();
+    });
+    $("capture-host").addEventListener("change", syncCaptureControls);
     $("capture-port").addEventListener("input", () => {
       if (capture.error === "captureInvalidPort" && $("capture-port").validity.valid) {
         capture.error = "";
-        syncCaptureControls();
       }
+      syncCaptureControls();
     });
     for (const [id, action] of [["capture-start", "captureStart"], ["capture-stop", "captureStop"]]) {
       $(id).addEventListener("click", event => void changeCapture(action, event.currentTarget));
@@ -1122,6 +1181,7 @@
   });
   $("annotation-form").addEventListener("submit", event => void saveAnnotation(event));
   $("theme").addEventListener("change", event => setTheme(event.target.value));
+  $("settings-theme").addEventListener("change", event => setTheme(event.target.value));
   $("locale").addEventListener("change", event => setLocale(event.target.value, true));
   document.addEventListener("pointerdown", event => {
     const menu = $("project-menu");
