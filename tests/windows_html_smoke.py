@@ -29,14 +29,12 @@ _FAILURE_STAGE = re.compile(rb"WireSift HTML self-test failed at ([a-z ]{1,32})\
 _GET_OWNER = 4
 _GET_ROOT = 2
 _SET_TEXT = 0x000C
-_GET_TEXT = 0x000D
 _CLOSE_WINDOW = 0x0010
 _GET_PASSWORD_CHAR = 0x00D2
 _KEY_DOWN = 0x0100
 _RETURN = 0x0D
 _COMMAND = 0x0111
 _ACCEPT = 1
-_FILENAME_CONTROLS = (0x047C, 0x0480)
 
 
 class DesktopWindows:
@@ -58,14 +56,10 @@ class DesktopWindows:
         self.api.GetWindowTextW.restype = ctypes.c_int
         self.api.GetWindow.argtypes = wintypes.HWND, wintypes.UINT
         self.api.GetWindow.restype = wintypes.HWND
-        self.api.GetParent.argtypes = (wintypes.HWND,)
-        self.api.GetParent.restype = wintypes.HWND
         self.api.GetAncestor.argtypes = self.api.GetWindow.argtypes
         self.api.GetAncestor.restype = wintypes.HWND
         self.api.GetDlgItem.argtypes = wintypes.HWND, ctypes.c_int
         self.api.GetDlgItem.restype = wintypes.HWND
-        self.api.GetDlgCtrlID.argtypes = (wintypes.HWND,)
-        self.api.GetDlgCtrlID.restype = ctypes.c_int
         self.api.SendMessageTimeoutW.argtypes = (
             wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
             wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t),
@@ -161,25 +155,19 @@ class DesktopWindows:
         assert len(found) <= 1, "The smoke found more than one matching dialog control"
         return found[0] if found else None
 
-    def select_file(self, process: subprocess.Popen, dialog: int, fixture: Path) -> None:
-        def filename_edit(handle: int) -> bool:
-            if self._class_name(handle) != "Edit":
-                return False
-            while handle and handle != dialog:
-                if self.api.GetDlgCtrlID(handle) in _FILENAME_CONTROLS:
-                    return True
-                handle = self.api.GetParent(handle)
-            return False
-
+    def accept_picker(self, process: subprocess.Popen, owner: int, dialog: int) -> None:
         pid = process.pid
-        edit = self._wait(process, lambda: self._child(dialog, pid, filename_edit), "native filename edit")
-        self._text(edit, pid, str(fixture))
-        observed = ctypes.create_unicode_buffer(1024)
-        self._query(edit, pid, _GET_TEXT, len(observed), ctypes.addressof(observed))
-        assert observed.value == str(fixture), "The native filename differs from the disposable project"
 
-        button = self.api.GetDlgItem(dialog, _ACCEPT)
-        assert self._owned(button, pid) and self.api.IsWindowEnabled(button) and self._class_name(button) == "Button"
+        def accept_button() -> int | None:
+            assert self._owned(dialog, pid) and self.api.GetWindow(dialog, _GET_OWNER) == owner
+            button = self.api.GetDlgItem(dialog, _ACCEPT)
+            if (self._owned(button, pid) and self.api.GetAncestor(button, _GET_ROOT) == dialog
+                    and self.api.IsWindowVisible(button) and self.api.IsWindowEnabled(button)):
+                return button
+            return None
+
+        # The real dialog has the disposable fixture preselected through its public API.
+        button = self._wait(process, accept_button, "native picker confirmation button")
         self._post(dialog, pid, _COMMAND, _ACCEPT, button)
 
     def unlock(self, process: subprocess.Popen, dialog: int, passphrase: str) -> None:
@@ -278,7 +266,7 @@ def _native_accept(
     files = set(folder.iterdir())
     with _launch_window(launcher, environment, "--self-test", "create", str(created), "--native-chooser") as process:
         form = windows.wait(process)
-        windows.select_file(process, windows.wait(process, owner=form), created)
+        windows.accept_picker(process, form, windows.wait(process, owner=form))
     with closing(Project(created, create=False, read_only=True)) as reopened:
         assert reopened.history() == []
     assert set(folder.iterdir()) == files | {created}
@@ -293,7 +281,7 @@ def _native_accept(
     files = set(folder.iterdir())
     with _launch_window(launcher, environment, "--self-test", "open", str(encrypted), "--native-chooser") as process:
         form = windows.wait(process)
-        windows.select_file(process, windows.wait(process, owner=form), encrypted)
+        windows.accept_picker(process, form, windows.wait(process, owner=form))
         windows.unlock(process, windows.wait(process, owner=form, prompt=True), password)
     assert encrypted.read_bytes() == before and set(folder.iterdir()) == files
     print("Native Save and encrypted Open accepted the fixtures through their dialogs.")

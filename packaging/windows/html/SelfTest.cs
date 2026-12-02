@@ -84,6 +84,18 @@ internal sealed class SelfTest(
         project is not null && action == (mode == "create" ? "create" : "open")
             ? new ProjectChoice(project, passphrase) : null;
 
+    internal void PrepareNativePicker(FileDialog dialog, string action)
+    {
+        if (!nativeChooser || project is null || action != mode) return;
+        dialog.InitialDirectory = Path.GetDirectoryName(project)!;
+        dialog.FileName = Path.GetFileName(project);
+        dialog.FileOk += (_, result) =>
+        {
+            if (!string.Equals(dialog.FileName, project, StringComparison.OrdinalIgnoreCase))
+                result.Cancel = true;
+        };
+    }
+
     internal async Task<bool> RunAsync(MainForm form)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(35));

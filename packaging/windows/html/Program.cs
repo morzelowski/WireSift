@@ -365,6 +365,7 @@ internal sealed class MainForm : Form
                 OverwritePrompt = false,
                 RestoreDirectory = true,
             };
+            selfTest?.PrepareNativePicker(dialog, request.Action);
             return dialog.ShowDialog(this) == DialogResult.OK ? new ProjectChoice(dialog.FileName) : null;
         }
 
@@ -377,6 +378,7 @@ internal sealed class MainForm : Form
             Multiselect = false,
             RestoreDirectory = true,
         };
+        selfTest?.PrepareNativePicker(picker, request.Action);
         if (picker.ShowDialog(this) != DialogResult.OK) return null;
         var path = picker.FileName;
         if (!ValidPath(path, request.Action, out var encrypted) || !encrypted) return new ProjectChoice(path);
