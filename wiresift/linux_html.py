@@ -9,6 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 from .linux_capture import CaptureClient
+from .linux_project_dialogs import passphrase_dialog, project_dialog, valid_passphrase
 from .project import ENCRYPTED_PROJECT_SUFFIX, valid_annotation_note
 
 _PAGE_URI = "wiresift://desktop/index.html"
@@ -100,10 +101,6 @@ def _valid_identifier(value) -> bool:
         isinstance(value, str) and 1 <= len(value) <= 19 and value.isascii() and value.isdecimal()
         and value[0] != "0" and int(value) <= 2**63 - 1
     )
-
-
-def _valid_passphrase(value: str) -> bool:
-    return 0 < len(value) <= 1024 and "\0" not in value and len(value.encode("utf-8")) <= 1024
 
 
 def _parse_request(raw: str | None) -> dict | None:
@@ -458,26 +455,10 @@ class DesktopWindow:
     def _choose_project(self) -> None:
         opening = self._pending.action == "open"
         open_title, open_label, new_title, create_label, cancel, *_rest = self._dialog_labels()
-        actions = self.Gtk.FileChooserAction
-        responses = self.Gtk.ResponseType
-        dialog = self.Gtk.FileChooserDialog(
-            title=open_title if opening else new_title, transient_for=self.window, modal=True,
-            action=actions.OPEN if opening else actions.SAVE,
+        dialog = project_dialog(
+            self.Gtk, self.window, open_title if opening else new_title, open_label if opening else create_label,
+            cancel, opening=opening,
         )
-        dialog.set_name("project-chooser")
-        dialog.set_local_only(True)
-        dialog.set_select_multiple(False)
-        project_filter = self.Gtk.FileFilter()
-        project_filter.set_name("WireSift")
-        for suffix in ((".wiresift", ENCRYPTED_PROJECT_SUFFIX) if opening else (".wiresift",)):
-            project_filter.add_pattern("*" + "".join(f"[{char}{char.upper()}]" if char.isalpha() else char for char in suffix))
-        dialog.add_filter(project_filter)
-        dialog.add_button(cancel, responses.CANCEL)
-        dialog.add_button(open_label if opening else create_label, responses.ACCEPT)
-        dialog.set_default_response(responses.ACCEPT)
-        if not opening:
-            dialog.set_current_name("WireSift.wiresift")
-            dialog.set_do_overwrite_confirmation(False)
         dialog.connect("response", self._chosen_project)
         self._dialog = dialog
         dialog.show()
@@ -508,25 +489,7 @@ class DesktopWindow:
 
     def _prompt_passphrase(self, path: Path) -> None:
         _open_title, _open_label, _new_title, _create_label, cancel, title, label, unlock = self._dialog_labels()
-        responses = self.Gtk.ResponseType
-        dialog = self.Gtk.Dialog(title=title, transient_for=self.window, modal=True)
-        dialog.set_name("project-unlock")
-        dialog.add_button(cancel, responses.CANCEL)
-        dialog.add_button(unlock, responses.ACCEPT)
-        dialog.set_default_response(responses.ACCEPT)
-        entry = self.Gtk.Entry()
-        entry.set_name("project-passphrase")
-        entry.set_visibility(False)
-        entry.set_max_length(1025)
-        entry.set_input_purpose(self.Gtk.InputPurpose.PASSWORD)
-        entry.set_placeholder_text(label)
-        entry.get_accessible().set_name(label)
-        entry.set_activates_default(True)
-        entry.set_margin_top(12)
-        entry.set_margin_bottom(12)
-        entry.set_margin_start(12)
-        entry.set_margin_end(12)
-        dialog.get_content_area().add(entry)
+        dialog, entry = passphrase_dialog(self.Gtk, self.window, title, label, unlock, cancel)
         dialog.connect("response", self._entered_passphrase, entry, path)
         self._dialog = dialog
         dialog.show_all()
@@ -542,7 +505,7 @@ class DesktopWindow:
             return
         if not accepted:
             self._complete({"ok": True, "cancelled": True})
-        elif not _valid_passphrase(passphrase):
+        elif not valid_passphrase(passphrase):
             self._complete(_failure("unlock_failed"))
         else:
             self._start_worker(_Selection(path, passphrase=passphrase))
@@ -635,6 +598,10 @@ class DesktopWindow:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--mcp-stdio"]:
+        from .linux_mcp import run_stdio
+
+        raise SystemExit(run_stdio())
     try:
         desktop = DesktopWindow()
         desktop.show()

@@ -168,7 +168,7 @@ Apple Silicon macOS 27.0.1 opened the 0.1.9 app from the read-only disk image an
 
 Ubuntu 24.04 and Debian 13 x64 installed the 0.1.9 HTML DEB with the verified 0.1.6 Rust and 0.1.5 SQLCipher companions. WebKitGTK ran unprivileged under Xvfb without external network access. The smoke compared records on different history pages, marked equal clipped previews incomplete in Raw and Hex, and checked all five locales at 720 px. Settings and comparison returned to the same history context and left each project file byte-identical. Both systems also passed local capture, project reopen and package removal. [Installed smoke](../tests/linux_html_smoke.py)
 
-The Windows x64 Release build compiled the WebView2 comparison check with zero warnings. The installed WebView2 regression awaits Windows execution. [Windows smoke](../tests/windows_html_smoke.py)
+The Windows x64 installer at `d8606c0` exercised the WebView2 comparison, returned to the filtered history and removed the separate HTML application after the test. [Installed Windows job](https://github.com/morzelowski/WireSift/actions/runs/46885952962/job/143477048270) · [Windows smoke](../tests/windows_html_smoke.py)
 
 ### Global Settings in the HTML workspace
 
@@ -178,7 +178,9 @@ The 0.1.10 Apple Silicon development image passed from a read-only mount and a s
 
 Ubuntu 24.04 and Debian 13 x64 installed the 0.1.10 DEB with the same verified Rust and SQLCipher companions. WebKitGTK verified Settings from filtered Target, a paginated comparison and active capture. It restored selection, filters, scroll position and keyboard focus, including the Stop button during capture. Both systems passed plain and encrypted project checks, local capture and package removal. [Linux smoke](../tests/linux_html_smoke.py)
 
-The Windows x64 Release build compiled the new WebView2 check with zero warnings. The check covers Appearance, theme application and return to the same filtered exchange on the host without HTML capture. Installed Windows execution remains open for this version. [Windows smoke](../tests/windows_html_smoke.py)
+The Windows x64 installer at `4a4befb` passed the new installed WebView2 check for Appearance, theme application and return to the same filtered exchange on the host without HTML capture. The installer reported development version 0.1.5. [Installed Windows job](https://github.com/morzelowski/WireSift/actions/runs/46887160393/job/143481221306) · [Windows smoke](../tests/windows_html_smoke.py)
+
+APT upgraded the HTML package from 0.1.9 to 0.1.10 on Ubuntu 24.04 and Debian 13 while keeping the Rust and SQLCipher companions. Both project formats reopened in the native chooser before and after the upgrade. Exchanges, notes and bookmarks persisted, and project bytes matched after removal.
 
 ### Installed preview restoration
 

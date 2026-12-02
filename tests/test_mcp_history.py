@@ -13,7 +13,7 @@ from tests.test_project import EXCHANGE
 from wiresift import project_cipher
 from wiresift.mcp_history import MAX_RESULTS, ProjectHistoryReader
 from wiresift.model import Annotation
-from wiresift.project import APPLICATION_ID, Project, ProjectFormatError, ProjectUnlockError
+from wiresift.project import APPLICATION_ID, Project, ProjectChangedError, ProjectFormatError, ProjectUnlockError
 
 
 class ProjectHistoryReaderTest(unittest.TestCase):
@@ -87,6 +87,41 @@ class ProjectHistoryReaderTest(unittest.TestCase):
             ):
                 with self.subTest(arguments=arguments), self.assertRaises(ValueError):
                     reader.search(**arguments)
+
+    def _check_closed_snapshot(self, password: str | None) -> None:
+        with closing(Project(self.path, password=password)) as writer:
+            record = writer.append(EXCHANGE)
+        original = self.path.read_bytes()
+        with closing(ProjectHistoryReader(self.path, password=password, prefer_closed_snapshot=True)) as reader:
+            self.assertEqual([row["id"] for row in reader.search()["rows"]], [record])
+            self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+        with closing(ProjectHistoryReader(self.path, password=password, prefer_closed_snapshot=True)) as reader:
+            with closing(Project(self.path, create=False, password=password)) as active:
+                active.append(EXCHANGE)
+                with self.assertRaises(ProjectChangedError):
+                    reader.search()
+            with self.assertRaises(ProjectChangedError):
+                reader.search()
+
+    def test_closed_plain_snapshot_never_creates_sidecars(self) -> None:
+        self._check_closed_snapshot(None)
+
+    def test_closed_encrypted_snapshot_never_creates_sidecars(self) -> None:
+        if project_cipher._sqlcipher is None:
+            self.skipTest("optional SQLCipher runtime unavailable")
+        self.path = self.path.with_suffix(".wiresiftx")
+        self._check_closed_snapshot("MCP synthetic snapshot fixture żółć")
+
+    def test_preferred_snapshot_reads_committed_wal_instead_of_ignoring_it(self) -> None:
+        with closing(Project(self.path)) as writer:
+            record = writer.append(EXCHANGE)
+            wal = self.path.with_name(self.path.name + "-wal")
+            self.assertGreater(wal.stat().st_size, 0)
+            with closing(ProjectHistoryReader(self.path, prefer_closed_snapshot=True)) as reader:
+                self.assertEqual([row["id"] for row in reader.search()["rows"]], [record])
 
     def test_opens_v1_without_migrating_or_writing(self) -> None:
         with closing(sqlite3.connect(self.path)) as db, db:
@@ -162,7 +197,7 @@ class ProjectHistoryReaderTest(unittest.TestCase):
             self.assertGreater(wal.stat().st_size, 0)
             with self.assertRaises(ProjectUnlockError):
                 ProjectHistoryReader(self.path, password="synthetic incorrect passphrase")
-            with closing(ProjectHistoryReader(self.path, password=password)) as reader:
+            with closing(ProjectHistoryReader(self.path, password=password, prefer_closed_snapshot=True)) as reader:
                 self.assertEqual([row["id"] for row in reader.search()["rows"]], [oldest])
                 newest = writer.append(EXCHANGE)
                 self.assertEqual([row["id"] for row in reader.search()["rows"]], [oldest])

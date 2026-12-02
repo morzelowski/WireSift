@@ -6,6 +6,7 @@ WireSift implements MCP revision `2026-07-28` over standard input and output. Ch
 | --- | --- | --- |
 | macOS | `/Applications/WireSift.app/Contents/MacOS/WireSift` | `--mcp-stdio` |
 | Ubuntu or Debian | `/usr/bin/wiresift` | `--mcp-stdio` |
+| Ubuntu or Debian HTML preview | `/usr/bin/wiresift-html` | `--mcp-stdio` |
 | Windows | `WireSiftMCP.exe` in the installed WireSift folder, normally under `%LOCALAPPDATA%\Programs\WireSift` | `--mcp-stdio` |
 | Source checkout | A Python 3.12 or later executable that includes Tk, with the checkout as the working directory | `-m wiresift --mcp-stdio` |
 
@@ -17,7 +18,7 @@ WireSift implements MCP revision `2026-07-28` over standard input and output. Ch
 
 `search_http_history` accepts optional `method`, `status`, `limit`, and `before_id`. The first successful call returns a `scope` tied to the approved project and client process. Include `scope` on later calls. For pagination, pass the previous result's `next_before_id` as `before_id`. A null cursor marks the final page. Approve access again for a new client process or project.
 
-The result contains the exchange ID, standard HTTP method, status, duration, and request and response sizes. The filters operate on this same metadata. WireSift shares up to 25 rows per request from the 10,000 most recent ID positions at approval, with a query deadline and an eight-call-per-second limit. The project reader uses SQLite or the supported SQLCipher runtime in read-only mode. Existing captures can continue writing while the client reads eligible committed records.
+The result contains the exchange ID, standard HTTP method, status, duration, and request and response sizes. The filters operate on this same metadata. WireSift shares up to 25 rows per request from the 10,000 most recent ID positions at approval, with a query deadline and an eight-call-per-second limit. The project reader uses SQLite or the supported SQLCipher runtime in read-only mode. The established capture writer can share committed WAL rows with the reader. A running HTML capture can hold an exclusive project lock. Stop that capture and wait for it to settle before selecting its project for MCP.
 
 ## Verify client interoperability
 
@@ -34,6 +35,7 @@ To verify discovery from an installed build, pass `--launcher` followed by the a
 
 ## Development verification
 
+- The Linux HTML development package `0.1.11~linuxmcp3` passed installed GTK consent with SDK 2.3.0 on Ubuntu 24.04 and Debian 13. It verified discovery without desktop access, denied and cancelled requests, rejected a replaced file before approval, and checked scoped redaction, pagination and revocation for both project formats. Closed projects remained byte-identical with no sidecars and reopened through the installed HTML backend. For a live WAL read, close sharing before the last writer to let SQLite clean up the project's sidecars. [Linux launcher](distribution.md#html-workspace-on-linux)
 - Ubuntu 24.04 and Debian 13 ran the matching base, Rust, and SQLCipher packages from `00d4e8c` in disposable network-disabled amd64 environments. The official SDK verified native denial and approval, scoped redaction and pagination, EOF, and revocation as an unprivileged user. On both distributions, the installed app rejected an incorrect passphrase, opened a synthetic encrypted project with the correct passphrase, and left both project types byte-identical. [Ubuntu archive](https://github.com/morzelowski/WireSift/actions/runs/46640246208/artifacts/15484946471) · [Debian archive](https://github.com/morzelowski/WireSift/actions/runs/46640246208/artifacts/15485521309)
 - The checksum-verified Apple Silicon DMG from `00d4e8c` passed installed SDK discovery, native file selection, approval, pagination, and redaction for synthetic plaintext and encrypted projects. The SDK observed each session close after explicit revocation. Both project files stayed byte-identical. [macOS artifact](https://github.com/morzelowski/WireSift/actions/runs/46640246419/artifacts/15484338684)
 - The Windows package smoke at `00d4e8c` verified discovery and exit on EOF and confirmed that uninstall removed the console launcher. The official SDK exercised the native file chooser, separate approval, scoped and redacted results, pagination, and revocation without changing the synthetic project. [Windows installer job](https://github.com/morzelowski/WireSift/actions/runs/46640246419/job/142617205519) · [Installer](https://github.com/morzelowski/WireSift/actions/runs/46640246419/artifacts/15486202652)

@@ -193,6 +193,7 @@ class HistoryServer:
             if interrupted():
                 if reader is not None:
                     reader.close()
+                    self._dismiss_approval()
                 return _tool_error("The history request was cancelled.")
             self._decided = True
             self._reader = reader

@@ -5,7 +5,10 @@ from pathlib import Path
 from time import monotonic
 
 from .model import HTTP_METHODS
-from .project import ProjectFormatError, _configure_project_encryption, _project_backend, _project_version
+from .project import (
+    ProjectBusyError, ProjectChangedError, ProjectFormatError, _configure_project_encryption,
+    _project_backend, _project_version, closed_project_signature,
+)
 
 MAX_RESULTS = 25
 _WINDOW_SIZE = 10_000
@@ -41,11 +44,20 @@ def _validate_history_table(db) -> None:
 class ProjectHistoryReader:
     """Thread-owned reader of the HTTP ID window committed when it opens."""
 
-    def __init__(self, path: Path, *, password: str | None = None):
-        path = Path(path).absolute()
-        backend, phrase = _project_backend(path, password)
-        self._db = backend.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=_READ_TIMEOUT)
+    def __init__(self, path: Path, *, password: str | None = None, prefer_closed_snapshot: bool = False):
+        self._path = Path(path).absolute()
+        self._snapshot_signature = None
+        if prefer_closed_snapshot:
+            try:
+                self._snapshot_signature = closed_project_signature(self._path)
+            except ProjectBusyError:
+                # The ordinary WAL reader includes commits that are not in the primary file yet.
+                pass
+        backend, phrase = _project_backend(self._path, password)
+        options = "mode=ro&immutable=1" if self._snapshot_signature is not None else "mode=ro"
+        self._db = backend.connect(f"{self._path.as_uri()}?{options}", uri=True, timeout=_READ_TIMEOUT)
         try:
+            self._verify_closed_snapshot()
             self._db.execute("PRAGMA trusted_schema = OFF")
             self._db.execute("PRAGMA query_only = ON")
             with _read_budget(self._db):
@@ -57,10 +69,21 @@ class ProjectHistoryReader:
                 if latest_id is not None and type(latest_id) is not int:
                     raise ProjectFormatError("The project HTTP history has an invalid row ID")
                 self._highest_id = latest_id or 0
+            self._verify_closed_snapshot()
             self._lowest_id = max(1, self._highest_id - _WINDOW_SIZE + 1)
         except BaseException:
             self._db.close()
             raise
+
+    def _verify_closed_snapshot(self) -> None:
+        if self._snapshot_signature is None:
+            return
+        try:
+            current = closed_project_signature(self._path)
+        except OSError:
+            raise ProjectChangedError("The approved project snapshot changed") from None
+        if current != self._snapshot_signature:
+            raise ProjectChangedError("The approved project snapshot changed")
 
     def search(
         self, *, method: str | None = None, status: int | None = None,
@@ -75,6 +98,7 @@ class ProjectHistoryReader:
         if type(limit) is not int or not 1 <= limit <= MAX_RESULTS:
             raise ValueError("Invalid history limit")
 
+        self._verify_closed_snapshot()
         upper = self._highest_id if before_id is None else min(self._highest_id, before_id - 1)
         # SQLite's INTEGER affinity permits text. Require integer storage for each numeric output.
         conditions = [
@@ -104,6 +128,7 @@ class ProjectHistoryReader:
                 ).fetchall()
             finally:
                 self._db.rollback()
+        self._verify_closed_snapshot()
         return {
             "rows": [dict(zip(_FIELDS, row, strict=True)) for row in rows[:limit]],
             "next_before_id": rows[limit - 1][0] if len(rows) > limit else None,

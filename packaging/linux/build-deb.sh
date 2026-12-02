@@ -57,8 +57,10 @@ Description: $description
 EOF_CONTROL
 
 if [ "$package_name" = "wiresift-html" ]; then
-    for module in __init__ capture desktop_capture desktop_project linux_capture linux_html message_preview model \
-        native_proxy packet_archive packet_metadata pcap project project_cipher project_file proxy relay resource_map; do
+    for module in __init__ capture desktop_capture desktop_project l10n linux_capture linux_html linux_mcp \
+        linux_project_dialogs mcp_history mcp_stdio message_preview model native_proxy packet_archive packet_metadata \
+        pcap preview_geometry project project_cipher project_file proxy relay resource_map \
+        catalogs/__init__ catalogs/de catalogs/fr catalogs/pt_br; do
         install -D -m 0644 -- "$source_dir/wiresift/$module.py" \
             "$package_dir/usr/lib/wiresift-html/wiresift/$module.py"
     done
@@ -81,6 +83,7 @@ else
     (
         cd -- "$source_dir"
         find wiresift -type f -name '*.py' ! -path 'wiresift/linux_html.py' ! -path 'wiresift/linux_capture.py' \
+            ! -path 'wiresift/linux_mcp.py' ! -path 'wiresift/linux_project_dialogs.py' \
             ! -path 'wiresift/desktop_capture.py' -exec sh -ec '
             destination=$1
             shift

@@ -121,3 +121,19 @@ class HistoryServerTest(unittest.TestCase):
         discarded_reader.close.assert_called_once()
         self.dismiss_approval.assert_called_once()
         self.assertIn("structuredContent", self.call({}))
+
+    def test_cancellation_as_consent_returns_dismisses_approval(self):
+        request = self.frame("tools/call", {"name": "search_http_history"})
+        discarded_reader = Mock()
+
+        def cancel_on_approval(*_):
+            request.cancelled.set()
+            return discarded_reader
+
+        self.approve.side_effect = cancel_on_approval
+        self.assertIsNone(self.server.respond(request, request.cancelled.is_set))
+        discarded_reader.close.assert_called_once()
+        self.dismiss_approval.assert_called_once()
+        discarded_reader.search.assert_not_called()
+        self.approve.side_effect = None
+        self.assertIn("structuredContent", self.call({}))
