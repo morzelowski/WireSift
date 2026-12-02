@@ -101,7 +101,22 @@
           <div class="panel-header"><h2 id="details-title" data-i18n="details">Details</h2><span class="spacer"></span>
             <button type="button" class="dismiss" id="close-details" data-aria="hideDetails" aria-label="Hide details">×</button>
           </div>
-          <div id="details-content" class="details-content"></div>
+          <div id="details-content" class="details-content">
+            <details id="annotation-editor" hidden>
+              <summary data-i18n="annotationHeading">Note and bookmark</summary>
+              <form id="annotation-form" class="annotation-form">
+                <label for="annotation-note" data-i18n="annotationNote">Note</label>
+                <textarea id="annotation-note" rows="3" aria-describedby="annotation-status" spellcheck="false"></textarea>
+                <label class="annotation-flag"><input id="annotation-bookmarked" type="checkbox">
+                  <span data-i18n="bookmark">Bookmark</span>
+                </label>
+                <button id="annotation-save" type="submit" data-i18n="annotationSave" disabled>Save</button>
+                <p id="annotation-status" role="status"></p>
+              </form>
+            </details>
+            <p id="annotation-unavailable" class="empty" data-i18n="annotationUnavailable" hidden>The stored note and bookmark cannot be edited.</p>
+            <div id="details-fields"></div>
+          </div>
         </aside>
       </div>
       </div>

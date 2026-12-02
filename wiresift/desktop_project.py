@@ -10,10 +10,11 @@ import sys
 from tempfile import TemporaryDirectory
 
 from .message_preview import inline_http_message_text, visible_text
-from .model import HttpMessagePreview
+from .model import Annotation, HttpMessagePreview
 from .project import (
-    ENCRYPTED_PROJECT_SUFFIX, PROJECT_ERRORS, Project, ProjectBusyError, ProjectEncryptionUnavailable,
-    ProjectFormatError, ProjectUnlockError, closed_project_signature,
+    ENCRYPTED_PROJECT_SUFFIX, PROJECT_ERRORS, AnnotationSaveUnconfirmed, Project, ProjectBusyError,
+    ProjectChangedError, ProjectEncryptionUnavailable, ProjectFormatError, ProjectUnlockError,
+    closed_project_signature, save_closed_annotation, valid_annotation_note,
 )
 from .project_file import ProjectPublishDurabilityError, publish_project, require_unused_project_path
 from .resource_map import history_address
@@ -21,6 +22,7 @@ from .resource_map import history_address
 _PAGE_SIZE = 50
 _QUERY_LIMIT = 256
 _COMMAND_BYTES = 8192
+_ANNOTATION_COMMAND_BYTES = 32768
 _PASSPHRASE_BYTES = 1024
 _REPLY_BYTES = 512 * 1024
 _SQLITE_ID_MAX = 2**63 - 1
@@ -139,10 +141,12 @@ def _selected_exchange(project: Project, exchange_id: int) -> dict:
     url = visible_text(_clip(exchange.url, 1024), multiline=False)
     if type(exchange.status) is not int or not 100 <= exchange.status <= 599:
         return {"ok": False, "error": "project_read_failed"}
+    annotation = project.annotation_preview(exchange_id)
     return {
         "ok": True, "id": str(exchange_id), "method": method, "url": url, "status": exchange.status,
         "request": _message(f"{method} {url}", exchange.request),
         "response": _message(f"HTTP {exchange.status}", exchange.response),
+        "annotation": None if annotation is None else {"note": annotation.note, "bookmarked": annotation.bookmarked},
     }
 
 
@@ -238,23 +242,70 @@ def create_project(path: Path) -> dict:
         return {"ok": False, "error": "project_created_unavailable" if published else "project_create_failed"}
 
 
+def annotate_project(path: Path, command: object, *, expected_stamp: str) -> dict:
+    fields = {"action", "id", "note", "bookmarked"}
+    if (not isinstance(command, dict) or command.get("action") != "annotate"
+            or not fields <= command.keys() <= fields | {"_passphrase"}
+            or not valid_annotation_note(command["note"]) or type(command["bookmarked"]) is not bool):
+        return {"ok": False, "error": "invalid_request"}
+    try:
+        exchange_id = _id(command["id"])
+    except ValueError:
+        return {"ok": False, "error": "invalid_request"}
+    suffix = path.suffix.casefold()
+    if not path.is_absolute() or suffix not in (".wiresift", ENCRYPTED_PROJECT_SUFFIX):
+        return {"ok": False, "error": "unsupported_project"}
+    encrypted = suffix == ENCRYPTED_PROJECT_SUFFIX
+    if not encrypted and "_passphrase" in command:
+        return {"ok": False, "error": "invalid_request"}
+    try:
+        path = path.resolve(strict=True)
+        password = _passphrase(command.get("_passphrase")) if encrypted else None
+        annotation = Annotation(command["note"], command["bookmarked"])
+        signature = save_closed_annotation(path, exchange_id, annotation, expected_stamp=expected_stamp, password=password)
+    except AnnotationSaveUnconfirmed:
+        return {"ok": False, "error": "annotation_save_unconfirmed"}
+    except (FileNotFoundError, ProjectChangedError):
+        return {"ok": False, "error": "project_changed"}
+    except ProjectBusyError:
+        return {"ok": False, "error": "project_busy"}
+    except ProjectEncryptionUnavailable:
+        return {"ok": False, "error": "encryption_unavailable"}
+    except ProjectUnlockError:
+        return {"ok": False, "error": "unlock_failed"}
+    except LookupError:
+        return {"ok": False, "error": "not_found"}
+    except PROJECT_ERRORS:
+        return {"ok": False, "error": "annotation_save_failed"}
+    return {
+        "ok": True, "id": str(exchange_id), "annotation": {"note": annotation.note, "bookmarked": annotation.bookmarked},
+        "_projectStamp": ":".join(map(str, signature)),
+    }
+
+
 def _encode_reply(reply: dict) -> bytes:
     return json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 def main() -> None:
     reply = {"ok": False, "error": "invalid_request"}
-    if len(sys.argv) in (3, 4) and sys.argv[1] in ("--desktop-project-read", "--desktop-project-create"):
-        input_bytes = sys.stdin.buffer.read(_COMMAND_BYTES + 1)
-        if len(input_bytes) <= _COMMAND_BYTES:
+    modes = ("--desktop-project-read", "--desktop-project-create", "--desktop-project-annotate")
+    if len(sys.argv) in (3, 4) and sys.argv[1] in modes:
+        mode = sys.argv[1]
+        limit = _ANNOTATION_COMMAND_BYTES if mode == "--desktop-project-annotate" else _COMMAND_BYTES
+        input_bytes = sys.stdin.buffer.read(limit + 1)
+        if len(input_bytes) <= limit:
             try:
                 command = json.loads(input_bytes)
             except (ValueError, RecursionError):
                 pass
             else:
-                if sys.argv[1] == "--desktop-project-create":
+                if mode == "--desktop-project-create":
                     if len(sys.argv) == 3 and command == {"action": "create"}:
                         reply = create_project(Path(sys.argv[2]))
+                elif mode == "--desktop-project-annotate":
+                    if len(sys.argv) == 4:
+                        reply = annotate_project(Path(sys.argv[2]), command, expected_stamp=sys.argv[3])
                 else:
                     is_open = isinstance(command, dict) and command.get("action") == "open"
                     if is_open == (len(sys.argv) == 3):

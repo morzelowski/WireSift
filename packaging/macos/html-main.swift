@@ -1,4 +1,5 @@
 import AppKit
+import CoreFoundation
 import Darwin
 import UniformTypeIdentifiers
 import WebKit
@@ -6,10 +7,13 @@ import WebKit
 private let pageURL = URL(string: "wiresift://desktop/index.html")!
 private let responseLimit = 512 * 1024
 private let commandLimit = 8192
+private let annotationCommandLimit = 32 * 1024
+private let noteLimit = 4096
 private let passphraseLimit = 1024
 private let backendErrors: Set<String> = [
     "unsupported_project", "invalid_request", "project_read_failed", "not_found", "project_busy", "project_changed",
     "unlock_failed", "encryption_unavailable", "project_exists", "project_create_failed", "project_created_unavailable",
+    "annotation_save_failed", "annotation_save_unconfirmed",
 ]
 
 private func failure(_ code: String) -> [String: Any] {
@@ -18,7 +22,7 @@ private func failure(_ code: String) -> [String: Any] {
 
 private struct Request: Sendable {
     enum Action: String, Sendable {
-        case open, create, history, resources, message
+        case open, create, history, resources, message, annotate
 
         var selectsProject: Bool { self == .open || self == .create }
     }
@@ -28,6 +32,8 @@ private struct Request: Sendable {
     var before: String?
     var id: String?
     var locale: String?
+    var note: String?
+    var bookmarked: Bool?
 
     init?(_ body: Any) {
         guard let fields = body as? [String: Any],
@@ -55,6 +61,14 @@ private struct Request: Sendable {
         case .message:
             guard keys == ["action", "id"], let id = Self.identifier(fields["id"]) else { return nil }
             self.id = id
+        case .annotate:
+            guard keys == ["action", "id", "note", "bookmarked"], let id = Self.identifier(fields["id"]),
+                  let note = fields["note"] as? String, note.utf8.count <= noteLimit * 4,
+                  note.unicodeScalars.count <= noteLimit, !note.utf8.contains(0),
+                  let flag = fields["bookmarked"] as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return nil }
+            self.id = id
+            self.note = note
+            self.bookmarked = flag.boolValue
         }
     }
 
@@ -65,10 +79,14 @@ private struct Request: Sendable {
     }
 
     func commandData(passphrase: String?) throws -> Data {
-        let fields: [String: String?] = [
-            "action": action.rawValue, "query": query, "before": before, "id": id, "_passphrase": passphrase,
-        ]
-        return try JSONEncoder().encode(fields.compactMapValues { $0 })
+        var fields: [String: Any] = ["action": action.rawValue]
+        if let query { fields["query"] = query }
+        if let before { fields["before"] = before }
+        if let id { fields["id"] = id }
+        if let note { fields["note"] = note }
+        if let bookmarked { fields["bookmarked"] = bookmarked }
+        if let passphrase { fields["_passphrase"] = passphrase }
+        return try JSONSerialization.data(withJSONObject: fields, options: [.withoutEscapingSlashes])
     }
 }
 
@@ -85,7 +103,12 @@ private final class ProjectCommand: @unchecked Sendable {
         self.request = request
         self.passphrase = passphrase
         process.executableURL = runtime
-        let option = request.action == .create ? "--desktop-project-create" : "--desktop-project-read"
+        let option: String
+        switch request.action {
+        case .create: option = "--desktop-project-create"
+        case .annotate: option = "--desktop-project-annotate"
+        default: option = "--desktop-project-read"
+        }
         process.arguments = [option, project.path] + (stamp.map { [$0] } ?? [])
         process.currentDirectoryURL = runtime.deletingLastPathComponent()
         process.environment = ProcessInfo.processInfo.environment.filter { key, _ in
@@ -155,7 +178,8 @@ private final class ProjectCommand: @unchecked Sendable {
         defer { command.resetBytes(in: command.startIndex..<command.endIndex) }
         let fd = writer.fileDescriptor
         let flags = fcntl(fd, F_GETFL)
-        guard command.count <= commandLimit, flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { return false }
+        let limit = request.action == .annotate ? annotationCommandLimit : commandLimit
+        guard command.count <= limit, flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { return false }
         return command.withUnsafeBytes { bytes in
             guard let start = bytes.baseAddress else { return false }
             var written = 0
@@ -240,6 +264,7 @@ private struct SelfTest {
     let action: Request.Action
     let project: URL
     let expectedError: String?
+    let verifyAnnotation: Bool
     var passphrase: String?
 }
 
@@ -373,12 +398,18 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             const bridge = window.webkit.messageHandlers.wiresift;
             const noProject = await bridge.postMessage({action: 'history'});
             if (noProject.ok || noProject.error !== 'no_project') return false;
+            const noAnnotationProject = await bridge.postMessage({action: 'annotate', id: '1', note: '', bookmarked: false});
+            if (noAnnotationProject.error !== 'no_project') return false;
             for (const invalidRequest of [{action: 'open', query: 'unexpected'},
                                           {action: 'open', _passphrase: 'unexpected'},
                                           {action: 'open', locale: 'unexpected'},
                                           {action: 'create', path: '/unexpected.wiresift'},
                                           {action: 'create', _passphrase: 'unexpected'},
                                           {action: 'create', locale: 'unexpected'},
+                                          {action: 'annotate', id: '1', note: '', bookmarked: 1},
+                                          {action: 'annotate', id: '1', note: ''.padEnd(4097, 'a'), bookmarked: false},
+                                          {action: 'annotate', id: '1', note: '\\u0000', bookmarked: false},
+                                          {action: 'annotate', id: '1', note: '', bookmarked: false, _passphrase: 'unexpected'},
                                           {action: 'resources', query: 'unexpected'},
                                           {action: 'resources', before: '01'}]) {
                 const invalid = await bridge.postMessage(invalidRequest);
@@ -427,6 +458,27 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             if (!history.ok || '_passphrase' in history || typeof id !== 'string') return false;
             const message = await bridge.postMessage({action: 'message', id});
             if (!message.ok || '_passphrase' in message || !message.response?.hex) return false;
+            if (verifyAnnotation) {
+                const editor = find('#annotation-editor');
+                const note = find('#annotation-note');
+                const bookmark = find('#annotation-bookmarked');
+                const save = find('#annotation-save');
+                if (!editor || !note || !bookmark || !save || message.annotation?.note !== '') return false;
+                editor.open = true;
+                const text = '  Synthetic note żółć 🧪\\n<review> & details  ';
+                note.value = text;
+                note.dispatchEvent(new Event('input', {bubbles: true}));
+                bookmark.click();
+                if (save.disabled) return false;
+                save.click();
+                if (!await waitFor(() => save.disabled && !note.readOnly)) return false;
+                const saved = await bridge.postMessage({action: 'message', id});
+                const updated = await bridge.postMessage({action: 'history'});
+                if (!saved.ok || '_passphrase' in saved || '_projectStamp' in saved ||
+                    saved.annotation?.note !== text || saved.annotation?.bookmarked !== true ||
+                    !updated.ok || updated.rows?.find(row => row.id === id)?.bookmarked !== true ||
+                    find('#history-rows tr[data-selected="true"]')?.dataset.rowId !== id) return false;
+            }
             hex.click();
             if (!await waitFor(() => hex.getAttribute('aria-pressed') === 'true' &&
                                     response.textContent === message.response.hex)) return false;
@@ -460,7 +512,8 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             return await waitFor(() => search.value === 'synthetic-query-marker' && only(id) &&
                                        rows()[0].dataset.selected === 'true');
             """, arguments: ["expectedError": selfTest.expectedError ?? "", "testAction": selfTest.action.rawValue,
-                             "testFilename": selfTest.project.lastPathComponent], in: nil, in: .page) { [weak self] result in
+                             "testFilename": selfTest.project.lastPathComponent, "verifyAnnotation": selfTest.verifyAnnotation],
+                in: nil, in: .page) { [weak self] result in
                 guard let self else { return }
                 self.finishTest((try? result.get()) as? Bool == true)
             }
@@ -578,18 +631,32 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             }
         }
         command = nil
-        let defaultError = request.action == .create ? "project_create_failed" : "project_read_failed"
+        let annotating = request.action == .annotate
+        let defaultError: String
+        switch request.action {
+        case .create: defaultError = "project_create_failed"
+        case .annotate: defaultError = "annotation_save_unconfirmed"
+        default: defaultError = "project_read_failed"
+        }
         guard let raw, var result = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any],
-              let success = result["ok"] as? Bool else { return failure(defaultError) }
+              let success = result["ok"] as? Bool else {
+            if annotating { project = nil }
+            return failure(defaultError)
+        }
         guard success else {
-            let code = result["error"] as? String ?? ""
-            if code == "project_changed" && !request.action.selectsProject { project = nil }
-            return failure(backendErrors.contains(code) ? code : defaultError)
+            let received = result["error"] as? String ?? ""
+            let code = backendErrors.contains(received) ? received : defaultError
+            if !request.action.selectsProject && (code == "project_changed" || code == "annotation_save_unconfirmed") {
+                project = nil
+            }
+            return failure(code)
         }
         let approvedStamp = result.removeValue(forKey: "_projectStamp") as? String
         result.removeValue(forKey: "_passphrase")
-        if request.action.selectsProject {
-            guard let approvedStamp, !approvedStamp.isEmpty, approvedStamp.utf8.count <= 160 else {
+        if request.action.selectsProject || annotating {
+            guard let approvedStamp, !approvedStamp.isEmpty, approvedStamp.utf8.count <= 160,
+                  !annotating || (result["id"] as? String == request.id && result["annotation"] is [String: Any]) else {
+                if annotating { project = nil }
                 return failure(defaultError)
             }
             project = SelectedProject(url: url, stamp: approvedStamp, passphrase: passphrase)
@@ -609,12 +676,14 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
 @MainActor
 private func main() {
     var arguments = Array(CommandLine.arguments.dropFirst())
-    let passphraseFromStdin = arguments.first == "--self-test" && arguments.last == "--passphrase-stdin"
+    let passphraseFromStdin = ["--self-test", "--self-test-annotation"].contains(arguments.first ?? "")
+        && arguments.last == "--passphrase-stdin"
     if passphraseFromStdin { arguments.removeLast() }
     var selfTest: SelfTest?
     if arguments.isEmpty {
         selfTest = nil
-    } else if (arguments.count == 2 || arguments.count == 4), ["--self-test", "--self-test-create"].contains(arguments[0]),
+    } else if (arguments.count == 2 || arguments.count == 4),
+              ["--self-test", "--self-test-create", "--self-test-annotation"].contains(arguments[0]),
               arguments[1].hasPrefix("/"),
               arguments.count == 2 || (arguments[2] == "--expect-error" && backendErrors.contains(arguments[3])) {
         let project = URL(fileURLWithPath: arguments[1]).standardizedFileURL
@@ -625,9 +694,9 @@ private func main() {
         }
         let action: Request.Action = arguments[0] == "--self-test-create" ? .create : .open
         selfTest = SelfTest(action: action, project: project, expectedError: arguments.count == 4 ? arguments[3] : nil,
-                            passphrase: passphrase)
+                            verifyAnnotation: arguments[0] == "--self-test-annotation", passphrase: passphrase)
     } else {
-        FileHandle.standardError.write(Data("Usage: WireSift [(--self-test|--self-test-create) PROJECT [--expect-error CODE] [--passphrase-stdin]]\n".utf8))
+        FileHandle.standardError.write(Data("Usage: WireSift [(--self-test|--self-test-create|--self-test-annotation) PROJECT [--expect-error CODE] [--passphrase-stdin]]\n".utf8))
         exit(EXIT_FAILURE)
     }
 

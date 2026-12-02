@@ -1,8 +1,10 @@
 import json
 import os
+import re
 import sqlite3
 import stat
 from collections.abc import Sequence
+from contextlib import closing
 from ipaddress import ip_address
 from itertools import chain
 from pathlib import Path
@@ -35,6 +37,8 @@ _PREVIEW_HEADER_BYTES = 512 * 1024
 _PREVIEW_BODY_BYTES = 16 * 1024
 _IMMUTABLE_LENGTH_LIMIT = 2 * 1024 * 1024
 _HTTP_ENDPOINT_MAX_CHARS = 47  # A bracketed IPv6 address and port.
+_ANNOTATION_BOOKMARK_CHECK = "bookmarked IN (0, 1)"
+_ANNOTATION_INDEX_WHERE = "bookmarked = 1"
 
 _BASE_EXCHANGE_COLUMNS = (
     "started_ns", "duration_ns", "method", "url", "status", "request_headers", "response_headers",
@@ -89,17 +93,30 @@ class ProjectBusyError(OSError):
     """The selected project needs its normal writer to finish and close."""
 
 
-def closed_project_signature(path: Path) -> tuple[int, int, int, int, int]:
-    metadata = path.stat()
+class ProjectChangedError(OSError):
+    """The selected file no longer matches the approved project."""
+
+
+class AnnotationSaveUnconfirmed(OSError):
+    """An annotation commit was attempted but the settled snapshot could not be verified."""
+
+
+def _project_signature(path: Path, *, follow_symlinks: bool = True) -> tuple[int, int, int, int, int]:
+    metadata = path.stat(follow_symlinks=follow_symlinks)
     if not stat.S_ISREG(metadata.st_mode):
         raise ProjectFormatError("The project is not a regular file")
+    return metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns
+
+
+def closed_project_signature(path: Path) -> tuple[int, int, int, int, int]:
+    signature = _project_signature(path)
     for suffix in ("-wal", "-shm", "-journal"):
         try:
             path.with_name(path.name + suffix).lstat()
         except FileNotFoundError:
             continue
         raise ProjectBusyError("Close the selected project before opening the preview")
-    return metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns
+    return signature
 
 
 class HistoryFilterConflict(ValueError):
@@ -119,12 +136,16 @@ def _project_backend(path: Path, password: str | None):
     return sqlite3, None
 
 
-def _configure_project_encryption(db, backend, phrase: str, *, created: bool) -> None:
+def _configure_project_encryption(db, backend, phrase: str, *, created: bool, annotation_write: bool = False) -> None:
     try:
         project_cipher.configure_encryption(db, phrase)
         if not created and db.execute("PRAGMA application_id").fetchone() != (APPLICATION_ID,):
             raise ProjectUnlockError("The encrypted project could not be unlocked")
-    except backend.DatabaseError:
+    except backend.DatabaseError as error:
+        if annotation_write:
+            _check_annotation_lock_error(error)
+            if _sqlite_primary_error(error) not in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+                raise
         if not created:
             raise ProjectUnlockError("The encrypted project could not be unlocked") from None
         raise
@@ -182,8 +203,8 @@ class Project:
                 if _project_version(self._db) != SCHEMA_VERSION:
                     raise ProjectFormatError("Open this project in the desktop workspace to update it")
                 self._open_existing()
-                self._validate_stored_table("exchanges", "id", _EXCHANGE_COLUMN_NAMES)
-                self._validate_stored_table("exchange_annotations", "exchange_id", ("note", "bookmarked"))
+                _validate_stored_table(self._db, "exchanges", "id", _EXCHANGE_COLUMN_NAMES)
+                _validate_stored_table(self._db, "exchange_annotations", "exchange_id", ("note", "bookmarked"))
             else:
                 self._db.execute("PRAGMA synchronous = FULL")
                 if created:
@@ -247,15 +268,15 @@ class Project:
         """)
 
     def _create_annotation_table(self) -> None:
-        self._db.execute("""
+        self._db.execute(f"""
             CREATE TABLE exchange_annotations (
                 exchange_id INTEGER PRIMARY KEY REFERENCES exchanges(id) ON DELETE CASCADE,
                 note TEXT NOT NULL,
-                bookmarked INTEGER NOT NULL CHECK(bookmarked IN (0, 1))
+                bookmarked INTEGER NOT NULL CHECK({_ANNOTATION_BOOKMARK_CHECK})
             )
         """)
-        self._db.execute("""
-            CREATE INDEX bookmarked_exchanges ON exchange_annotations(exchange_id) WHERE bookmarked = 1
+        self._db.execute(f"""
+            CREATE INDEX bookmarked_exchanges ON exchange_annotations(exchange_id) WHERE {_ANNOTATION_INDEX_WHERE}
         """)
 
     def _create_history_filter_table(self) -> None:
@@ -550,18 +571,7 @@ class Project:
         return HttpResourcePage(tuple(observations), omitted, next_before_id)
 
     def _validate_resource_table(self) -> None:
-        self._validate_stored_table("exchanges", "id", ("url", "method", "status"))
-
-    def _validate_stored_table(self, table_name: str, key_name: str, required: Sequence[str]) -> None:
-        table = self._db.execute(f"PRAGMA main.table_list('{table_name}')").fetchone()
-        columns = self._db.execute(f"PRAGMA main.table_xinfo('{table_name}')").fetchall()
-        key = [(column["name"], column["type"], column["hidden"]) for column in columns if column["pk"]]
-        stored = {column["name"] for column in columns if column["hidden"] == 0}
-        indexes = self._db.execute(f"PRAGMA main.index_list('{table_name}')")
-        if (table is None or table["type"] != "table" or table["wr"] != 0 or key != [(key_name, "INTEGER", 0)]
-                or not stored.issuperset(required)
-                or any(index["origin"] == "pk" for index in indexes)):
-            raise ProjectFormatError("The project does not have a supported stored table")
+        _validate_stored_table(self._db, "exchanges", "id", ("url", "method", "status"))
 
     def get(self, exchange_id: int) -> Exchange | None:
         row = self._db.execute(
@@ -719,23 +729,16 @@ class Project:
             return Annotation()
         return Annotation(note=row["note"], bookmarked=bool(row["bookmarked"]))
 
+    def annotation_preview(self, exchange_id: int) -> Annotation | None:
+        """Return editable annotation data only if it can be represented exactly."""
+        return _bounded_annotation(self._db, exchange_id, self._text_encoding, self._byte_length("note"))
+
     def save_annotation(self, exchange_id: int, annotation: Annotation) -> None:
         if len(annotation.note) > NOTE_LIMIT:
             raise ValueError(f"Notes can contain up to {NOTE_LIMIT} characters")
         with self._db:
             self._db.execute("BEGIN IMMEDIATE")
-            if self._db.execute("SELECT 1 FROM exchanges WHERE id = ?", (exchange_id,)).fetchone() is None:
-                raise LookupError(f"HTTP exchange {exchange_id} does not exist")
-            if annotation.note or annotation.bookmarked:
-                self._db.execute(
-                    """
-                    INSERT INTO exchange_annotations (exchange_id, note, bookmarked) VALUES (?, ?, ?)
-                    ON CONFLICT(exchange_id) DO UPDATE SET note = excluded.note, bookmarked = excluded.bookmarked
-                    """,
-                    (exchange_id, annotation.note, annotation.bookmarked),
-                )
-            else:
-                self._db.execute("DELETE FROM exchange_annotations WHERE exchange_id = ?", (exchange_id,))
+            _write_annotation(self._db, exchange_id, annotation)
 
     def append_relay(self, connection: RelayConnection) -> int:
         values = (
@@ -784,6 +787,198 @@ class Project:
 
     def close(self) -> None:
         self._db.close()
+
+
+def _validate_stored_table(db, table_name: str, key_name: str, required: Sequence[str]) -> None:
+    table = db.execute(f"PRAGMA main.table_list('{table_name}')").fetchone()
+    columns = db.execute(f"PRAGMA main.table_xinfo('{table_name}')").fetchall()
+    key = [(column["name"], column["type"], column["hidden"]) for column in columns if column["pk"]]
+    stored = {column["name"] for column in columns if column["hidden"] == 0}
+    indexes = db.execute(f"PRAGMA main.index_list('{table_name}')")
+    if (table is None or table["type"] != "table" or table["wr"] != 0 or key != [(key_name, "INTEGER", 0)]
+            or not stored.issuperset(required) or any(index["origin"] == "pk" for index in indexes)):
+        raise ProjectFormatError("The project does not have a supported stored table")
+
+
+def valid_annotation_note(value: object) -> bool:
+    if not isinstance(value, str) or len(value) > NOTE_LIMIT or "\0" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _bounded_annotation(db, exchange_id: int, encoding: str, byte_length: str) -> Annotation | None:
+    row = db.execute(
+        f"""
+        SELECT CASE WHEN typeof(note) = 'text' AND {byte_length} <= ? THEN CAST(note AS BLOB) END,
+               CASE WHEN typeof(bookmarked) = 'integer' THEN bookmarked END
+        FROM main.exchange_annotations WHERE exchange_id = ?
+        """,
+        (4 * NOTE_LIMIT, exchange_id),
+    ).fetchone()
+    if row is None:
+        return Annotation()
+    note, bookmarked = row
+    if note is None or bookmarked not in (0, 1):
+        return None
+    try:
+        note = note.decode(encoding)
+    except UnicodeDecodeError:
+        return None
+    return Annotation(note, bool(bookmarked)) if valid_annotation_note(note) else None
+
+
+def _write_annotation(db, exchange_id: int, annotation: Annotation) -> None:
+    if db.execute("SELECT 1 FROM main.exchanges WHERE id = ?", (exchange_id,)).fetchone() is None:
+        raise LookupError(f"HTTP exchange {exchange_id} does not exist")
+    if annotation.note or annotation.bookmarked:
+        db.execute(
+            """
+            INSERT INTO main.exchange_annotations (exchange_id, note, bookmarked) VALUES (?, ?, ?)
+            ON CONFLICT(exchange_id) DO UPDATE SET note = excluded.note, bookmarked = excluded.bookmarked
+            """,
+            (exchange_id, annotation.note, annotation.bookmarked),
+        )
+    else:
+        db.execute("DELETE FROM main.exchange_annotations WHERE exchange_id = ?", (exchange_id,))
+
+
+def _annotation_authorizer(action: int, table: str | None, field: str | None,
+                           schema: str | None, source: str | None) -> int:
+    if source is not None:
+        return sqlite3.SQLITE_DENY
+    if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_TRANSACTION):
+        return sqlite3.SQLITE_OK
+    if schema == "main":
+        if action == sqlite3.SQLITE_READ and table in ("exchanges", "exchange_annotations"):
+            return sqlite3.SQLITE_OK
+        if table == "exchange_annotations" and (action in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_DELETE)
+                                                 or (action == sqlite3.SQLITE_UPDATE and field in ("note", "bookmarked"))):
+            return sqlite3.SQLITE_OK
+    return sqlite3.SQLITE_DENY
+
+
+def _validate_annotation_write_table(db, *, encrypted: bool) -> None:
+    columns = [tuple(row)[1:] for row in db.execute("PRAGMA main.table_xinfo('exchange_annotations')")]
+    if columns != [
+        ("exchange_id", "INTEGER", 0, None, 1, 0),
+        ("note", "TEXT", 1, None, 0, 0),
+        ("bookmarked", "INTEGER", 1, None, 0, 0),
+    ]:
+        raise ProjectFormatError("The project does not have a supported annotation table")
+    foreign_keys = [tuple(row) for row in db.execute("PRAGMA main.foreign_key_list('exchange_annotations')")]
+    if foreign_keys != [(0, 0, "exchanges", "exchange_id", "id", "NO ACTION", "CASCADE", "NONE")]:
+        raise ProjectFormatError("The project does not have a supported annotation relation")
+    indexes = [tuple(row)[1:] for row in db.execute("PRAGMA main.index_list('exchange_annotations')")]
+    keys = [(row["name"], row["desc"], row["coll"]) for row in db.execute("PRAGMA main.index_xinfo('bookmarked_exchanges')")
+            if row["key"]]
+    if indexes != [("bookmarked_exchanges", 0, "c", 1)] or keys != [("exchange_id", 0, "BINARY")]:
+        raise ProjectFormatError("The project does not have a supported annotation index")
+    # SQLite's authorizer does not cover CHECK or partial-index expressions evaluated implicitly by DML.
+    byte_length = "octet_length(sql)" if encrypted else "length(CAST(sql AS BLOB))"
+    definitions = dict(db.execute(f"""
+        SELECT name, CASE WHEN {byte_length} <= 4096 THEN sql END FROM main.sqlite_schema
+        WHERE name IN ('exchange_annotations', 'bookmarked_exchanges')
+        """))
+    checks = re.split(r"\bCHECK\b", definitions.get("exchange_annotations") or "", flags=re.IGNORECASE)
+    filters = re.split(r"\bWHERE\b", definitions.get("bookmarked_exchanges") or "", flags=re.IGNORECASE)
+    if (len(checks) != 2 or _annotation_sql(checks[1]) != _annotation_sql(f"({_ANNOTATION_BOOKMARK_CHECK}))")
+            or len(filters) != 2 or _annotation_sql(filters[1]) != _annotation_sql(_ANNOTATION_INDEX_WHERE)):
+        raise ProjectFormatError("The project does not have supported annotation constraints")
+
+
+def _annotation_sql(clause: str) -> str:
+    normalized = "".join(clause.casefold().split()).removesuffix(";")
+    return normalized.replace('"bookmarked"', "bookmarked").replace("[bookmarked]", "bookmarked").replace("`bookmarked`", "bookmarked")
+
+
+def _check_annotation_lock_error(error: Exception) -> None:
+    if _sqlite_primary_error(error) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        raise ProjectBusyError("The project is in use") from None
+    if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_READONLY_DBMOVED:
+        raise ProjectChangedError("The project moved during annotation") from None
+
+
+def _sqlite_primary_error(error: Exception) -> int:
+    return (getattr(error, "sqlite_errorcode", 0) or 0) & 0xFF
+
+
+def _assert_project_signature(path: Path, expected: tuple[int, int, int, int, int]) -> None:
+    try:
+        current = _project_signature(path, follow_symlinks=False)
+    except (FileNotFoundError, ProjectFormatError):
+        raise ProjectChangedError("The project moved during annotation") from None
+    if current != expected:
+        raise ProjectChangedError("The project changed during annotation")
+
+
+def save_closed_annotation(
+    path: Path, exchange_id: int, annotation: Annotation, *, expected_stamp: str, password: str | None = None,
+) -> tuple[int, int, int, int, int]:
+    """Write one annotation to the approved closed file without migrating or changing journal mode."""
+    if (type(exchange_id) is not int or not 1 <= exchange_id <= SQLITE_INT_MAX
+            or not valid_annotation_note(annotation.note) or type(annotation.bookmarked) is not bool):
+        raise ValueError("Invalid annotation")
+    approved = closed_project_signature(path)
+    if ":".join(map(str, approved)) != expected_stamp:
+        raise ProjectChangedError("The selected project changed")
+    backend, phrase = _project_backend(path, password)
+    committing = False
+    try:
+        with closing(backend.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=0.25, cached_statements=0)) as db:
+            _assert_project_signature(path, approved)
+            if closed_project_signature(path) != approved:
+                raise ProjectChangedError("The selected project changed")
+            if db.execute("PRAGMA locking_mode = EXCLUSIVE").fetchone()[0] != "exclusive":
+                raise ProjectBusyError("An exclusive project lock is unavailable")
+            if phrase is not None:
+                _configure_project_encryption(db, backend, phrase, created=False, annotation_write=True)
+            else:
+                db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _IMMUTABLE_LENGTH_LIMIT)
+            db.row_factory = backend.Row
+            db.execute("PRAGMA trusted_schema = OFF")
+            db.execute("PRAGMA foreign_keys = ON")
+            db.execute("PRAGMA synchronous = FULL")
+            db.execute("BEGIN EXCLUSIVE")
+            _assert_project_signature(path, approved)
+            if _project_version(db) != SCHEMA_VERSION:
+                raise ProjectFormatError("Open this project in the desktop workspace to update it")
+            _validate_stored_table(db, "exchanges", "id", ())
+            _validate_annotation_write_table(db, encrypted=phrase is not None)
+            encoding = db.execute("PRAGMA encoding").fetchone()[0]
+            byte_length = "octet_length(note)" if phrase is not None else "length(CAST(note AS BLOB))"
+            if _bounded_annotation(db, exchange_id, encoding, byte_length) is None:
+                raise ValueError("The existing annotation is unavailable")
+            db.set_authorizer(_annotation_authorizer)
+            _write_annotation(db, exchange_id, annotation)
+            _assert_project_signature(path, approved)
+            committing = True
+            try:
+                db.commit()
+            except backend.Error as error:
+                if db.in_transaction and _sqlite_primary_error(error) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    db.rollback()
+                    committing = False
+                raise
+            db.set_authorizer(None)
+            # Settle the one-write WAL under the database lock before checking the post-close stamp.
+            if db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] != 0:
+                raise AnnotationSaveUnconfirmed("The annotation checkpoint did not settle")
+            settled = _project_signature(path, follow_symlinks=False)
+            if settled[:2] != approved[:2]:
+                raise AnnotationSaveUnconfirmed("The selected project changed after committing the annotation")
+        fresh = closed_project_signature(path)
+        if fresh != settled:
+            raise AnnotationSaveUnconfirmed("The selected project changed after closing the annotation")
+        return fresh
+    except (*PROJECT_ERRORS, LookupError) as error:
+        if committing:
+            raise AnnotationSaveUnconfirmed("The annotation save could not be confirmed") from None
+        _check_annotation_lock_error(error)
+        raise
 
 
 def _message_preview(row: sqlite3.Row, direction: str) -> HttpMessagePreview:

@@ -6,6 +6,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -15,8 +16,9 @@ from unittest.mock import patch
 
 from tests.test_project import EXCHANGE
 from wiresift import project_cipher
-from wiresift.desktop_project import _REPLY_BYTES, create_project, read_project
-from wiresift.project import APPLICATION_ID, SCHEMA_VERSION, Project, closed_project_signature
+from wiresift.desktop_project import _REPLY_BYTES, annotate_project, create_project, read_project
+from wiresift.model import Annotation
+from wiresift.project import APPLICATION_ID, NOTE_LIMIT, SCHEMA_VERSION, Project, closed_project_signature
 from wiresift.project_file import publish_project
 from wiresift.resource_map import HTTP_RESOURCE_PAGE_SIZE
 
@@ -116,6 +118,183 @@ class DesktopProjectTest(unittest.TestCase):
         self.assertEqual(reopened["rows"], [])
         with closing(Project(self.path, create=False)) as writer:
             self.assertEqual(writer.history(), [])
+
+    def _invoke_annotation(self, path: Path, stamp: str, command: dict) -> dict:
+        result = subprocess.run(
+            [sys.executable, "-m", "wiresift.desktop_project", "--desktop-project-annotate", str(path), stamp],
+            input=json.dumps(command).encode("utf-8"), capture_output=True, check=True, timeout=8,
+        )
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(len(result.stdout.splitlines()), 1)
+        self.assertNotIn(os.fsencode(path.parent), result.stdout)
+        self.assertNotIn(b"secret annotation fixture", result.stdout)
+        return json.loads(result.stdout)
+
+    def test_annotation_cli_updates_existing_exchange_and_returns_fresh_stamp(self) -> None:
+        with closing(Project(self.path)) as writer:
+            other = writer.append(EXCHANGE)
+            exchange_id = writer.append(EXCHANGE)
+            writer.save_annotation(other, Annotation("Retained annotation", True))
+        stamp = read_project(self.path, {"action": "open"})["_projectStamp"]
+        query = {"action": "message", "id": str(exchange_id)}
+        self.assertEqual(read_project(self.path, query, expected_stamp=stamp)["annotation"],
+                         {"note": "", "bookmarked": False})
+        note = "  Review żółć 🧪\r\n<note>  "
+        request = {"action": "annotate", "id": str(exchange_id), "note": note, "bookmarked": True}
+        result = self._invoke_annotation(self.path, stamp, request)
+        self.assertTrue(result["ok"], result)
+        fresh = result.pop("_projectStamp")
+        self.assertEqual(fresh, ":".join(map(str, closed_project_signature(self.path))))
+        self.assertNotEqual(fresh, stamp)
+        self.assertEqual(result, {"ok": True, "id": str(exchange_id), "annotation": {"note": note, "bookmarked": True}})
+        self.assertEqual(read_project(self.path, query, expected_stamp=fresh)["annotation"], result["annotation"])
+        self.assertTrue(read_project(self.path, {"action": "history"}, expected_stamp=fresh)["rows"][0]["bookmarked"])
+        self.assertEqual(self._invoke_annotation(self.path, stamp, request), {"ok": False, "error": "project_changed"})
+        with closing(Project(self.path, create=False, read_only=True)) as reopened:
+            self.assertEqual(reopened.annotation(exchange_id), Annotation(note, True))
+            self.assertEqual(reopened.annotation(other), Annotation("Retained annotation", True))
+            self.assertEqual(reopened.get(exchange_id), EXCHANGE)
+        cleared = self._invoke_annotation(self.path, fresh, dict(request, note="", bookmarked=False))
+        self.assertEqual(cleared["annotation"], {"note": "", "bookmarked": False})
+        with closing(Project(self.path, create=False, read_only=True)) as reopened:
+            self.assertEqual(reopened.annotation(exchange_id), Annotation())
+            self.assertEqual(reopened.annotation(other), Annotation("Retained annotation", True))
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_annotation_cli_refuses_busy_writer_and_replaced_file(self) -> None:
+        with closing(Project(self.path)) as writer:
+            exchange_id = writer.append(EXCHANGE)
+        stamp = read_project(self.path, {"action": "open"})["_projectStamp"]
+        request = {"action": "annotate", "id": str(exchange_id), "note": "Draft note", "bookmarked": True}
+        with closing(Project(self.path, create=False)) as writer:
+            writer._db.execute("BEGIN IMMEDIATE")
+            try:
+                self.assertEqual(self._invoke_annotation(self.path, stamp, request),
+                                 {"ok": False, "error": "project_busy"})
+            finally:
+                writer._db.rollback()
+            self.assertEqual(writer.annotation(exchange_id), Annotation())
+        replacement = self.path.with_stem("Replacement")
+        with closing(Project(replacement)) as writer:
+            writer.append(EXCHANGE)
+            writer.save_annotation(exchange_id, Annotation("Retained replacement", False))
+        replacement.replace(self.path)
+        before = self.path.read_bytes()
+        self.assertEqual(self._invoke_annotation(self.path, stamp, request), {"ok": False, "error": "project_changed"})
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    @unittest.skipUnless(os.name == "posix", "Exercise a rename while the original file descriptor is open")
+    def test_annotation_detects_a_replacement_after_opening_connection(self) -> None:
+        with closing(Project(self.path)) as writer:
+            exchange_id = writer.append(EXCHANGE)
+        stamp = read_project(self.path, {"action": "open"})["_projectStamp"]
+        replacement = self.path.with_stem("Replacement")
+        with closing(Project(replacement)) as writer:
+            writer.append(EXCHANGE)
+            writer.save_annotation(exchange_id, Annotation("Retained replacement", False))
+        original_connection = sqlite3.connect
+        replacement_content = replacement.read_bytes()
+
+        def open_before_replacement(*args, **kwargs):
+            connection = original_connection(*args, **kwargs)
+            replacement.replace(self.path)
+            return connection
+
+        with patch("wiresift.project.sqlite3.connect", side_effect=open_before_replacement):
+            result = annotate_project(self.path, {
+                "action": "annotate", "id": str(exchange_id), "note": "Uncommitted note", "bookmarked": True,
+            }, expected_stamp=stamp)
+        self.assertEqual(result, {"ok": False, "error": "project_changed"})
+        self.assertEqual(self.path.read_bytes(), replacement_content)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_annotation_cli_refuses_malformed_input_and_preserves_existing_note(self) -> None:
+        with closing(Project(self.path)) as writer:
+            exchange_id = writer.append(EXCHANGE)
+            writer.save_annotation(exchange_id, Annotation("Preserve me", True))
+        stamp = read_project(self.path, {"action": "open"})["_projectStamp"]
+        command = {"action": "annotate", "id": str(exchange_id), "note": "List", "bookmarked": False}
+        before = self.path.read_bytes()
+        for fields in ({"bookmarked": 1}, {"bookmarked": "false"}, {"id": "01"}, {"note": None},
+                       {"note": "\0"}, {"note": "\ud800"}, {"note": "🧪" * (NOTE_LIMIT + 1)},
+                       {"path": str(self.path)}, {"_passphrase": "forbidden"}):
+            with self.subTest(fields=tuple(fields)):
+                self.assertEqual(self._invoke_annotation(self.path, stamp, command | fields),
+                                 {"ok": False, "error": "invalid_request"})
+        self.assertFalse(self._invoke_annotation(self.path, stamp, dict(command, id="9223372036854775807"))["ok"])
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_invalid_stored_note_remains_read_only_and_message_stays_visible(self) -> None:
+        stored = "n" * (NOTE_LIMIT + 1)
+        with closing(Project(self.path)) as writer:
+            exchange_id = writer.append(EXCHANGE)
+            with writer._db:
+                writer._db.execute("INSERT INTO exchange_annotations VALUES (?, ?, 1)", (exchange_id, stored))
+        stamp = read_project(self.path, {"action": "open"})["_projectStamp"]
+        message = read_project(self.path, {"action": "message", "id": str(exchange_id)}, expected_stamp=stamp)
+        self.assertTrue(message["ok"])
+        self.assertIsNone(message["annotation"])
+        self.assertTrue(message["response"]["raw"])
+        before = self.path.read_bytes()
+        result = self._invoke_annotation(self.path, stamp, {
+            "action": "annotate", "id": str(exchange_id), "note": "", "bookmarked": False,
+        })
+        self.assertEqual(result, {"ok": False, "error": "annotation_save_failed"})
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_annotation_refuses_unexpected_schema_effects(self) -> None:
+        fixtures = (
+            ("trigger", ("""CREATE TRIGGER annotation_test AFTER INSERT ON exchange_annotations BEGIN
+                                 SELECT 1;
+                             END""",)),
+            ("extra-column", ("ALTER TABLE exchange_annotations ADD COLUMN phase TEXT DEFAULT 'review'",)),
+            ("extra-index", ("CREATE INDEX annotation_note_test ON exchange_annotations(note)",)),
+            ("different-predicate", (
+                "DROP INDEX bookmarked_exchanges",
+                "CREATE INDEX bookmarked_exchanges ON exchange_annotations(exchange_id) WHERE bookmarked = 0",
+            )),
+        )
+        for name, statements in fixtures:
+            with self.subTest(name=name):
+                path = self.path.with_stem(name)
+                with closing(Project(path)) as writer:
+                    exchange_id = writer.append(EXCHANGE)
+                    with writer._db:
+                        for statement in statements:
+                            writer._db.execute(statement)
+                stamp = read_project(path, {"action": "open"})["_projectStamp"]
+                before = path.read_bytes()
+                result = self._invoke_annotation(path, stamp, {
+                    "action": "annotate", "id": str(exchange_id), "note": "Test annotation", "bookmarked": True,
+                })
+                self.assertEqual(result, {"ok": False, "error": "annotation_save_failed"})
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_annotation_cli_preserves_encryption_and_accepts_expanded_private_input(self) -> None:
+        self.require_cipher()
+        path = self.path.with_suffix(".wiresiftx")
+        label = "  secret annotation fixture 🧪 "
+        password = label + "\x01" * (1024 - len(label.encode("utf-8")))
+        secret = {"_passphrase": password}
+        with closing(Project(path, password=password)) as writer:
+            exchange_id = writer.append(EXCHANGE)
+        stamp = read_project(path, {"action": "open", **secret})["_projectStamp"]
+        label = "  Synthetic annotated observation żółć 🧪\r\n"
+        note = label + "\x01" * (NOTE_LIMIT - len(label))
+        command = {"action": "annotate", "id": str(exchange_id), "note": note, "bookmarked": True}
+        before = path.read_bytes()
+        self.assertEqual(self._invoke_annotation(path, stamp, dict(command, _passphrase=password.strip())),
+                         {"ok": False, "error": "unlock_failed"})
+        self.assertEqual(path.read_bytes(), before)
+        result = self._invoke_annotation(path, stamp, command | secret)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["annotation"], {"note": note, "bookmarked": True})
+        self.assertNotIn(label.encode("utf-8"), path.read_bytes())
+        self.assertFalse(path.read_bytes().startswith(b"SQLite format 3\0"))
+        with closing(Project(path, create=False, read_only=True, password=password)) as reopened:
+            self.assertEqual(reopened.annotation(exchange_id), Annotation(note, True))
+        self.assertEqual(list(self.path.parent.iterdir()), [path])
 
     def test_existing_project_history_pagination_and_message_modes(self) -> None:
         exchange = replace(

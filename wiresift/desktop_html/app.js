@@ -7,17 +7,19 @@
   const sideNames = ["request", "response"];
   const rowLimit = 200;
   const headerLimit = 100;
+  const annotationLimit = 4096;
   const idPattern = /^[1-9]\d{0,18}$/;
   const errorCodes = new Set([
     "invalid_request", "project_read_failed", "project_create_failed", "project_created_unavailable",
     "project_exists", "project_busy", "project_changed", "unsupported_project",
     "unlock_failed", "encryption_unavailable", "not_found", "no_project", "busy", "bridgeUnavailable",
+    "annotation_save_failed", "annotation_save_unconfirmed",
   ]);
   function workspaceState(display = { request: "pretty", response: "pretty" }) {
     return {
       query: "", pages: [null], nextBefore: null, rows: [], selected: null, message: null,
       version: 0, loaded: false, readingPage: false, readingMessage: false, error: "",
-      display, focus: null, scrollTop: 0,
+      display, focus: null, scrollTop: 0, failedAnnotation: null,
     };
   }
 
@@ -32,6 +34,11 @@
   const current = () => state.view === "proxy" ? proxy : target;
   const shownRows = () => state.view === "proxy" ? proxy.rows : resources.items.get(resources.selected)?.rows ?? [];
   const rowButtons = new Map();
+  const annotationDrafts = new Map();
+  let visibleDraft = null;
+  let reopenDraft = null;
+  let pendingAnnotation = null;
+  const workspaceLocked = () => state.projectAction !== null || pendingAnnotation !== null;
   const bridgeQueue = new Map();
   let nativeReading = false;
   let messageVersion = 0;
@@ -182,7 +189,7 @@
       : loadError || (target.query ? "resourceNoMatches" : "resourceEmpty");
     empty.hidden = resources.visible.length > 0;
     empty.textContent = tr(text);
-    $("retry-resources").hidden = !state.project || !loadError || target.readingPage || state.projectAction;
+    $("retry-resources").hidden = !state.project || !loadError || target.readingPage || workspaceLocked();
     const omitted = $("resources-omitted");
     omitted.hidden = resources.omittedCount === 0;
     omitted.textContent = tr("resourceOmitted", { count: humanNumber(resources.omittedCount) });
@@ -225,8 +232,7 @@
         cell(trNode, bodySize(row.bodyBytes));
         cell(trNode, Number.isFinite(row.durationMs) ? `${humanNumber(row.durationMs, 1)} ms` : "—");
         cell(trNode, timestamp(literal(row.startedAt)));
-        const marker = cell(trNode, row.bookmarked === true ? "★" : "", "marker");
-        if (row.bookmarked === true) marker.setAttribute("aria-label", tr("bookmarked"));
+        setBookmarkMarker(cell(trNode, "", "marker"), row.bookmarked === true);
       }
       list.append(trNode);
     }
@@ -251,6 +257,12 @@
       button.setAttribute("aria-current", String(selected));
       button.tabIndex = selected || (current().selected === null && id === shownRows()[0]?.id) ? 0 : -1;
     }
+  }
+
+  function setBookmarkMarker(marker, bookmarked) {
+    marker.textContent = bookmarked ? "★" : "";
+    if (bookmarked) marker.setAttribute("aria-label", tr("bookmarked"));
+    else marker.removeAttribute("aria-label");
   }
 
   function renderMessage(sideName) {
@@ -295,8 +307,76 @@
     return group;
   }
 
+  function noteProblem(note) {
+    let count = 0;
+    for (const character of note) {
+      const codePoint = character.codePointAt(0);
+      if (codePoint === 0 || (codePoint >= 0xd800 && codePoint <= 0xdfff)) return "annotationInvalid";
+      if (++count > annotationLimit) return "annotationTooLong";
+    }
+    return "";
+  }
+
+  function usableAnnotation(value) {
+    return typeof value?.note === "string" && typeof value.bookmarked === "boolean" && !noteProblem(value.note);
+  }
+
+  function draftChanged(draft) {
+    return draft.note !== draft.saved.note || draft.bookmarked !== draft.saved.bookmarked;
+  }
+
+  function annotationReadingPage() {
+    return current().readingPage || (current() === proxy && state.pendingQuery);
+  }
+
+  function syncAnnotationControls() {
+    const note = $("annotation-note");
+    const status = $("annotation-status");
+    const locked = !visibleDraft || Boolean(reopenDraft) || workspaceLocked();
+    const problem = visibleDraft ? noteProblem(visibleDraft.note) : "";
+    const code = reopenDraft ? "annotationDraftKept" : problem || (pendingAnnotation ? "annotationSaving" : visibleDraft?.status);
+    note.readOnly = locked;
+    note.setAttribute("aria-invalid", String(Boolean(problem)));
+    $("annotation-bookmarked").disabled = locked;
+    $("annotation-save").disabled = locked || annotationReadingPage() || Boolean(problem) || !draftChanged(visibleDraft);
+    $("annotation-form").setAttribute("aria-busy", String(Boolean(pendingAnnotation)));
+    status.dataset.error = String(Boolean(problem) || Boolean(visibleDraft?.status && visibleDraft.status !== "annotationSaved"));
+    const text = code ? tr(code, { count: humanNumber(annotationLimit), id: visibleDraft?.id }) : "";
+    if (status.textContent !== text) status.textContent = text;
+  }
+
+  function renderAnnotation() {
+    // Keep drafts while their rows are in either loaded page, plus the latest failed save per workspace.
+    const retained = new Set([proxy.selected, target.selected, proxy.failedAnnotation, target.failedAnnotation]);
+    for (const space of [proxy, target]) for (const row of space.rows) retained.add(row.id);
+    for (const id of annotationDrafts.keys()) {
+      if (!retained.has(id)) annotationDrafts.delete(id);
+    }
+    const { message, selected } = current();
+    let draft = reopenDraft;
+    if (state.project && message?.id === selected && usableAnnotation(message.annotation)) {
+      draft = annotationDrafts.get(selected);
+      if (!draft) {
+        const saved = message.annotation;
+        draft = { id: selected, saved, note: saved.note, bookmarked: saved.bookmarked, status: "" };
+        annotationDrafts.set(selected, draft);
+      }
+    }
+    const editor = $("annotation-editor");
+    editor.hidden = !draft;
+    $("annotation-unavailable").hidden = message?.annotation !== null || Boolean(draft);
+    if (draft !== visibleDraft) {
+      $("annotation-note").value = draft?.note ?? "";
+      $("annotation-bookmarked").checked = draft?.bookmarked === true;
+      visibleDraft = draft;
+    }
+    if (reopenDraft) editor.open = true;
+    syncAnnotationControls();
+  }
+
   function renderDetails() {
-    const panel = $("details-content");
+    renderAnnotation();
+    const panel = $("details-fields");
     const message = current().message;
     if (!message) {
       panel.replaceChildren(node("p", tr(current().readingMessage ? "messageInProgress" : "chooseExchange"), "empty"));
@@ -326,11 +406,15 @@
     const active = current();
     const error = state.error || active.error;
     const changingProject = state.projectAction !== null;
-    const pagingBlocked = changingProject || active.readingPage || (active === proxy && state.pendingQuery);
-    $("new-project").disabled = $("open-project").disabled = changingProject;
-    $("search").disabled = !state.project || changingProject;
-    $("resource-search").disabled = !target.loaded || changingProject;
-    $("workspace-proxy").disabled = $("workspace-target").disabled = changingProject;
+    const locked = workspaceLocked();
+    const pagingBlocked = locked || annotationReadingPage();
+    $("new-project").disabled = $("open-project").disabled = locked;
+    $("search").disabled = !state.project || locked;
+    $("resource-search").disabled = !target.loaded || locked;
+    $("workspace-proxy").disabled = $("workspace-target").disabled = locked;
+    $("details-toggle").disabled = $("close-details").disabled = Boolean(pendingAnnotation);
+    for (const button of rowButtons.values()) button.disabled = Boolean(pendingAnnotation);
+    for (const entry of resources.visible) entry.button.disabled = Boolean(pendingAnnotation);
     $("newer").disabled = pagingBlocked || active.pages.length < 2;
     $("older").disabled = pagingBlocked || active.nextBefore === null;
     $("project-name").textContent = state.project || tr("noProject");
@@ -343,6 +427,7 @@
     else status = state.project ? tr("selectedProject", { project: state.project }) : tr("noProject");
     $("status-indicator").dataset.state = !changingProject && error ? "error" : state.project ? "open" : "idle";
     $("status-text").textContent = status;
+    syncAnnotationControls();
   }
 
   function setLocale(locale, persist = false) {
@@ -369,11 +454,15 @@
   async function callNative(data) {
     const bridge = window.webkit?.messageHandlers?.wiresift;
     if (!bridge || typeof bridge.postMessage !== "function") return { ok: false, error: "bridgeUnavailable" };
+    const annotation = data.action === "annotate";
     try {
       const response = await bridge.postMessage(data);
-      return response && typeof response === "object" ? response : { ok: false, error: "invalid_request" };
+      return response && typeof response === "object" ? response
+        : { ok: false, error: annotation ? "annotation_save_unconfirmed" : "invalid_request" };
     } catch {
-      return { ok: false, error: data.action === "create" ? "project_create_failed" : "project_read_failed" };
+      const fallback = annotation ? "annotation_save_unconfirmed"
+        : data.action === "create" ? "project_create_failed" : "project_read_failed";
+      return { ok: false, error: fallback };
     }
   }
 
@@ -382,9 +471,10 @@
     const job = bridgeQueue.values().next().value;
     bridgeQueue.delete(job.data.action);
     nativeReading = true;
-    // Keep at most one waiting request of each kind; the native bridge admits one active read.
+    // Keep at most one waiting request of each kind; the native bridge admits one active operation.
     const result = job.isCurrent() ? await callNative(job.data) : { ok: false, error: "busy" };
     if (job.data.action !== "open" && job.data.action !== "create" && result.error === "project_changed") dropChangedProject();
+    else if (job.data.action === "annotate" && result.error === "annotation_save_unconfirmed") dropChangedProject(result.error);
     job.resolve(result);
     nativeReading = false;
     queueMicrotask(readNext);
@@ -427,7 +517,7 @@
 
   async function selectExchange(id) {
     const space = current();
-    if (state.projectAction || !rowButtons.has(id) || (id === space.selected && (space.message || space.readingMessage))) return;
+    if (workspaceLocked() || !rowButtons.has(id) || (id === space.selected && (space.message || space.readingMessage))) return;
     const version = ++messageVersion;
     space.selected = id;
     space.message = null;
@@ -447,6 +537,47 @@
     }
     renderMessages();
     syncControls();
+  }
+
+  async function saveAnnotation(event) {
+    event.preventDefault();
+    if ($("annotation-save").disabled || !visibleDraft || current().selected !== visibleDraft.id) return;
+    const draft = visibleDraft;
+    const { id, note, bookmarked } = draft;
+    const restoreFocus = $("annotation-form").contains(document.activeElement);
+    pendingAnnotation = draft;
+    draft.status = "";
+    syncControls();
+    const result = await send({ action: "annotate", id, note, bookmarked }, () => pendingAnnotation === draft);
+    if (pendingAnnotation !== draft) return;
+    if (result.ok === true && (result.id !== id || !usableAnnotation(result.annotation))) {
+      dropChangedProject("annotation_save_unconfirmed");
+      return;
+    }
+    pendingAnnotation = null;
+    if (result.ok === true) {
+      const saved = result.annotation;
+      draft.saved = saved;
+      if (draft.note !== saved.note) $("annotation-note").value = saved.note;
+      draft.note = saved.note;
+      draft.bookmarked = $("annotation-bookmarked").checked = saved.bookmarked;
+      draft.status = "annotationSaved";
+      for (const space of [proxy, target]) {
+        if (space.failedAnnotation === id) space.failedAnnotation = null;
+        if (space.message?.id === id) space.message.annotation = saved;
+        const row = space.rows.find(entry => entry.id === id);
+        if (row) row.bookmarked = saved.bookmarked;
+      }
+      const marker = rowButtons.get(id)?.closest("tr")?.querySelector(".marker");
+      if (marker) setBookmarkMarker(marker, saved.bookmarked);
+    } else {
+      current().failedAnnotation = id;
+      draft.status = result.error === "project_busy" ? "annotationBusy" : reportedError(result, "annotation_save_failed");
+    }
+    syncControls();
+    if (restoreFocus && document.activeElement === document.body && $("annotation-editor").open) {
+      ($("annotation-save").disabled ? $("annotation-note") : $("annotation-save")).focus({ preventScroll: true });
+    }
   }
 
   function showPage(retryMessage = false) {
@@ -473,20 +604,27 @@
     proxy = workspaceState(proxy.display);
     target = workspaceState(target.display);
     resources = resourceState();
+    annotationDrafts.clear();
+    reopenDraft = pendingAnnotation = null;
     $("history-scroll").scrollTop = 0;
   }
 
-  function dropChangedProject() {
+  function dropChangedProject(error = "project_changed") {
+    const draft = reopenDraft ?? (visibleDraft && draftChanged(visibleDraft) ? visibleDraft : null);
     resetWorkspaces();
+    reopenDraft = draft;
     state.project = "";
-    state.error = "project_changed";
+    state.error = error;
     showPage();
-    if (document.activeElement === document.body) $("open-project").focus();
+    if (document.activeElement === document.body) {
+      (draft && !$("details").hidden ? $("annotation-note") : $("open-project")).focus({ preventScroll: true });
+    }
   }
 
   async function selectProject(action) {
-    if (state.projectAction) return;
+    if (workspaceLocked()) return;
     const control = $(action === "create" ? "new-project" : "open-project");
+    const previousError = state.error;
     clearTimeout(queryTimer);
     state.pendingQuery = false;
     state.projectAction = action;
@@ -500,6 +638,7 @@
     state.projectAction = null;
     if (result.ok === true && result.cancelled === true) {
       $("search").value = proxy.query;
+      if (reopenDraft && !state.error) state.error = previousError;
       syncControls();
       if (document.activeElement === document.body) control.focus();
       if (current().selected && !current().message) void selectExchange(current().selected);
@@ -524,7 +663,7 @@
   }
 
   async function readPage(space, pages, query = space.query, control) {
-    if (!state.project || state.projectAction) return;
+    if (!state.project || workspaceLocked()) return;
     const restoreFocus = document.activeElement === control;
     const version = ++space.version;
     const isCurrent = () => (space === proxy || space === target) && space.version === version;
@@ -562,7 +701,7 @@
 
   function scheduleSearch(immediate = false) {
     clearTimeout(queryTimer);
-    if (!state.project || state.projectAction) return;
+    if (!state.project || workspaceLocked()) return;
     ++proxy.version;
     state.pendingQuery = true;
     syncControls();
@@ -587,7 +726,7 @@
   }
 
   function switchWorkspace(view) {
-    if (state.projectAction || view === state.view) return;
+    if (workspaceLocked() || view === state.view) return;
     const leaving = current();
     leaving.scrollTop = $("history-scroll").scrollTop;
     leaving.readingMessage = false;
@@ -625,7 +764,7 @@
   }
 
   function filterResources() {
-    if (!target.loaded || state.projectAction) return;
+    if (!target.loaded || workspaceLocked()) return;
     target.query = $("resource-search").value;
     state.error = target.error = "";
     buildResources();
@@ -702,14 +841,14 @@
   $("resource-tree").addEventListener("click", event => {
     const button = event.target.closest("[data-resource-key]");
     const item = resources.items.get(button?.dataset.resourceKey);
-    if (!item || state.projectAction) return;
+    if (!item || workspaceLocked()) return;
     if (event.target.closest("[data-expand]")) toggleResource(item);
     else chooseResource(item);
   });
   $("resource-tree").addEventListener("keydown", event => {
     const entries = resources.visible;
     const index = entries.findIndex(entry => entry.button === event.target);
-    if (index < 0 || state.projectAction) return;
+    if (index < 0 || workspaceLocked()) return;
     const item = entries[index].item;
     const expanded = resources.expanded.has(item.key);
     const adjacent = { ArrowUp: index - 1, ArrowDown: index + 1, Home: 0, End: entries.length - 1 }[event.key];
@@ -737,7 +876,7 @@
     if (id) void selectExchange(id);
   });
   $("history-scroll").addEventListener("keydown", event => {
-    if (state.projectAction || !shownRows().length || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    if (workspaceLocked() || !shownRows().length || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const rowIndex = shownRows().findIndex(row => row.id === current().selected);
     const advance = event.key === "ArrowUp" ? rowIndex - 1 : rowIndex + 1;
@@ -757,6 +896,25 @@
   }
   $("details-toggle").addEventListener("click", () => revealDetails($("details").hidden));
   $("close-details").addEventListener("click", () => revealDetails(false, true));
+  $("annotation-note").addEventListener("input", event => {
+    if (!visibleDraft || reopenDraft || workspaceLocked()) return;
+    const text = event.target.value;
+    if (text.length > 2 * (annotationLimit + 1)) {
+      event.target.value = visibleDraft.note;
+      visibleDraft.status = "annotationTooLong";
+    } else {
+      visibleDraft.note = text;
+      visibleDraft.status = "";
+    }
+    syncAnnotationControls();
+  });
+  $("annotation-bookmarked").addEventListener("change", event => {
+    if (!visibleDraft || reopenDraft || workspaceLocked()) return;
+    visibleDraft.bookmarked = event.target.checked;
+    visibleDraft.status = "";
+    syncAnnotationControls();
+  });
+  $("annotation-form").addEventListener("submit", event => void saveAnnotation(event));
   $("theme").addEventListener("change", event => setTheme(event.target.value));
   $("locale").addEventListener("change", event => setLocale(event.target.value, true));
   document.addEventListener("keydown", event => {
