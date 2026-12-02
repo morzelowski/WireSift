@@ -108,7 +108,6 @@
             <p id="capture-port-error" data-i18n="captureInvalidPort" role="alert" hidden>Enter a whole number from 0 to 65535.</p>
             <p id="capture-settings-locked" class="muted" data-i18n="captureSettingsLocked" hidden>Stop capture to change the interface or port.</p>
           </section>
-          <p class="muted settings-hint" data-i18n="captureAfterStop">History refreshes when capture stops.</p>
         </section>
         <section id="settings-appearance" aria-labelledby="settings-appearance-title">
           <header class="settings-title"><h2 id="settings-appearance-title" data-i18n="appearance">Appearance</h2></header>
@@ -161,6 +160,7 @@
       </div>
       <span class="spacer"></span>
       <output id="page-count" class="muted"></output>
+      <button id="show-latest-history" type="button" data-i18n="showLatestHistory" aria-controls="history" hidden>Show latest entries</button>
       <button id="newer" type="button" data-i18n="newer" disabled>Newer</button>
       <button id="older" type="button" data-i18n="older" disabled>Older</button>
     </div>

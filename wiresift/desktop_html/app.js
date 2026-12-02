@@ -50,10 +50,12 @@
   let visibleDraft = null;
   let reopenDraft = null;
   let pendingAnnotation = null;
-  const capture = { pending: "", snapshot: null, error: "", uncertain: false };
+  const capture = { pending: "", snapshot: null, error: "", uncertain: false, shownSaved: 0, heldHistory: false, searchDeferred: false };
   const captureActive = () => capture.uncertain || capture.snapshot?.state === "running";
   const captureLocked = () => Boolean(capture.pending) || captureActive();
   const workspaceLocked = () => state.projectAction !== null || pendingAnnotation !== null || captureLocked();
+  const readLocked = space => state.projectAction !== null || pendingAnnotation !== null
+    || Boolean(capture.pending) || capture.uncertain || (space !== proxy && captureActive());
   const bridgeQueue = new Map();
   let nativeReading = false;
   let messageVersion = 0;
@@ -612,13 +614,16 @@
 
   function syncControls() {
     const active = current();
-    const error = state.error || active.error;
+    const error = state.error || active.error || (active === proxy && capture.searchDeferred ? "captureSearchBusy" : "");
     const changingProject = state.projectAction !== null;
     const locked = workspaceLocked();
-    const pagingBlocked = locked || annotationReadingPage();
-    const rowsLocked = Boolean(pendingAnnotation) || captureLocked();
+    const rowsLocked = readLocked(active);
+    const pagingBlocked = rowsLocked || annotationReadingPage() || (active === proxy && capture.searchDeferred);
+    const newest = $("show-latest-history");
+    newest.hidden = active !== proxy || !capture.heldHistory;
+    newest.disabled = pagingBlocked;
     $("new-project").disabled = $("open-project").disabled = locked;
-    $("search").disabled = !state.project || locked;
+    $("search").disabled = !state.project || readLocked(proxy);
     $("resource-search").disabled = !target.loaded || locked;
     $("workspace-proxy").disabled = $("workspace-target").disabled = locked;
     $("details-toggle").disabled = $("close-details").disabled = Boolean(pendingAnnotation);
@@ -687,8 +692,10 @@
     nativeReading = true;
     // Keep at most one waiting request of each kind; the native bridge admits one active operation.
     const result = job.isCurrent() ? await callNative(job.data) : { ok: false, error: "busy" };
+    const liveReadLost = captureActive() && ["history", "message"].includes(job.data.action)
+      && ["capture_unconfirmed", "no_project"].includes(result.error);
     if (!captureActions.has(job.data.action) && job.data.action !== "open" && job.data.action !== "create"
-        && result.error === "project_changed") dropChangedProject();
+        && (result.error === "project_changed" || liveReadLost)) dropChangedProject(result.error);
     else if (job.data.action === "annotate" && result.error === "annotation_save_unconfirmed") dropChangedProject(result.error);
     job.resolve(result);
     nativeReading = false;
@@ -744,9 +751,15 @@
   async function updateCapture(result, action, control, restoreFocus) {
     const refresh = acceptCaptureReply(result, action);
     syncControls();
+    const query = $("search").value.trim();
     if (refresh) {
       target.loaded = false;
-      await readPage(proxy, proxy.pages);
+      const sameFilter = query === proxy.query;
+      await readPage(proxy, sameFilter ? proxy.pages : [null], query, { preserveSelection: sameFilter });
+    } else if (action === "captureStop" && query !== proxy.query && !readLocked(proxy)) {
+      await readPage(proxy, [null], query);
+    } else {
+      await refreshLiveHistory();
     }
     if (restoreFocus && (document.activeElement === document.body || document.activeElement === control)) {
       const next = captureActive() ? $("capture-stop") : $("capture-start");
@@ -754,6 +767,18 @@
       else focusWorkspace();
     }
     scheduleCaptureStatus();
+  }
+
+  async function refreshLiveHistory() {
+    if (capture.snapshot?.state !== "running" || readLocked(proxy) || state.view !== "proxy" || settings.source
+        || proxy.readingPage || proxy.readingMessage || state.pendingQuery || capture.searchDeferred
+        || capture.snapshot.saved <= capture.shownSaved) return;
+    if (proxy.pages.length > 1 || $("history-scroll").scrollTop > 0) {
+      capture.heldHistory = true;
+      syncControls();
+      return;
+    }
+    await readPage(proxy, proxy.pages, proxy.query, { incoming: true });
   }
 
   function scheduleCaptureStatus() {
@@ -785,7 +810,12 @@
         return;
       }
       Object.assign(data, config);
-      capture.snapshot = null;
+      Object.assign(capture, { snapshot: null, shownSaved: 0, heldHistory: false, searchDeferred: false });
+    } else {
+      clearTimeout(queryTimer);
+      state.pendingQuery = false;
+      proxy.readingPage = false;
+      ++proxy.version;
     }
     clearTimeout(captureTimer);
     ++captureVersion;
@@ -827,7 +857,7 @@
 
   async function selectExchange(id) {
     const space = current();
-    if (workspaceLocked() || !rowButtons.has(id) || (id === space.selected && (space.message || space.readingMessage))) return;
+    if (readLocked(space) || !rowButtons.has(id) || (id === space.selected && (space.message || space.readingMessage))) return;
     const version = ++messageVersion;
     space.selected = id;
     space.message = null;
@@ -911,7 +941,9 @@
     clearTimeout(queryTimer);
     clearTimeout(captureTimer);
     ++captureVersion;
-    Object.assign(capture, { pending: "", snapshot: null, error: "", uncertain: false });
+    Object.assign(capture, {
+      pending: "", snapshot: null, error: "", uncertain: false, shownSaved: 0, heldHistory: false, searchDeferred: false,
+    });
     ++messageVersion;
     state.pendingQuery = false;
     $("search").value = $("resource-search").value = "";
@@ -978,23 +1010,33 @@
     focusWorkspace();
   }
 
-  async function readPage(space, pages, query = space.query, control) {
-    if (!state.project || workspaceLocked()) return;
+  async function readPage(space, pages, query = space.query, { control, incoming = false, preserveSelection = false } = {}) {
+    if (!state.project || readLocked(space)) return;
     const restoreFocus = document.activeElement === control;
     const version = ++space.version;
-    const isCurrent = () => (space === proxy || space === target) && space.version === version;
+    const captureAtRead = captureVersion;
+    const isCurrent = () => (space === proxy || space === target) && space.version === version
+      && (!incoming || captureAtRead === captureVersion);
     const history = space === proxy;
     const before = pages[pages.length - 1];
-    space.readingPage = true;
-    state.error = space.error = "";
-    if (!history && space === current()) renderTree();
-    syncControls();
+    const saved = history && capture.snapshot?.state === "running" ? capture.snapshot.saved : null;
+    if (!incoming) {
+      space.readingPage = true;
+      state.error = space.error = "";
+      if (!history && space === current()) renderTree();
+      syncControls();
+    }
     const result = await send(history ? { action: "history", query, before } : { action: "resources", before }, isCurrent);
     if (!isCurrent()) return;
-    space.readingPage = false;
+    if (!incoming) space.readingPage = false;
     if (!usablePage(result)) {
-      if (history) $("search").value = proxy.query;
-      space.error = reportedError(result);
+      if (incoming) return;
+      const deferredSearch = saved !== null && query !== proxy.query && result.error === "busy";
+      if (history) {
+        capture.searchDeferred = deferredSearch;
+        if (!deferredSearch) $("search").value = proxy.query;
+      }
+      space.error = deferredSearch ? "" : reportedError(result);
       if (space === current()) {
         if (!history) renderTree();
         syncControls();
@@ -1002,14 +1044,38 @@
       }
       return;
     }
-    if (history) proxy.query = query;
+    const updated = incoming && (result.nextBefore !== space.nextBefore || result.rows.length !== space.rows.length
+      || result.rows.some((row, index) => row?.id !== space.rows[index]?.id));
+    const losesSelection = space.selected && !result.rows.some(row => row?.id === space.selected);
+    if ((updated && $("history-scroll").scrollTop > 0) || ((updated || preserveSelection) && losesSelection)) {
+      capture.heldHistory = true;
+      syncControls();
+      return;
+    }
+    if (history && before === null) {
+      if (saved !== null) capture.shownSaved = saved;
+      capture.heldHistory = false;
+    }
+    if (incoming) {
+      if (updated) {
+        setPage(space, result);
+        if (space.selected) renderRows();
+        else showPage();
+      }
+      syncControls();
+      return;
+    }
+    if (history) {
+      proxy.query = query;
+      capture.searchDeferred = false;
+    }
     space.pages = pages;
     space.scrollTop = 0;
     setPage(space, result);
     if (space !== current()) return;
     showPage();
     $("history-scroll").scrollTop = 0;
-    if (restoreFocus && document.activeElement === document.body) {
+    if (restoreFocus && (document.activeElement === document.body || (control.hidden && document.activeElement === control))) {
       if (control.disabled || control.hidden) focusWorkspace();
       else control.focus();
     }
@@ -1017,8 +1083,9 @@
 
   function scheduleSearch(immediate = false) {
     clearTimeout(queryTimer);
-    if (!state.project || workspaceLocked()) return;
+    if (!state.project || readLocked(proxy)) return;
     ++proxy.version;
+    capture.searchDeferred = false;
     state.pendingQuery = true;
     syncControls();
     const submit = () => {
@@ -1242,14 +1309,17 @@
     renderComparison();
   });
   $("resource-search").addEventListener("input", filterResources);
-  $("retry-resources").addEventListener("click", event => void readPage(target, [null], target.query, event.currentTarget));
+  $("retry-resources").addEventListener("click", event => void readPage(target, [null], target.query, { control: event.currentTarget }));
+  $("show-latest-history").addEventListener("click", event => {
+    void readPage(proxy, [null], proxy.query, { control: event.currentTarget });
+  });
   $("newer").addEventListener("click", event => {
     const space = current();
-    void readPage(space, space.pages.slice(0, -1), space.query, event.currentTarget);
+    void readPage(space, space.pages.slice(0, -1), space.query, { control: event.currentTarget });
   });
   $("older").addEventListener("click", event => {
     const space = current();
-    void readPage(space, [...space.pages, space.nextBefore], space.query, event.currentTarget);
+    void readPage(space, [...space.pages, space.nextBefore], space.query, { control: event.currentTarget });
   });
   $("resource-tree").addEventListener("click", event => {
     const button = event.target.closest("[data-resource-key]");
@@ -1290,7 +1360,7 @@
     if (id) void selectExchange(id);
   });
   $("history-scroll").addEventListener("keydown", event => {
-    if (workspaceLocked() || !shownRows().length || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    if (readLocked(current()) || !shownRows().length || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const rowIndex = shownRows().findIndex(row => row.id === current().selected);
     const advance = event.key === "ArrowUp" ? rowIndex - 1 : rowIndex + 1;

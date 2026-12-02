@@ -32,7 +32,9 @@ struct DesktopCaptureStatus: Decodable, Sendable {
 // is shared with the main thread, so a pending frame can yield to orderly EOF.
 final class DesktopCaptureProcess: @unchecked Sendable {
     enum Action: String, Sendable {
-        case captureStart, captureStatus, captureStop
+        case captureStart, captureStatus, captureStop, history, message
+
+        var readsProject: Bool { self == .history || self == .message }
     }
 
     struct Bootstrap: Encodable, Sendable {
@@ -47,6 +49,7 @@ final class DesktopCaptureProcess: @unchecked Sendable {
     enum Result: Sendable {
         case running(DesktopCaptureStatus)
         case stopped(DesktopCaptureStatus, stamp: String)
+        case projectRead(Data)
         case failure(String, alive: Bool)
     }
 
@@ -63,6 +66,8 @@ final class DesktopCaptureProcess: @unchecked Sendable {
     }
 
     private static let frameLimit = 8192
+    private static let projectReplyLimit = 512 * 1024
+    private static let readErrors: Set<String> = ["busy", "invalid_request", "not_found", "project_read_failed"]
     private static let startupErrors: Set<String> = [
         "capture_unavailable", "capture_start_failed", "project_busy", "project_changed",
         "unlock_failed", "encryption_unavailable", "invalid_request",
@@ -83,9 +88,9 @@ final class DesktopCaptureProcess: @unchecked Sendable {
         self.bindHost = bindHost
     }
 
-    func exchange(_ action: Action, bootstrap: Bootstrap? = nil) async -> Result {
+    func exchange(_ action: Action, bootstrap: Bootstrap? = nil, read: Data? = nil) async -> Result {
         await withCheckedContinuation { continuation in
-            queue.async { continuation.resume(returning: self.exchangeFrame(action, bootstrap: bootstrap)) }
+            queue.async { continuation.resume(returning: self.exchangeFrame(action, bootstrap: bootstrap, read: read)) }
         }
     }
 
@@ -127,14 +132,17 @@ final class DesktopCaptureProcess: @unchecked Sendable {
         reader = outputReader
     }
 
-    private func exchangeFrame(_ action: Action, bootstrap: Bootstrap?) -> Result {
+    private func exchangeFrame(_ action: Action, bootstrap: Bootstrap?, read: Data?) -> Result {
         guard !isClosing else { return uncertain() }
         let deadline = DispatchTime.now() + .seconds(8)
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = .withoutEscapingSlashes
             var frame: Data
-            if let bootstrap {
+            if action.readsProject {
+                guard let read else { return .failure("invalid_request", alive: process?.isRunning == true) }
+                frame = read
+            } else if let bootstrap {
                 frame = try encoder.encode(bootstrap)
             } else {
                 frame = try encoder.encode(["action": action.rawValue])
@@ -142,16 +150,30 @@ final class DesktopCaptureProcess: @unchecked Sendable {
             frame.append(10)
             defer { frame.resetBytes(in: frame.startIndex..<frame.endIndex) }
             guard frame.count <= Self.frameLimit else {
-                return .failure("invalid_request", alive: false)
+                return .failure("invalid_request", alive: process?.isRunning == true)
             }
             if action == .captureStart {
                 guard bootstrap != nil, process == nil else { return uncertain() }
                 try start()
             }
+            let replyLimit = action.readsProject ? Self.projectReplyLimit : Self.frameLimit
             guard process?.isRunning == true, let writer, let reader,
                   writeFrame(frame, fd: writer.fileDescriptor, deadline: deadline),
-                  let data = readFrame(fd: reader.fileDescriptor, deadline: deadline),
+                  let data = readFrame(fd: reader.fileDescriptor, limit: replyLimit, deadline: deadline),
                   let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return uncertain() }
+            if action.readsProject {
+                guard !isClosing else { return uncertain() }
+                if reply.ok, process?.isRunning == true { return .projectRead(data) }
+                if !reply.ok, let error = reply.error {
+                    if error == "project_changed" {
+                        return .failure(error, alive: finish().alive)
+                    }
+                    if Self.readErrors.contains(error), process?.isRunning == true {
+                        return .failure(error, alive: true)
+                    }
+                }
+                return uncertain()
+            }
             if !reply.ok {
                 if action == .captureStop, reply.error == "capture_stop_failed", process?.isRunning == true {
                     return .failure("capture_stop_failed", alive: true)
@@ -209,7 +231,11 @@ final class DesktopCaptureProcess: @unchecked Sendable {
     }
 
     private func waitForExit(_ process: Process, until deadline: DispatchTime) {
+        // A live reply can be larger than the pipe. Let the child finish sending
+        // it, see stdin close and checkpoint its accepted writes.
+        var discarded = [UInt8](repeating: 0, count: Self.frameLimit)
         while process.isRunning && DispatchTime.now() < deadline {
+            if let reader, read(reader.fileDescriptor, &discarded, Self.frameLimit) > 0 { continue }
             Thread.sleep(forTimeInterval: 0.01)
         }
     }
@@ -242,11 +268,11 @@ final class DesktopCaptureProcess: @unchecked Sendable {
         }
     }
 
-    private func readFrame(fd: Int32, deadline: DispatchTime) -> Data? {
+    private func readFrame(fd: Int32, limit: Int, deadline: DispatchTime) -> Data? {
         var frame = Data()
         var buffer = [UInt8](repeating: 0, count: 1024)
-        while frame.count < Self.frameLimit && ready(fd, event: Int16(POLLIN), deadline: deadline) {
-            let count = read(fd, &buffer, min(buffer.count, Self.frameLimit - frame.count))
+        while frame.count < limit && ready(fd, event: Int16(POLLIN), deadline: deadline) {
+            let count = read(fd, &buffer, min(buffer.count, limit - frame.count))
             if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
             guard count > 0 else { return nil }
             let chunk = buffer.prefix(count)

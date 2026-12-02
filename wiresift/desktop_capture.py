@@ -1,12 +1,13 @@
 """Own one Rust loopback HTTP capture for a desktop window over private stdio."""
 
+from functools import partial
 import json
 from pathlib import Path
 import sys
 from time import monotonic, sleep
 
 from .capture import CaptureSession
-from .desktop_project import _passphrase
+from .desktop_project import _history, _history_request, _id, _passphrase, _reply_frame, _selected_exchange
 from .native_proxy import NativeProxyUnavailable
 from .project import (
     ENCRYPTED_PROJECT_SUFFIX, PROJECT_ERRORS, ProjectBusyError, ProjectChangedError,
@@ -31,7 +32,7 @@ def _read_frame() -> dict | None:
 
 
 def _reply(**fields) -> None:
-    sys.stdout.buffer.write(json.dumps(fields, separators=(",", ":")).encode("utf-8") + b"\n")
+    sys.stdout.buffer.write(_reply_frame(fields))
     sys.stdout.buffer.flush()
 
 
@@ -102,7 +103,7 @@ def main() -> None:
         actual_port = session.start()
         address = f"[{host}]:{actual_port}" if host == "::1" else f"{host}:{actual_port}"
         _reply(ok=True, capture=_status(session, address))
-        _serve_running(session, address)
+        _serve_running(session, address, path)
     except NativeProxyUnavailable:
         _error("capture_unavailable")
     except ProjectBusyError:
@@ -122,7 +123,29 @@ def main() -> None:
             _stop(session)
 
 
-def _serve_running(session: CaptureSession, address: str) -> None:
+def _read_capture_project(session: CaptureSession, path: Path, command: dict) -> dict:
+    try:
+        if command["action"] == "history" and command.keys() <= {"action", "query", "before"}:
+            query, before = _history_request(command)
+            operation = partial(_history, path=path, query=query, before=before)
+        elif command["action"] == "message" and command.keys() == {"action", "id"}:
+            operation = partial(_selected_exchange, exchange_id=_id(command["id"]))
+        else:
+            raise ValueError("Invalid capture history request")
+    except ValueError:
+        return {"ok": False, "error": "invalid_request"}
+
+    try:
+        return session.read_project_snapshot(operation)
+    except ProjectChangedError:
+        return {"ok": False, "error": "project_changed"}
+    except ProjectBusyError:
+        return {"ok": False, "error": "busy"}
+    except (*PROJECT_ERRORS, TypeError, RecursionError, OverflowError):
+        return {"ok": False, "error": "project_read_failed"}
+
+
+def _serve_running(session: CaptureSession, address: str, path: Path) -> None:
     while True:
         try:
             command = _read_frame()
@@ -133,6 +156,11 @@ def _serve_running(session: CaptureSession, address: str) -> None:
             return
         if command == {"action": "captureStatus"}:
             _reply(ok=True, capture=_status(session, address))
+        elif command.get("action") in ("history", "message"):
+            reply = _read_capture_project(session, path, command)
+            _reply(**reply)
+            if reply.get("error") == "project_changed":
+                return
         elif command == {"action": "captureStop"}:
             if _stop(session):
                 settled = session.settled_signature

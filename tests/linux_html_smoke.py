@@ -1,15 +1,18 @@
 """Exercise the GTK/WebKit workspace with disposable local projects under Xvfb."""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 import errno
+from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
 import socket
 from tempfile import TemporaryDirectory
+from threading import Thread
 from time import monotonic, sleep
+from unittest.mock import patch
 
 import gi
 
@@ -17,8 +20,10 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import GLib, Gtk, WebKit2
 
-from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
-from wiresift.linux_html import DesktopWindow
+from tests.http_fixture import (
+    REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, NumericHTTPServer, SyntheticOrigin, request_through_proxy, serve_origin,
+)
+from wiresift.linux_html import DesktopWindow, _run_capture
 from wiresift.model import Annotation, Exchange
 from wiresift.project import Project, ProjectBusyError, closed_project_signature
 
@@ -30,6 +35,41 @@ _EXCHANGE = Exchange(
 )
 _NOTE = Annotation("  Synthetic note żółć 🧪\n<review> & details  ", True)
 _PASSPHRASE = "  Synthetic unlock żółć 🧪  "
+_LARGE_REQUEST = b'{"fixture":"large-live-request","padding":"' + b"q" * 9216 + b'"}'
+_LARGE_RESPONSE = b'{"fixture":"large-live-response","padding":"' + b"r" * 9216 + b'"}'
+
+
+class _LargeCaptureOrigin(SyntheticOrigin):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        if self.path != REQUEST_PATH or length != len(_LARGE_REQUEST) or self.rfile.read(length) != _LARGE_REQUEST:
+            self.send_error(400)
+            return
+        self.send_response(201)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(_LARGE_RESPONSE)))
+        self.end_headers()
+        self.wfile.write(_LARGE_RESPONSE)
+
+
+@contextmanager
+def _serve_large_capture_origin():
+    with NumericHTTPServer(("127.0.0.1", 0), _LargeCaptureOrigin) as origin:
+        worker = Thread(target=origin.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"http://127.0.0.1:{origin.server_port}"
+        finally:
+            origin.shutdown()
+            worker.join()
+
+
+def _request_large_capture(port: int, origin: str, marker: str) -> None:
+    with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+        client.request("POST", f"{origin}{REQUEST_PATH}", _LARGE_REQUEST,
+                       {"Content-Type": "application/json", "X-Fixture": marker})
+        with client.getresponse() as response:
+            assert (response.status, response.read()) == (201, _LARGE_RESPONSE)
 
 
 def _descendants(widget):
@@ -593,7 +633,8 @@ class WorkspaceSmoke:
         address = self.js("document.querySelector('#capture-address').textContent")
         host, port = address.split(":")
         assert host == "127.0.0.1" and 1 <= int(port) <= 65535
-        assert self.js("""['#open-project', '#new-project', '#search', '#workspace-target']
+        assert self.js("""!document.querySelector('#search').disabled &&
+                       ['#open-project', '#new-project', '#workspace-target']
                        .every(selector => document.querySelector(selector).disabled)""")
         return int(port)
 
@@ -618,18 +659,85 @@ class WorkspaceSmoke:
         self.wait(closed, "released Rust listener and settled project")
 
     def verify_capture(
-        self, path: Path, expected: tuple[tuple[str, str], ...], *, password: str | None = None,
+        self, path: Path, expected: tuple[tuple[str, str, bytes, bytes], ...], *, password: str | None = None,
     ) -> str:
         with closing(Project(path, create=False, read_only=True, password=password)) as project:
             rows = project.history(REQUEST_PATH)
             assert len(rows) == len(expected)
-            for row, (origin, marker) in zip(reversed(rows), expected, strict=True):
+            for row, (origin, marker, request_body, response_body) in zip(reversed(rows), expected, strict=True):
                 assert (row.method, row.status, row.url) == ("POST", 201, origin + REQUEST_PATH)
                 exchange = project.get(row.id)
                 assert exchange is not None
-                assert exchange.request_preview == REQUEST_BODY and exchange.response_preview == RESPONSE_BODY
+                assert (exchange.request_preview, exchange.response_preview) == (request_body, response_body)
                 assert ("x-fixture", marker) in tuple((name.lower(), value) for name, value in exchange.request_headers)
         return str(rows[0].id)
+
+    def check_live_paging(self, folder: Path) -> None:
+        path = folder / "Paged capture.wiresift"
+        with closing(Project(path)) as project:
+            project.append_http_batch((_EXCHANGE,) * 51)
+
+        self.choose(path)
+        self.wait_project(path, 50)
+        with serve_origin() as origin:
+            port = self.start_capture()
+            self.click("#older")
+            self.wait_project(path, 1)
+            assert self.history_selection() == ["", "1"]
+
+            marker = "capture-while-viewing-older"
+            assert request_through_proxy(port, origin, fixture=marker) == (201, RESPONSE_BODY)
+            self.wait_saved(1)
+            self.wait_js("!document.querySelector('#show-latest-history').hidden", "latest entries available on older page")
+            assert self.history_selection() == ["", "1"]
+            self.click("#show-latest-history")
+            self.wait_project(path, 50)
+            self.wait_js(
+                "document.querySelector('#history-rows tr').dataset.rowId === '52' && "
+                "document.querySelector('#show-latest-history').hidden",
+                "latest history page displayed",
+            )
+            assert self.history_selection() == ["", "52"]
+
+            def defer_live_search(client, selection, fields):
+                if fields["action"] == "history" and fields["query"] == REQUEST_PATH:
+                    return {"ok": False, "error": "busy"}, True
+                return _run_capture(client, selection, fields)
+
+            with patch("wiresift.linux_html._run_capture", side_effect=defer_live_search):
+                self.search(REQUEST_PATH)
+                self.wait_js(
+                    """document.querySelector('#status-text').textContent ===
+                    window.wiresiftLocales[document.querySelector('#locale').value].captureSearchBusy""",
+                    "live history search is deferred",
+                )
+            assert self.history_selection() == [REQUEST_PATH, "52"]
+            self.wait_project(path, 50)
+            self.click('#history-rows tr[data-row-id="51"] .row-button')
+            self.wait_js(
+                """document.querySelector('#history-rows tr[data-selected=true]').dataset.rowId === '51' &&
+                document.querySelector('#status-text').textContent ===
+                window.wiresiftLocales[document.querySelector('#locale').value].captureSearchBusy""",
+                "deferred filter notice survives inspection of an older exchange",
+            )
+
+            def delay_stop(client, selection, fields):
+                if fields["action"] == "captureStop":
+                    sleep(0.25)
+                return _run_capture(client, selection, fields)
+
+            with patch("wiresift.linux_html._run_capture", side_effect=delay_stop):
+                self.js("""(() => {
+                    const search = document.querySelector('#search');
+                    search.value = "inventory-check";
+                    search.dispatchEvent(new Event('input'));
+                    document.querySelector('#capture-stop').click();
+                })()""")
+                self.wait_js("document.querySelector('#capture-status').dataset.state === 'stopped'", "slow Stop completed")
+            self.wait_capture_closed(path, port)
+            self.wait_project(path, 1)
+            assert self.history_selection() == ["inventory-check", "52"]
+            self.verify_capture(path, ((origin, marker, REQUEST_BODY, RESPONSE_BODY),))
 
     def run_capture(self, folder: Path) -> None:
         for password in (None, _PASSPHRASE):
@@ -645,34 +753,77 @@ class WorkspaceSmoke:
                 self.inspect(int(initial_id))
                 self.check_proxy_settings()
 
-            with serve_origin() as first, serve_origin() as second:
-                fixtures = ((first, "capture-one"), (second, "capture-two"))
+            with serve_origin() as first, _serve_large_capture_origin() as second:
+                fixtures = (
+                    (first, "capture-one", REQUEST_BODY, RESPONSE_BODY),
+                    (second, "capture-two", _LARGE_REQUEST, _LARGE_RESPONSE),
+                )
                 port = self.start_capture()
-                for count, (origin, marker) in enumerate(fixtures, start=1):
-                    assert request_through_proxy(port, origin, fixture=marker) == (201, RESPONSE_BODY)
-                    self.wait_saved(count)
-                    if not encrypted and count == 1:
-                        self.check_running_proxy_settings(port)
+                assert request_through_proxy(port, first, fixture="capture-one") == (201, RESPONSE_BODY)
+                self.wait_saved(1)
+                self.wait_project(path, 1 + int(encrypted))
+                if encrypted:
+                    assert self.history_selection() == ["inventory", initial_id]
+                else:
+                    self.check_running_proxy_settings(port)
+
+                self.search("synthetic-live-no-match")
+                self.wait_project(path, 0)
+                self.search("inventory")
+                self.wait_project(path, 1 + int(encrypted))
+                first_id = self.js("document.querySelector('#history-rows tr').dataset.rowId")
+                first_row = f'#history-rows tr[data-row-id="{first_id}"] .row-button'
+                self.click(first_row)
+                self.wait_js("document.querySelector('#request-message').textContent.includes('capture-one')",
+                             "first live request available before Stop")
+                self.js(f"document.querySelector({json.dumps(first_row)}).focus()")
+                assert self.js(f"document.activeElement.matches({json.dumps(first_row)})")
+                selection = self.history_selection()
+                assert selection == ["inventory", first_id]
+
+                _request_large_capture(port, second, "capture-two")
+                self.wait_saved(2)
+                self.wait_project(path, len(fixtures) + int(encrypted))
+                captured_id = self.js("document.querySelector('#history-rows tr').dataset.rowId")
+                assert captured_id != first_id
+                assert self.history_selection() == selection
+                assert self.js(f"document.activeElement.matches({json.dumps(first_row)})")
+                assert self.js("document.querySelector('#request-message').textContent.includes('capture-one')")
+
+                row = f'#history-rows tr[data-row-id="{captured_id}"] .row-button'
+                self.click(row)
+                large_exchange = """document.querySelector('#request-message').textContent.includes('capture-two') &&
+                    document.querySelector('#request-message').textContent.includes('large-live-request') &&
+                    document.querySelector('#response-message').textContent.includes('large-live-response') &&
+                    !document.querySelector('#request-notice').hidden &&
+                    !document.querySelector('#response-notice').hidden"""
+                self.wait_js(f"document.querySelector('#capture-status').dataset.state === 'running' && {large_exchange}",
+                             "large request and response shown while the listener is still running")
+                assert self.history_selection() == ["inventory", captured_id]
+                assert self.js("""document.querySelector('#annotation-note').readOnly &&
+                               document.querySelector('#annotation-bookmarked').disabled &&
+                               document.querySelector('#annotation-save').disabled""")
+
                 self.click("#capture-stop")
                 self.wait_js("document.querySelector('#capture-status').dataset.state === 'stopped'", "capture stopped")
                 self.wait_capture_closed(path, port)
                 self.wait_project(path, len(fixtures) + int(encrypted))
-                if initial_id is not None:
-                    assert self.js("document.querySelector('#search').value") == "inventory"
-                    assert self.js("document.querySelector('#history-rows tr[data-selected=true]').dataset.rowId") == initial_id
-                captured_id = self.verify_capture(path, fixtures, password=password)
-                row = f'#history-rows tr[data-row-id="{captured_id}"] .row-button'
-                self.click(row)
-                self.wait_js("document.querySelector('#request-message').textContent.includes('capture-two')",
-                             "captured request headers shown in WebKit")
+                self.wait_js("""['#new-project', '#open-project', '#workspace-target', '#annotation-bookmarked'].every(
+                             selector => !document.querySelector(selector).disabled) &&
+                             !document.querySelector('#annotation-note').readOnly""", "closed project controls")
+                assert self.history_selection() == ["inventory", captured_id]
+                self.wait_js(large_exchange, "selected live exchange retained in the closed project")
+                assert self.verify_capture(path, fixtures, password=password) == captured_id
                 if encrypted:
-                    assert RESPONSE_BODY not in path.read_bytes()
+                    data = path.read_bytes()
+                    assert RESPONSE_BODY not in data and b"large-live-response" not in data
 
             self.choose(path, passphrase=password)
             self.wait_project(path, len(fixtures) + int(encrypted))
             self.click(row)
-            self.wait_js("document.querySelector('#request-message').textContent.includes('capture-two')",
-                         "the captured request is present after a fresh project open")
+            self.wait_js(large_exchange, "the captured exchange is present after a fresh project open")
+
+        self.check_live_paging(folder)
 
         shutdown = folder / "Close while capturing.wiresift"
         self.choose(shutdown, create=True)
@@ -684,7 +835,7 @@ class WorkspaceSmoke:
             self.wait_saved(1)
             self.desktop.window.close()
             self.wait_capture_closed(shutdown, port)
-            self.verify_capture(shutdown, ((origin, marker),))
+            self.verify_capture(shutdown, ((origin, marker, REQUEST_BODY, RESPONSE_BODY),))
 
 
 def main() -> None:
@@ -725,7 +876,7 @@ def main() -> None:
             raise failures[0]
     print("GTK/WebKit created a project and verified annotations and read-only comparison in plain and encrypted fixtures.")
     if args.capture:
-        print("GTK/WebKit recorded real loopback requests to plain and encrypted projects, reopened them, and released capture on close.")
+        print("GTK/WebKit inspected live loopback exchanges in plain and encrypted projects, reopened them, and released capture on close.")
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from .linux_capture import CaptureClient
+from .linux_capture import LIVE_READ_ACTIONS, CaptureClient
 from .linux_project_dialogs import passphrase_dialog, project_dialog, valid_passphrase
 from .project import ENCRYPTED_PROJECT_SUFFIX, valid_annotation_note
 
@@ -25,11 +25,13 @@ _POLICY = (
     "connect-src 'none'; worker-src 'none'; object-src 'none'; img-src 'none'"
 )
 _PROJECT_ACTIONS = {"open", "create"}
-_CAPTURE_ACTIONS = {"captureStart", "captureStatus", "captureStop"}
+_RUNNING_CAPTURE_CONTROLS = {"captureStatus", "captureStop"}
+_CAPTURE_ACTIONS = {"captureStart", *_RUNNING_CAPTURE_CONTROLS}
 _CAPTURE_ERRORS = {
     "capture_unavailable", "capture_start_failed", "capture_stop_failed", "capture_unconfirmed",
     "project_busy", "project_changed", "unlock_failed", "encryption_unavailable", "invalid_request",
 }
+_CAPTURE_READ_ERRORS = {"busy", "invalid_request", "not_found", "project_read_failed", "project_changed"}
 _REQUEST_KEYS = {
     "open": {"action", "locale"}, "create": {"action", "locale"},
     "history": {"action", "query", "before"}, "resources": {"action", "before"},
@@ -224,6 +226,22 @@ def _verify_capture(result: dict, action: str) -> dict:
     return {"ok": True, "capture": capture}
 
 
+def _verify_capture_read(result: dict, fields: dict) -> dict:
+    if not result["ok"]:
+        code = result.get("error")
+        return _failure(code if isinstance(code, str) and code in _CAPTURE_READ_ERRORS else "capture_unconfirmed")
+    if fields["action"] == "history":
+        if (result.keys() != {"ok", "project", "rows", "nextBefore"}
+                or not isinstance(result["project"], str) or not isinstance(result["rows"], list)
+                or (result["nextBefore"] is not None and not _valid_identifier(result["nextBefore"]))):
+            return _failure("capture_unconfirmed")
+    elif (result.keys() != {"ok", "id", "method", "url", "status", "request", "response", "annotation"}
+            or result["id"] != fields["id"] or not isinstance(result["request"], dict)
+            or not isinstance(result["response"], dict)):
+        return _failure("capture_unconfirmed")
+    return result
+
+
 def _run_capture(client: CaptureClient, selection: _Selection, fields: dict) -> tuple[dict, bool]:
     action = fields["action"]
     payload = dict(fields)
@@ -231,11 +249,17 @@ def _run_capture(client: CaptureClient, selection: _Selection, fields: dict) -> 
         payload.update(_projectPath=str(selection.path), _projectStamp=selection.stamp)
         if selection.passphrase is not None:
             payload["_passphrase"] = selection.passphrase
+    read_action = action in LIVE_READ_ACTIONS
     try:
-        result = _verify_capture(client.exchange(payload), action)
+        reply = client.exchange(payload)
+        result = _verify_capture_read(reply, fields) if read_action else _verify_capture(reply, action)
     except (OSError, ValueError, RecursionError):
         result = _failure("capture_unconfirmed")
-    keep = (result.get("error") == "capture_stop_failed" or result.get("capture", {}).get("state") == "running")
+    error = result.get("error")
+    keep = (
+        error == "capture_stop_failed" or result.get("capture", {}).get("state") == "running"
+        or (read_action and error not in {"project_changed", "capture_unconfirmed"})
+    )
     if keep and client.alive:
         return result, True
     orderly = client.close()
@@ -427,7 +451,8 @@ class DesktopWindow:
             self._send_reply(context, reply, _failure("invalid_request"))
         elif self._pending is not None:
             self._send_reply(context, reply, _failure("busy"))
-        elif self._capture is not None and fields["action"] not in {"captureStatus", "captureStop"}:
+        elif (self._capture is not None and fields["action"] not in _RUNNING_CAPTURE_CONTROLS
+              and (self._selected is None or fields["action"] not in LIVE_READ_ACTIONS)):
             self._send_reply(context, reply, _failure("capture_unconfirmed" if self._selected is None else "project_busy"))
         elif fields["action"] not in _PROJECT_ACTIONS and self._selected is None and self._capture is None:
             self._send_reply(context, reply, _failure("no_project"))
@@ -435,7 +460,7 @@ class DesktopWindow:
             self._pending = _Request(fields, context, reply.ref())
             if self._pending.action in _PROJECT_ACTIONS:
                 self._choose_project()
-            elif self._pending.action in _CAPTURE_ACTIONS:
+            elif self._pending.action in _CAPTURE_ACTIONS or self._capture is not None:
                 self._start_capture_worker(self._selected)
             else:
                 self._start_worker(self._selected)

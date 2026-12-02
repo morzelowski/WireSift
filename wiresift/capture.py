@@ -5,7 +5,8 @@ from __future__ import annotations
 import queue
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +20,8 @@ HTTP_BATCH_LIMIT = 32
 HTTP_BATCH_WAIT = 0.003
 HTTP_LISTENER_LIMIT = 8
 HTTP_LISTENER_ORIGIN_LIMIT = 128
+_PROJECT_READ_WAIT = 0.25
+_PROJECT_QUERY_BUDGET = 0.05
 
 
 def _validate_port(port: int) -> None:
@@ -53,6 +56,13 @@ class CaptureStatus:
     write_failures: int = 0
 
 
+@dataclass(frozen=True)
+class _ProjectRead:
+    operation: Callable[[Project], dict]
+    deadline: float
+    result: Future[dict]
+
+
 class CaptureSession:
     def __init__(
         self, path: Path, target: str | None, *, relay: bool = False,
@@ -64,6 +74,9 @@ class CaptureSession:
         self._path = path
         self._password = password
         self._project_signature = project_signature
+        self._project_reads: queue.Queue[_ProjectRead] | None = (
+            queue.Queue(maxsize=1) if project_signature is not None else None
+        )
         self._writer_ready = threading.Event()
         self._writer_start_error: Exception | None = None
         self._settled_signature: tuple[int, int, int, int, int] | None = None
@@ -228,6 +241,22 @@ class CaptureSession:
                 write_failures=self._failed,
             )
 
+    def read_project_snapshot(self, operation: Callable[[Project], dict]) -> dict:
+        """Run one read on the writer thread between committed batches."""
+        reads = self._project_reads
+        if reads is None or not self._ports or self._stopping or self._drained.is_set():
+            raise ProjectBusyError("Capture history is unavailable")
+        result: Future[dict] = Future()
+        try:
+            reads.put_nowait(_ProjectRead(operation, time.monotonic() + _PROJECT_READ_WAIT, result))
+        except queue.Full:
+            raise ProjectBusyError("A capture history read is already queued") from None
+        try:
+            return result.result(timeout=_PROJECT_READ_WAIT)
+        except TimeoutError:
+            result.cancel()
+            raise ProjectBusyError("Capture history read timed out") from None
+
     def _record(self, exchange: Exchange | RelayConnection) -> None:
         if self._discard_records:
             return
@@ -292,6 +321,29 @@ class CaptureSession:
             batch.append(exchange)
         return batch
 
+    def _serve_project_read(self, project: Project) -> None:
+        reads = self._project_reads
+        if reads is None or self._stopping or self._pending.qsize() >= HTTP_BATCH_LIMIT:
+            return
+        try:
+            request = reads.get_nowait()
+        except queue.Empty:
+            return
+        if not request.result.set_running_or_notify_cancel():
+            return
+        deadline = min(request.deadline, time.monotonic() + _PROJECT_QUERY_BUDGET)
+
+        def interrupted() -> bool:
+            return self._stopping or time.monotonic() >= deadline or self._pending.qsize() >= HTTP_BATCH_LIMIT
+
+        try:
+            with project.capture_snapshot(interrupted):
+                result = request.operation(project)
+        except Exception as error:
+            request.result.set_exception(error)
+        else:
+            request.result.set_result(result)
+
     def _write(self) -> None:
         project = None
         try:
@@ -310,6 +362,8 @@ class CaptureSession:
                 self._password = None
                 self._writer_ready.set()
             while not self._finished.is_set() or not self._pending.empty():
+                if self._project_reads is not None and project is not None:
+                    self._serve_project_read(project)
                 try:
                     exchange = self._pending.get(timeout=0.1)
                 except queue.Empty:

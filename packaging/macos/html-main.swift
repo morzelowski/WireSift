@@ -660,7 +660,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             return (failure("invalid_request"), nil)
         }
         guard !terminating, !recoveringRenderer, command == nil, !picking, !captureBusy else { return (failure("busy"), nil) }
-        if let action = request.action.captureAction {
+        if let action = request.action.captureAction, !action.readsProject || capture != nil {
             return (await handleCapture(request, action: action), nil)
         }
         if let owned = capture, project == nil, request.action.selectsProject {
@@ -713,8 +713,16 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             if !ended.alive { capture = nil }
             return failure("capture_unconfirmed")
         }
+        let read: Data?
+        if action.readsProject {
+            guard captureStatus.state == "running" else { return failure("capture_unconfirmed") }
+            guard let data = try? request.commandData(passphrase: nil) else { return failure("invalid_request") }
+            read = data
+        } else {
+            read = nil
+        }
         let generation = rendererGeneration
-        let result = await child.exchange(action, bootstrap: bootstrap)
+        let result = await child.exchange(action, bootstrap: bootstrap, read: read)
         guard !terminating, generation == rendererGeneration else { return failure("capture_unconfirmed") }
         switch result {
         case let .running(status):
@@ -723,6 +731,16 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, WKNavig
             capture = nil
             captureStatus = status
             project = SelectedProject(url: currentProject.url, stamp: stamp, passphrase: currentProject.passphrase)
+        case let .projectRead(data):
+            guard let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                return failure("project_read_failed")
+            }
+            let expected: Set<String> = action == .history ? ["ok", "project", "rows", "nextBefore"]
+                : ["ok", "id", "method", "url", "status", "request", "response", "annotation"]
+            guard Set(reply.keys) == expected, action != .message || (reply["id"] as? String) == request.id else {
+                return failure("project_read_failed")
+            }
+            return reply
         case let .failure(error, alive):
             if !alive { capture = nil }
             if error == "project_changed" || error == "capture_unconfirmed" {

@@ -48,6 +48,15 @@ def _id(value: object) -> int:
     return parsed
 
 
+def _history_request(command: dict) -> tuple[str, int | None]:
+    query = command.get("query", "")
+    cursor = command.get("before")
+    if not isinstance(query, str) or len(query) > _QUERY_LIMIT or "\0" in query:
+        raise ValueError("Invalid history search")
+    query.encode("utf-8")
+    return query, None if cursor is None else _id(cursor)
+
+
 def _count(value: object) -> int | None:
     return value if type(value) is int and 0 <= value <= _JS_INTEGER_MAX else None
 
@@ -159,14 +168,12 @@ def read_project(path: Path, command: object, *, expected_stamp: str | None = No
     if not isinstance(command, dict):
         return {"ok": False, "error": "invalid_request"}
     action = command.get("action")
-    query = command.get("query", "")
-    cursor = command.get("before")
-    if action not in ("open", "history", "resources", "message") or not isinstance(query, str) or len(query) > _QUERY_LIMIT:
+    if action not in ("open", "history", "resources", "message"):
         return {"ok": False, "error": "invalid_request"}
     if action == "resources" and not command.keys() <= {"action", "before", "_passphrase"}:
         return {"ok": False, "error": "invalid_request"}
     try:
-        before = None if cursor is None else _id(cursor)
+        query, before = _history_request(command)
         exchange_id = _id(command.get("id")) if action == "message" else None
     except ValueError:
         return {"ok": False, "error": "invalid_request"}
@@ -292,6 +299,13 @@ def _encode_reply(reply: dict) -> bytes:
     return json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+def _reply_frame(reply: dict) -> bytes:
+    data = _encode_reply(reply)
+    if len(data) + 1 > _REPLY_BYTES:
+        data = b'{"ok":false,"error":"project_read_failed"}'
+    return data + b"\n"
+
+
 def main() -> None:
     reply = {"ok": False, "error": "invalid_request"}
     modes = ("--desktop-project-read", "--desktop-project-create", "--desktop-project-annotate")
@@ -316,10 +330,7 @@ def main() -> None:
                     if is_open == (len(sys.argv) == 3):
                         stamp = sys.argv[3] if len(sys.argv) == 4 else None
                         reply = read_project(Path(sys.argv[2]), command, expected_stamp=stamp)
-    data = _encode_reply(reply)
-    if len(data) + 1 > _REPLY_BYTES:
-        data = b'{"ok":false,"error":"project_read_failed"}'
-    sys.stdout.buffer.write(data + b"\n")
+    sys.stdout.buffer.write(_reply_frame(reply))
 
 
 if __name__ == "__main__":

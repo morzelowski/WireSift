@@ -3,8 +3,8 @@ import os
 import re
 import sqlite3
 import stat
-from collections.abc import Sequence
-from contextlib import closing
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import closing, contextmanager
 from ipaddress import ip_address
 from itertools import chain
 from pathlib import Path
@@ -35,7 +35,7 @@ _PREVIEW_METHOD_CHARS = 256
 _PREVIEW_URL_CHARS = 8192
 _PREVIEW_HEADER_BYTES = 512 * 1024
 _PREVIEW_BODY_BYTES = 16 * 1024
-_IMMUTABLE_LENGTH_LIMIT = 2 * 1024 * 1024
+_PREVIEW_LENGTH_LIMIT = 2 * 1024 * 1024
 _HTTP_ENDPOINT_MAX_CHARS = 47  # A bracketed IPv6 address and port.
 _ANNOTATION_BOOKMARK_CHECK = "bookmarked IN (0, 1)"
 _ANNOTATION_INDEX_WHERE = "bookmarked = 1"
@@ -182,7 +182,7 @@ class Project:
         self._capture_target = (path, capture_signature[:2]) if capture_signature is not None else None
         backend, phrase = _project_backend(path, password)
         self.encrypted = phrase is not None
-        self._immutable_cipher = read_only and self.encrypted
+        self._bounded_cipher = self.encrypted and (read_only or self._capture_target is not None)
 
         created = False
         if create:
@@ -211,8 +211,8 @@ class Project:
             self._db.execute("PRAGMA trusted_schema = OFF")
             self._db.execute("PRAGMA foreign_keys = ON")
             if read_only:
-                if not self._immutable_cipher:
-                    self._db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _IMMUTABLE_LENGTH_LIMIT)
+                if not self._bounded_cipher:
+                    self._db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _PREVIEW_LENGTH_LIMIT)
                 self._db.execute("PRAGMA query_only = ON")
                 if _project_version(self._db) != SCHEMA_VERSION:
                     raise ProjectFormatError("Open this project in the desktop workspace to update it")
@@ -228,6 +228,7 @@ class Project:
                         raise ProjectFormatError("Open this project in the desktop workspace to update it")
                     self._open_existing()
                     _validate_stored_table(self._db, "exchanges", "id", _EXCHANGE_COLUMN_NAMES)
+                    _validate_stored_table(self._db, "exchange_annotations", "exchange_id", ("note", "bookmarked"))
                     if self._db.execute(
                         "SELECT 1 FROM main.sqlite_schema WHERE type = 'trigger' AND tbl_name = 'exchanges' LIMIT 1"
                     ).fetchone() is not None:
@@ -422,10 +423,40 @@ class Project:
         if self._capture_target is None:
             raise ProjectFormatError("An approved capture writer is required")
         path, identity = self._capture_target
-        current = _project_signature(path, follow_symlinks=False)
+        try:
+            current = _project_signature(path, follow_symlinks=False)
+        except (FileNotFoundError, ProjectFormatError):
+            raise ProjectChangedError("The selected project moved during capture") from None
         if current[:2] != identity:
             raise ProjectChangedError("The selected project changed during capture")
         return current
+
+    @contextmanager
+    def capture_snapshot(self, interrupted: Callable[[], bool]) -> Iterator[None]:
+        """Read committed rows on the verified writer without releasing its lock."""
+        self._capture_identity()
+        if interrupted():
+            raise ProjectBusyError("Capture history read did not start")
+
+        previous_limit = None
+        self._db.execute("PRAGMA query_only = ON")
+        try:
+            if not self.encrypted:
+                previous_limit = self._db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _PREVIEW_LENGTH_LIMIT)
+            self._db.set_progress_handler(interrupted, 1000)
+            yield
+            if interrupted():
+                raise ProjectBusyError("Capture history read was interrupted")
+        except PROJECT_ERRORS as error:
+            if _sqlite_primary_error(error) == sqlite3.SQLITE_INTERRUPT:
+                raise ProjectBusyError("Capture history read was interrupted") from None
+            raise
+        finally:
+            self._db.set_progress_handler(None, 0)
+            if previous_limit is not None:
+                self._db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, previous_limit)
+            self._db.execute("PRAGMA query_only = OFF")
+            self._capture_identity()
 
     def settle_capture(self) -> tuple[int, int, int, int, int]:
         """Checkpoint the accepted exchanges while the capture writer still holds its lock."""
@@ -532,7 +563,7 @@ class Project:
         required = ["a.bookmarked = 1"] if bookmarked_only else []
         started, method, url = "e.started_ns", "e.method", "e.url"
         status, duration, bookmarked = "e.status", "e.duration_ns", "COALESCE(a.bookmarked, 0)"
-        if self._immutable_cipher:
+        if self._bounded_cipher:
             method = f"COALESCE({self._cipher_value(method, 'text', 4 * _PREVIEW_METHOD_CHARS)}, '')"
             url = f"COALESCE({self._cipher_value(url, 'text', 4 * _PREVIEW_URL_CHARS)}, '')"
             started, status, duration = (self._cipher_value(column, "integer") for column in (started, status, duration))
@@ -580,7 +611,7 @@ class Project:
 
     def _byte_length(self, column: str) -> str:
         # SQLCipher's pinned SQLite can measure a column without loading overflow text/blob pages.
-        return f"octet_length({column})" if self._immutable_cipher else f"length(CAST({column} AS BLOB))"
+        return f"octet_length({column})" if self._bounded_cipher else f"length(CAST({column} AS BLOB))"
 
     def _cipher_value(self, column: str, kind: str, limit: int | None = None) -> str:
         size = f" AND {self._byte_length(column)} <= {limit}" if limit is not None else ""
@@ -722,12 +753,12 @@ class Project:
         request_bytes, response_bytes = "request_bytes", "response_bytes"
         summary_omitted = ""
         has_tls = "tls_protocol <> '' AND tls_cipher <> '' AND tls_peer_sha256 <> ''"
-        if self._immutable_cipher:
+        if self._bounded_cipher:
             method = self._cipher_value(method, "text", 4 * _PREVIEW_METHOD_CHARS)
             url = self._cipher_value(url, "text", 4 * _PREVIEW_URL_CHARS)
             summary_omitted = f"{method} IS NULL OR {url} IS NULL OR "
             status = self._cipher_value(status, "integer")
-            request, response = (self._cipher_value(column, "blob", _IMMUTABLE_LENGTH_LIMIT)
+            request, response = (self._cipher_value(column, "blob", _PREVIEW_LENGTH_LIMIT)
                                  for column in (request, response))
             request_bytes, response_bytes = (f"COALESCE({self._cipher_value(column, 'integer')}, 0)"
                                              for column in (request_bytes, response_bytes))
@@ -1000,7 +1031,7 @@ def save_closed_annotation(
             if phrase is not None:
                 _configure_project_encryption(db, backend, phrase, created=False, annotation_write=True)
             else:
-                db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _IMMUTABLE_LENGTH_LIMIT)
+                db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _PREVIEW_LENGTH_LIMIT)
             db.row_factory = backend.Row
             db.execute("PRAGMA trusted_schema = OFF")
             db.execute("PRAGMA foreign_keys = ON")

@@ -71,9 +71,9 @@ enum CaptureSmoke {
                 search.value === 'inventory' && rows().length === 1 && selected() === '1')) return null;
             start.click();
             if (!await wait(() => state() === 'running' || state() === 'error') || state() !== 'running') return null;
-            if (!['#open-project', '#new-project', '#search', '#workspace-target'].every(
+            if (!['#open-project', '#new-project', '#workspace-target'].every(
                 (selector) => find(selector)?.disabled
-            ) || rows().length !== 1) return null;
+            ) || search.disabled || rows().length !== 1) return null;
             return find('#capture-address')?.textContent;
             """, arguments: [:], in: nil, in: .page) { result in
             guard let address = (try? result.get()) as? String,
@@ -99,31 +99,52 @@ enum CaptureSmoke {
         webView.callAsyncJavaScript(helpers + "\n" + """
             const locale = find('#locale').value;
             const copy = window.wiresiftLocales[locale].captureCounts;
-            const expected = copy.replace('{saved}', expectedCaptures).replace('{skipped}', '0').replace('{failed}', '0');
-            if (!await wait(() => state() === 'running' && find('#capture-counts').textContent === expected) ||
-                rows().length !== 1 || selected() !== '1') return false;
-            if (closeAfterCapture) return true;
-            const stop = find('#capture-stop');
-            if (!stop || stop.disabled) return false;
-            stop.click();
-            if (!await wait(() => state() === 'stopped' && rows().length === expectedCaptures + 1 &&
-                 selected() === '1' && find('#search').value === 'inventory' && !find('#open-project').disabled)) return false;
+            const expected = copy.replace('{saved}', expectedMarkers.length).replace('{skipped}', '0').replace('{failed}', '0');
+            const historyReady = () => rows().length === expectedMarkers.length + 1;
+            const search = find('#search');
+            if (!await wait(() => state() === 'running' && find('#capture-counts').textContent === expected &&
+                 historyReady()) || selected() !== '1' || search.value !== 'inventory') return false;
+
+            const filter = (value) => {
+                search.value = value;
+                search.dispatchEvent(new Event('input', { bubbles: true }));
+                search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+            };
+            filter('health-check');
+            if (!await wait(() => rows().length === 1 && selected() === '2')) return false;
+            filter('inventory');
+            if (!await wait(historyReady)) return false;
+
             const markers = new Set();
             for (const row of rows().filter(row => row.dataset.rowId !== '1')) {
-                row.querySelector('.row-button').click();
-                if (!await wait(() => selected() === row.dataset.rowId &&
-                    find('#response-message').textContent.includes('wire-check-response'))) return false;
-                const marker = ['capture-one', 'capture-two'].find(
-                    (value) => find('#request-message').textContent.includes(value)
-                );
-                if (!marker) return false;
+                const button = row.querySelector('.row-button');
+                if (!button || button.disabled) return false;
+                button.click();
+                let marker;
+                if (!await wait(() => {
+                    marker = expectedMarkers.find(value => find('#request-message').textContent.includes(value));
+                    return marker && selected() === row.dataset.rowId &&
+                        find('#response-message').textContent.includes('wire-check-response');
+                })) return false;
                 markers.add(marker);
             }
-            return markers.size === expectedCaptures;
-            """, arguments: ["expectedCaptures": closing ? 1 : 2, "closeAfterCapture": closing],
+            if (state() !== 'running' || markers.size !== expectedMarkers.length) return false;
+            if (closeAfterCapture) return true;
+            const selectionBeforeStop = selected();
+            const stop = find('#capture-stop');
+            if (!stop || stop.disabled) return false;
+            const projectStatus = window.wiresiftLocales[locale].selectedProject.replace(
+                '{project}', find('#project-name').textContent
+            );
+            stop.click();
+            return await wait(() => state() === 'stopped' && historyReady() &&
+                selected() === selectionBeforeStop && search.value === 'inventory' && !find('#open-project').disabled &&
+                find('#status-text').textContent === projectStatus);
+            """, arguments: ["expectedMarkers": closing ? ["capture-before-window-close"] : ["capture-one", "capture-two"],
+                             "closeAfterCapture": closing],
             in: nil, in: .page) { result in
             guard (try? result.get()) as? Bool == true else {
-                fail("waiting for capture counts or refreshed history", finish: finish)
+                fail("checking live history and capture shutdown", finish: finish)
                 return
             }
             if closing { closeWindow() }
