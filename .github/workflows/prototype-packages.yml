@@ -15,6 +15,7 @@ on:
       - 'tests/installed_windows_compare_smoke.py'
       - 'tests/mcp_sdk_smoke.py'
       - 'tests/mcp_windows_installed_smoke.py'
+      - 'tests/mcp_windows_html_installed_smoke.py'
       - 'tests/project_copy_fixture.py'
       - 'tests/test_project_copy.py'
       - 'tests/test_project_encryption.py'
@@ -175,12 +176,14 @@ jobs:
           }
           $setup = Start-Process -FilePath $bootstrap -ArgumentList '/silent', '/install' -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "WebView2 Evergreen installer exit code $($setup.ExitCode)." }
-      - name: Install, exercise and remove the Windows HTML workspace alongside the existing desktop
+      - name: Verify the installed Windows HTML workspace and native MCP alongside the existing desktop
         shell: pwsh
         run: |
           $testRuntime = Join-Path $env:RUNNER_TEMP 'wiresift-sqlcipher-desktop'
           $env:PYTHONPATH = $testRuntime
+          $mcpClient = Join-Path $env:RUNNER_TEMP 'wiresift-mcp-windows-sdk/Scripts/python.exe'
           ./packaging/windows/smoke-html.ps1 -Installer dist/windows-html/WireSift-HTML-Setup-0.1.5-windows-x64.exe `
+            -McpSdkPython $mcpClient `
             -LegacyInstaller dist/windows/WireSift-Setup-0.1.0-prototype1-windows-x64.exe
       - uses: actions/upload-artifact@v4
         with:

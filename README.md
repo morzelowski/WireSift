@@ -16,7 +16,7 @@ Open an existing project directly with `python3 -m wiresift path/to/project.wire
 
 ## HTML desktop preview
 
-The Apple Silicon, Linux and Windows x64 previews open current `.wiresift` and `.wiresiftx` projects from the project menu next to WireSift. Choose **New project…** there to create an empty plain project. Enter encrypted project passphrases in the native unlock dialog. Use **Proxy** to search HTTP history and **Target → Site map** to browse observed origins and paths. Open **Details** beside the response to save a note and bookmark for the selected exchange. On Apple Silicon and Linux, **Proxy settings** configures the Rust local HTTP listener. Choose **Start capture** in Proxy and stop the listener to refresh the project's history. Linux uses the Rust companion package. The separate capture workspace provides the other capture modes and the Windows MCP launcher. [Apple Silicon package](packaging/macos/README.md#html-desktop-preview) · [Linux package](docs/distribution.md#html-workspace-on-linux) · [Windows package](docs/distribution.md#html-workspace-on-windows)
+The Apple Silicon, Linux and Windows x64 previews open current `.wiresift` and `.wiresiftx` projects from the project menu next to WireSift. Choose **New project…** there to create an empty plain project. Enter encrypted project passphrases in the native unlock dialog. Use **Proxy** to search HTTP history and **Target → Site map** to browse observed origins and paths. Open **Details** beside the response to save a note and bookmark for the selected exchange. On Apple Silicon and Linux, **Proxy settings** configures the Rust local HTTP listener. Choose **Start capture** in Proxy and stop the listener to refresh the project's history. Linux uses the Rust companion package. The separate capture workspace provides the other capture modes. [Apple Silicon package](packaging/macos/README.md#html-desktop-preview) · [Linux package](docs/distribution.md#html-workspace-on-linux) · [Windows package](docs/distribution.md#html-workspace-on-windows)
 
 Open **Settings → Appearance** to change the theme from either workspace. Use Escape or the back button to return to the same selection and filter. **Proxy settings** goes straight to the listener editor on hosts with local capture.
 
@@ -73,7 +73,7 @@ The HTTP view records forwarded headers and bounded body previews. A project may
 
 ## Connect a local AI client
 
-WireSift exposes redacted HTTP history to a local MCP client after you choose a project and approve access in the desktop window. The Apple Silicon and Linux HTML previews include the same read-only tool with native consent. Follow the [MCP configuration and verification guide](docs/mcp.md) for your operating system.
+WireSift exposes redacted HTTP history to a local MCP client after you choose a project and approve access in the desktop window. The standalone HTML workspace includes the same read-only tool with native consent. Installed verification of the Windows HTML launcher is pending. Follow the [MCP configuration and verification guide](docs/mcp.md) for your operating system.
 
 ## Store an encrypted project
 

@@ -170,7 +170,7 @@ class DesktopWindows:
                 return button
             return None
 
-        # The real dialog has the disposable fixture preselected through its public API.
+        # Confirm the existing selection using the real dialog's default button.
         button = self._wait(process, accept_button, "native picker confirmation button")
         self._post(dialog, pid, _COMMAND, _ACCEPT, button)
 

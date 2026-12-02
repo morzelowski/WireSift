@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)]
     [string] $Installer,
-    [string] $LegacyInstaller
+    [string] $LegacyInstaller,
+    [string] $McpSdkPython
 )
 
 $ErrorActionPreference = 'Stop'
@@ -61,11 +62,18 @@ try {
         }
     }
     $launcher = Join-Path $destination 'WireSiftHtml.exe'
+    $mcpLauncher = Join-Path $destination 'Runtime\WireSiftProject.exe'
     python -m tests.windows_html_smoke --launcher $launcher --native-accept
     if ($LASTEXITCODE -ne 0) { throw 'The installed Windows HTML workspace smoke failed.' }
+    if ($McpSdkPython) {
+        & $McpSdkPython -m tests.mcp_windows_html_installed_smoke --launcher $mcpLauncher
+        if ($LASTEXITCODE -ne 0) { throw 'The installed Windows HTML MCP consent smoke failed.' }
+    }
 
     Remove-Package $destination $htmlKey
-    if (Test-Path -LiteralPath $launcher) { throw 'The HTML preview launcher remained after uninstall.' }
+    if ((Test-Path -LiteralPath $launcher) -or (Test-Path -LiteralPath $mcpLauncher)) {
+        throw 'An HTML preview launcher remained after uninstall.'
+    }
     if ($LegacyInstaller -and (
         -not (Test-Path -LiteralPath $legacyKey) -or
         (Get-FileHash -LiteralPath $legacyDesktop).Hash -ne $legacyDesktopHash -or

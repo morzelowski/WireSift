@@ -92,12 +92,12 @@ class InstalledWindows:
         self.user.GetClassNameW(handle, buffer, len(buffer))
         return buffer.value
 
-    def window(self, title: str, class_name: str = "TkTopLevel") -> int | None:
+    def window(self, title: str, class_name: str | None = "TkTopLevel") -> int | None:
         found = []
         for handle in self._visible_windows():
             buffer = ctypes.create_unicode_buffer(256)
             self.user.GetWindowTextW(handle, buffer, len(buffer))
-            if buffer.value == title and self._class_name(handle) == class_name:
+            if buffer.value == title and (class_name is None or self._class_name(handle) == class_name):
                 found.append(handle)
         assert len(found) <= 1, f"More than one installed window matched {title}"
         return found[0] if found else None

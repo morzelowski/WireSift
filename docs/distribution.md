@@ -131,7 +131,7 @@ The prototype is a per-user installer with five language options. Verification u
 
 ### HTML workspace on Windows
 
-Install the per-user **WireSift HTML** x64 development preview alongside the capture workspace and its MCP launcher. The preview opens its bundled HTML in a WinForms window using the installed Microsoft Edge WebView2 Evergreen Runtime. The installer includes the x64 .NET runtime and the project helper. It works offline when Windows already has WebView2 Evergreen. If it is missing, install Microsoft's Evergreen Runtime first. [Microsoft WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
+Install the per-user **WireSift HTML** x64 development preview alongside the capture workspace. WireSift HTML includes its own read-only MCP launcher with native project selection, approval, and revocation. Installed MCP verification is pending. [MCP configuration](mcp.md) The preview opens its bundled HTML in a WinForms window using the installed Microsoft Edge WebView2 Evergreen Runtime. The installer includes the x64 .NET runtime and the project helper. It works offline when Windows already has WebView2 Evergreen. If it is missing, install Microsoft's Evergreen Runtime first. [Microsoft WebView2 Runtime](https://developer.microsoft.com/en-us/microsoft-edge/webview2/)
 
 Use the .NET 10.0.404 SDK alongside the existing Windows build prerequisites. Build with the checksummed SQLCipher wheel from the approved Windows runtime build for encrypted project support. [Build the SQLCipher wheel](encryption.md)
 
@@ -140,7 +140,7 @@ Use the .NET 10.0.404 SDK alongside the existing Windows build prerequisites. Bu
   -SqlcipherWheel dist/windows-sqlcipher/sqlcipher3-0.6.5-cp313-cp313-win_amd64.whl
 ```
 
-Open `dist/windows-html/WireSift-HTML-Setup-0.1.5-windows-x64.exe` and then select **WireSift HTML** in the Start menu. To exercise installation, project operations and removal in an isolated graphical Windows account, run the smoke below with the same SQLCipher runtime installed in the testing Python.
+Open `dist/windows-html/WireSift-HTML-Setup-0.1.5-windows-x64.exe` and then select **WireSift HTML** in the Start menu. To exercise installation, project operations and removal in an isolated graphical Windows account, run the smoke below with the same SQLCipher runtime installed in the testing Python. For the MCP consent checks, pass the path to a Python with the official SDK and the SQLCipher runtime via `-McpSdkPython`.
 
 ```powershell
 ./packaging/windows/smoke-html.ps1 -Installer dist/windows-html/WireSift-HTML-Setup-0.1.5-windows-x64.exe `

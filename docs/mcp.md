@@ -9,6 +9,7 @@ WireSift implements MCP revision `2026-07-28` over standard input and output. Ch
 | Ubuntu or Debian | `/usr/bin/wiresift` | `--mcp-stdio` |
 | Ubuntu or Debian HTML preview | `/usr/bin/wiresift-html` | `--mcp-stdio` |
 | Windows | `WireSiftMCP.exe` in the installed WireSift folder, normally under `%LOCALAPPDATA%\Programs\WireSift` | `--mcp-stdio` |
+| Windows HTML preview | `Runtime\WireSiftProject.exe` in the installed WireSift HTML folder, normally under `%LOCALAPPDATA%\Programs\WireSift HTML` | `--mcp-stdio` |
 | Source checkout | A Python 3.12 or later executable that includes Tk, with the checkout as the working directory | `-m wiresift --mcp-stdio` |
 
 1. Connect the client from your graphical desktop session. The client can discover `search_http_history` before you authorize project access.
@@ -32,7 +33,7 @@ python3 -m venv "$mcp_test"
 "$mcp_test/bin/python" -m tests.mcp_sdk_smoke
 ```
 
-To verify discovery from an installed build, pass `--launcher` followed by the absolute path to the command in the platform table. The hosted Windows package smoke also drives the native file chooser and approves access from the installed console launcher with the official SDK.
+To verify discovery from an installed build, pass `--launcher` followed by the absolute path to the command in the platform table. The Windows package smoke uses the official SDK and drives the native file chooser from each installed console launcher. Installed evidence for the HTML launcher is pending.
 
 On macOS, run `python -m tests.mcp_macos_appkit_smoke` from a graphical session with the official SDK and the supported SQLCipher runtime. A separate executable runs the production AppKit consent windows and their controls with a disposable project substituted for the native file picker's selection. The SDK verifies denial, approved reading, and revocation without changing either project fixture.
 

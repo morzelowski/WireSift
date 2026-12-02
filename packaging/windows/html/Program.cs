@@ -18,6 +18,11 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--mcp-native-approval"])
+        {
+            ConfigureApplication();
+            return NativeMcp.Run();
+        }
         SelfTest? selfTest;
         try
         {
@@ -32,12 +37,17 @@ internal static class Program
         foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables())
             if (variable.Key is string name && name.StartsWith("WEBVIEW2_", StringComparison.OrdinalIgnoreCase))
                 Environment.SetEnvironmentVariable(name, null);
-        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
+        ConfigureApplication();
         using var form = new MainForm(selfTest);
         Application.Run(form);
         return form.ExitCode;
+    }
+
+    private static void ConfigureApplication()
+    {
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
     }
 }
 
@@ -369,63 +379,13 @@ internal sealed class MainForm : Form
             return dialog.ShowDialog(this) == DialogResult.OK ? new ProjectChoice(dialog.FileName) : null;
         }
 
-        using var picker = new OpenFileDialog
-        {
-            Title = copy.Open,
-            Filter = "WireSift (*.wiresift;*.wiresiftx)|*.wiresift;*.wiresiftx",
-            CheckFileExists = true,
-            CheckPathExists = true,
-            Multiselect = false,
-            RestoreDirectory = true,
-        };
+        using var picker = ProjectDialogs.OpenPicker(copy.Open);
         selfTest?.PrepareNativePicker(picker, request.Action);
         if (picker.ShowDialog(this) != DialogResult.OK) return null;
         var path = picker.FileName;
         if (!ValidPath(path, request.Action, out var encrypted) || !encrypted) return new ProjectChoice(path);
-        var passphrase = PromptPassphrase(copy);
+        var passphrase = ProjectDialogs.PromptPassphrase(this, copy.UnlockTitle, copy.Passphrase, copy.Unlock, copy.Cancel);
         return passphrase is null ? null : new ProjectChoice(path, passphrase);
-    }
-
-    private string? PromptPassphrase(DialogCopy copy)
-    {
-        using var dialog = new Form
-        {
-            Text = copy.UnlockTitle,
-            StartPosition = FormStartPosition.CenterParent,
-            FormBorderStyle = FormBorderStyle.FixedDialog,
-            MaximizeBox = false,
-            MinimizeBox = false,
-            ShowInTaskbar = false,
-            AutoScaleMode = AutoScaleMode.Font,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(12),
-        };
-        using var layout = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1 };
-        using var input = new TextBox
-        {
-            UseSystemPasswordChar = true,
-            MaxLength = 1025,
-            Width = 320,
-            AccessibleName = copy.Passphrase,
-            Dock = DockStyle.Top,
-        };
-        using var actions = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Fill };
-        using var unlock = new Button { Text = copy.Unlock, DialogResult = DialogResult.OK, AutoSize = true };
-        using var cancel = new Button { Text = copy.Cancel, DialogResult = DialogResult.Cancel, AutoSize = true };
-        layout.Controls.Add(new Label { Text = copy.Passphrase, AutoSize = true });
-        layout.Controls.Add(input);
-        actions.Controls.Add(unlock);
-        actions.Controls.Add(cancel);
-        layout.Controls.Add(actions);
-        dialog.Controls.Add(layout);
-        dialog.AcceptButton = unlock;
-        dialog.CancelButton = cancel;
-        dialog.ActiveControl = input;
-        var accepted = dialog.ShowDialog(this) == DialogResult.OK;
-        var passphrase = accepted ? input.Text : null;
-        input.Clear();
-        return passphrase;
     }
 
     private void ClosingWindow(object? sender, FormClosingEventArgs args)
