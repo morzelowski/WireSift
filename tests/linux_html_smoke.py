@@ -687,9 +687,9 @@ class WorkspaceSmoke:
     def check_history_scrolling(self, folder: Path) -> None:
         path = folder / "Continuous history.wiresift"
         with closing(Project(path)) as project:
-            project.append_http_batch(
+            project.append_http_batch([
                 replace(_EXCHANGE, url=f"http://fixture.invalid/scroll/{number}") for number in range(1, 306)
-            )
+            ])
         self.choose(path)
         self.wait_project(path, 50)
         assert self.js("document.querySelector('#older').hidden && document.querySelector('#newer').hidden")

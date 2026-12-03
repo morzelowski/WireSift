@@ -13,6 +13,7 @@ on:
       - 'packaging/linux/**'
       - 'wiresift/__main__.py'
       - 'wiresift/capture.py'
+      - 'wiresift/client_launch.py'
       - 'wiresift/native_proxy.py'
       - 'wiresift/project*.py'
       - 'wiresift/runtime_check.py'
