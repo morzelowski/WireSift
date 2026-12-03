@@ -85,7 +85,18 @@ do {
     Start-Sleep -Milliseconds 50
 } while ($deadline.Elapsed.TotalSeconds -lt 5)
 if ($filenameEdits.Count -ne 1) {
-    throw "The owned chooser has $($filenameEdits.Count) identifiable filename fields ($($edits.Count) edit controls)."
+    # Keep the failure useful without logging editable values or arbitrary file names.
+    $controls = @($edits | Select-Object -First 10 | ForEach-Object {
+        $state = $_.Current
+        $parent = $walker.GetParent($_)
+        $id = ([string]$state.AutomationId -replace '[^A-Za-z0-9_-]', '?')
+        $id = $id.Substring(0, [Math]::Min(40, $id.Length))
+        $parentId = if ($null -eq $parent) { '' } else { $parent.Current.AutomationId }
+        $parentId = ([string]$parentId -replace '[^A-Za-z0-9_-]', '?')
+        $parentId = $parentId.Substring(0, [Math]::Min(40, $parentId.Length))
+        "id=$id;parent=$parentId;enabled=$($state.IsEnabled);offscreen=$($state.IsOffscreen);fileLabel=$(Test-FilenameLabel $state.Name)"
+    }) -join ' | '
+    throw "The owned chooser has $($filenameEdits.Count) identifiable filename fields ($($edits.Count) edit controls): $controls"
 }
 $edit = $filenameEdits[0]
 $value = $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
@@ -194,8 +205,15 @@ async def _approve(console, gui: Path, fixture: Path, passphrase: str | None, pe
     process = SimpleNamespace(pid=pid, returncode=None, poll=lambda: console.returncode)
     picker = await wait_for(lambda: windows._find(pid, approval, prompt=False), "owned native file picker")
     assert desktop.window(MESSAGES_EN["project_open"], "#32770") == picker
-    await asyncio.to_thread(_set_picker_filename, pid, approval, picker, fixture)
-    windows.accept_picker(process, approval, picker)
+    # The same owned common-dialog control IDs already work in the installed MCP
+    # smoke for the classic desktop. The UIA route covers shell dialog variants.
+    try:
+        desktop.select_project(picker, fixture)
+    except AssertionError as error:
+        if str(error) != "Could not identify one native filename edit control":
+            raise
+        await asyncio.to_thread(_set_picker_filename, pid, approval, picker, fixture)
+        windows.accept_picker(process, approval, picker)
     allow = await wait_for(lambda: _button(desktop, approval, MESSAGES_EN["mcp_allow"]), "explicit Allow")
     assert _shows_project(desktop, approval, fixture.name), "Consent does not name the synthetic selection"
     assert not pending.done(), "Selecting a file granted access without approval"
