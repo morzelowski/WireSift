@@ -32,6 +32,7 @@ const CONNECTION_LIMIT: usize = 32;
 const TUNNEL_LIMIT: usize = 32;
 const EVENT_LIMIT: usize = 32;
 const QUEUE_TIMEOUT: Duration = Duration::from_secs(2);
+const STOP_DRAIN_GRACE: Duration = Duration::from_secs(2);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 const LIFETIME: Duration = Duration::from_secs(30);
 const TUNNEL_LIFETIME: Duration = Duration::from_secs(300);
@@ -260,6 +261,42 @@ pub(crate) struct Counters {
     pub failed: AtomicU64,
     pub tls_failed: AtomicU64,
     pub event_drops: AtomicU64,
+    active_recordings: AtomicU64,
+}
+
+struct RecordingGuard<'a> {
+    counters: &'a Counters,
+    armed: bool,
+}
+
+impl<'a> RecordingGuard<'a> {
+    fn new(counters: &'a Counters) -> Self {
+        counters.active_recordings.fetch_add(1, Relaxed);
+        Self {
+            counters,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        if self.armed {
+            self.armed = false;
+            self.counters.active_recordings.fetch_sub(1, Relaxed);
+        }
+    }
+}
+
+impl Drop for RecordingGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.counters.active_recordings.fetch_sub(1, Relaxed);
+            // A task cancelled during recording has no Exchange to report.
+            // Panics are counted by the JoinSet instead of twice here.
+            if !std::thread::panicking() {
+                self.counters.failed.fetch_add(1, Relaxed);
+            }
+        }
+    }
 }
 
 pub(crate) struct Capture {
@@ -514,7 +551,31 @@ async fn accept(
             }
         }
     }
-    connections.shutdown().await;
+    // A client can finish reading its response while its body event is still
+    // waiting for the bounded recording channel. Close the listener, let only
+    // active recordings finish, then abort idle connections without delay.
+    drop(listener);
+    if counters.active_recordings.load(Relaxed) > 0 {
+        let _ = timeout(STOP_DRAIN_GRACE, async {
+            while counters.active_recordings.load(Relaxed) > 0 && !connections.is_empty() {
+                tokio::select! {
+                    result = connections.join_next() => {
+                        if result.is_some_and(|result| result.is_err_and(|error| error.is_panic())) {
+                            counters.failed.fetch_add(1, Relaxed);
+                        }
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+                }
+            }
+        })
+        .await;
+    }
+    connections.abort_all();
+    while let Some(result) = connections.join_next().await {
+        if result.is_err_and(|error| error.is_panic()) {
+            counters.failed.fetch_add(1, Relaxed);
+        }
+    }
 }
 
 fn is_same_device(peer: IpAddr, destination: Option<SocketAddr>) -> bool {
@@ -597,6 +658,7 @@ async fn handle(
     ) {
         return reject(&mut writer, counters, 501).await;
     }
+    let mut recording = RecordingGuard::new(counters);
     let started = Instant::now();
     let started_ns = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -658,12 +720,20 @@ async fn handle(
             {
                 counters.event_drops.fetch_add(1, Relaxed);
             }
+            recording.disarm();
         }
         _ if response_started => {
             counters.failed.fetch_add(1, Relaxed);
+            recording.disarm();
         }
-        Ok(Err(status)) => reject(&mut writer, counters, status).await,
-        Err(_) => reject(&mut writer, counters, 504).await,
+        Ok(Err(status)) => {
+            recording.disarm();
+            reject(&mut writer, counters, status).await;
+        }
+        Err(_) => {
+            recording.disarm();
+            reject(&mut writer, counters, 504).await;
+        }
     }
 }
 
@@ -786,6 +856,7 @@ async fn handle_inspected_connect<R, W>(
             Ok(target) => target,
             Err(status) => return reject(&mut client_write, counters, status).await,
         };
+        let mut recording = RecordingGuard::new(counters);
         let started = Instant::now();
         let started_ns = checked_epoch_nanos(SystemTime::now()).unwrap_or_default();
         let mut response_started = false;
@@ -816,16 +887,24 @@ async fn handle_inspected_connect<R, W>(
                 {
                     counters.event_drops.fetch_add(1, Relaxed);
                 }
+                recording.disarm();
                 if !keep_alive {
                     return;
                 }
             }
             _ if response_started => {
                 counters.failed.fetch_add(1, Relaxed);
+                recording.disarm();
                 return;
             }
-            Ok(Err(status)) => return reject(&mut client_write, counters, status).await,
-            Err(_) => return reject(&mut client_write, counters, 504).await,
+            Ok(Err(status)) => {
+                recording.disarm();
+                return reject(&mut client_write, counters, status).await;
+            }
+            Err(_) => {
+                recording.disarm();
+                return reject(&mut client_write, counters, 504).await;
+            }
         }
     }
 }
@@ -1168,6 +1247,191 @@ mod tests {
             headers: vec![header("Host", host.as_bytes())],
             framing: Framing::Empty,
         }
+    }
+
+    struct BackpressuredResponse {
+        capture: tokio::task::JoinHandle<()>,
+        stop: oneshot::Sender<()>,
+        records: mpsc::Receiver<CaptureEvent>,
+        counters: Arc<Counters>,
+        server: tokio::task::JoinHandle<()>,
+        _client: BufReader<TcpStream>,
+        origin_address: SocketAddr,
+    }
+
+    async fn backpressured_response() -> BackpressuredResponse {
+        use tokio::io::AsyncReadExt;
+
+        let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_address = origin_listener.local_addr().unwrap();
+        let origin =
+            Arc::new(Origin::new("http", "127.0.0.1", origin_address.port(), None).unwrap());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener_address = listener.local_addr().unwrap();
+        let (send, records) = mpsc::channel(1);
+        let (stop, stopped) = oneshot::channel();
+        let counters = Arc::new(Counters::default());
+        let capture = tokio::spawn(accept(
+            listener,
+            listener_address,
+            Routing::Fixed(origin),
+            false,
+            send,
+            stopped,
+            counters.clone(),
+        ));
+        let server = tokio::spawn(async move {
+            let (socket, _) = origin_listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let request = http::read_request(&mut socket, IDLE_TIMEOUT)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.method, "POST");
+            assert_eq!(request.target, "/stop-drain");
+            let mut body = [0; 2];
+            socket.read_exact(&mut body).await.unwrap();
+            assert_eq!(&body, b"hi");
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+                .await
+                .unwrap();
+        });
+        let mut client = BufReader::new(TcpStream::connect(listener_address).await.unwrap());
+        client
+            .write_all(
+                format!(
+                    "POST http://{origin_address}/stop-drain HTTP/1.1\r\nHost: {origin_address}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            http::read_response(&mut client, "POST", IDLE_TIMEOUT)
+                .await
+                .unwrap()
+                .status,
+            200
+        );
+        let mut response = [0; 2];
+        client.read_exact(&mut response).await.unwrap();
+        assert_eq!(&response, b"OK");
+
+        BackpressuredResponse {
+            capture,
+            stop,
+            records,
+            counters,
+            server,
+            _client: client,
+            origin_address,
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_drains_client_completed_response_while_body_event_is_backpressured() {
+        timeout(Duration::from_secs(4), async {
+            let BackpressuredResponse {
+                mut capture,
+                stop,
+                mut records,
+                counters,
+                server,
+                _client,
+                origin_address,
+            } = backpressured_response().await;
+
+            // The one-slot event channel still holds the request body chunk.
+            // The response body has reached the client, but its event cannot be
+            // sent until the receiver consumes the first chunk.
+            stop.send(()).unwrap();
+            assert!(
+                timeout(Duration::from_millis(50), &mut capture)
+                    .await
+                    .is_err()
+            );
+            let request_chunk = records.recv().await.unwrap();
+            assert!(matches!(
+                request_chunk,
+                CaptureEvent::Chunk(ref chunk) if chunk.direction == 0 && chunk.data == b"hi"
+            ));
+            let response_chunk = records.recv().await.unwrap();
+            assert!(matches!(
+                response_chunk,
+                CaptureEvent::Chunk(ref chunk) if chunk.direction == 1 && chunk.data == b"OK"
+            ));
+            let exchange = next_exchange(&mut records).await.unwrap();
+            assert_eq!(exchange.url, format!("http://{origin_address}/stop-drain"));
+            assert_eq!(exchange.status, 200);
+            capture.await.unwrap();
+            server.await.unwrap();
+            assert_eq!(counters.active_recordings.load(Relaxed), 0);
+            assert_eq!(counters.failed.load(Relaxed), 0);
+            assert_eq!(counters.event_drops.load(Relaxed), 0);
+        })
+        .await
+        .expect("a completed response was lost during Stop");
+    }
+
+    #[tokio::test]
+    async fn stop_counts_request_aborted_after_bounded_body_event_drain() {
+        timeout(STOP_DRAIN_GRACE + Duration::from_secs(2), async {
+            let BackpressuredResponse {
+                capture,
+                stop,
+                mut records,
+                counters,
+                server,
+                _client,
+                ..
+            } = backpressured_response().await;
+
+            // Keep the one-slot receiver full until the Stop grace expires.
+            stop.send(()).unwrap();
+            capture.await.unwrap();
+            assert_eq!(counters.active_recordings.load(Relaxed), 0);
+            assert_eq!(counters.failed.load(Relaxed), 1);
+            assert!(matches!(records.recv().await, Some(CaptureEvent::Chunk(_))));
+            assert!(records.recv().await.is_none());
+            server.await.unwrap();
+        })
+        .await
+        .expect("Stop exceeded its bounded drain grace");
+    }
+
+    #[tokio::test]
+    async fn stop_does_not_count_an_idle_connection_as_failed_recording() {
+        timeout(STOP_DRAIN_GRACE + Duration::from_secs(2), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let (send, _records) = mpsc::channel(1);
+            let (stop, stopped) = oneshot::channel();
+            let counters = Arc::new(Counters::default());
+            let capture = tokio::spawn(accept(
+                listener,
+                address,
+                Routing::Local,
+                false,
+                send,
+                stopped,
+                counters.clone(),
+            ));
+            let mut client = TcpStream::connect(address).await.unwrap();
+            client
+                .write_all(b"GET /incomplete HTTP/1.1\r\nHost: localhost")
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let started = Instant::now();
+            stop.send(()).unwrap();
+            capture.await.unwrap();
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert_eq!(counters.active_recordings.load(Relaxed), 0);
+            assert_eq!(counters.failed.load(Relaxed), 0);
+        })
+        .await
+        .expect("Stop did not close the idle connection in time");
     }
 
     #[test]
