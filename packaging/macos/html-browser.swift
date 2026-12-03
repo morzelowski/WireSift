@@ -46,6 +46,12 @@ final class DesktopBrowser {
         return session.running && session.proxy == proxy
     }
 
+    private static func activate(_ process: Process) {
+        guard let application = NSRunningApplication(processIdentifier: process.processIdentifier) else { return }
+        if #available(macOS 14, *) { application.activate() }
+        else { application.activate(options: .activateIgnoringOtherApps) }
+    }
+
     private var executable: URL? {
         let root = bundle.resolvingSymlinksInPath().standardizedFileURL
         let executable = root.appendingPathComponent("Contents/Helpers/Chromium.app/Contents/MacOS/Chromium")
@@ -72,10 +78,7 @@ final class DesktopBrowser {
                 throw OpenError.listenerInUse
             }
             guard canLaunch() else { throw OpenError.captureStopped }
-            if let application = NSRunningApplication(processIdentifier: session.process.processIdentifier) {
-                if #available(macOS 14, *) { application.activate() }
-                else { application.activate(options: .activateIgnoringOtherApps) }
-            }
+            Self.activate(session.process)
             return
         }
         guard let executable else { throw POSIXError(.ENOENT) }
@@ -129,6 +132,7 @@ final class DesktopBrowser {
             throw POSIXError(.EIO)
         }
         self.session?.ready = true
+        Self.activate(session.process)
     }
 
     func stop() {

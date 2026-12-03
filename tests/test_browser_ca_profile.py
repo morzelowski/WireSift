@@ -1,16 +1,19 @@
 """Check isolated Chromium CA provisioning and refusal of unverifiable trust."""
 
 from contextlib import closing
+import errno
 from hashlib import sha256
 from pathlib import Path
 import os
 import shutil
+import socket
 import sqlite3
 import ssl
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tests.tls_fixture import local_tls_material, openssl_path
 from wiresift.browser_ca_profile import provision_profile_ca
@@ -71,6 +74,52 @@ class BrowserCaProfileTest(unittest.TestCase):
             owner.execute("BEGIN IMMEDIATE")
             self.assertFalse(provision_profile_ca(self.profile, self.ca_path, self.fingerprint, "157.0.8103.78"))
             owner.rollback()
+
+    def test_stale_local_singleton_allows_trust_without_removing_lock(self) -> None:
+        lock = self.profile / "SingletonLock"
+        lock.symlink_to(f"{socket.gethostname()}-12345")
+        with patch("wiresift.browser_ca_profile.os.kill",
+                   side_effect=ProcessLookupError(errno.ESRCH, "No such process")):
+            self.assertTrue(provision_profile_ca(self.profile, self.ca_path, self.fingerprint, "157.0.8103.78"))
+        self.assertTrue(lock.is_symlink())
+        self.assertEqual(os.readlink(lock), f"{socket.gethostname()}-12345")
+
+    def test_long_local_hostname_singleton_is_supported(self) -> None:
+        host = "h" * 255
+        lock = self.profile / "SingletonLock"
+        lock.symlink_to(f"{host}-12345")
+        with patch("wiresift.browser_ca_profile.socket.gethostname", return_value=host), patch(
+            "wiresift.browser_ca_profile.os.kill", side_effect=ProcessLookupError(errno.ESRCH, "No such process")
+        ):
+            self.assertTrue(provision_profile_ca(self.profile, self.ca_path, self.fingerprint, "157.0.8103.78"))
+
+    def test_live_or_unknown_singleton_refuses_trust(self) -> None:
+        lock = self.profile / "SingletonLock"
+        for target in (f"{socket.gethostname()}-{os.getpid()}", "other-host-12345", "invalid"):
+            with self.subTest(target=target):
+                lock.symlink_to(target)
+                try:
+                    self.assertFalse(provision_profile_ca(self.profile, self.ca_path, self.fingerprint,
+                                                          "157.0.8103.78"))
+                    self.assertFalse(self.database.exists())
+                finally:
+                    lock.unlink()
+        lock.write_text("unknown lock format", encoding="ascii")
+        self.assertFalse(provision_profile_ca(self.profile, self.ca_path, self.fingerprint, "157.0.8103.78"))
+        lock.unlink()
+        lock.symlink_to(f"{socket.gethostname()}-12345")
+        with patch("wiresift.browser_ca_profile.os.kill",
+                   side_effect=PermissionError(errno.EPERM, "Operation not permitted")):
+            self.assertFalse(provision_profile_ca(self.profile, self.ca_path, self.fingerprint, "157.0.8103.78"))
+
+    def test_singleton_appearing_before_database_update_refuses_trust(self) -> None:
+        self.assertTrue(provision_profile_ca(self.profile, self.ca_path, self.fingerprint, "157.0.8103.78"))
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("DELETE FROM certificates")
+        with patch("wiresift.browser_ca_profile._singleton_unowned", side_effect=[True, False]):
+            self.assertFalse(provision_profile_ca(self.profile, self.ca_path, self.fingerprint, "157.0.8103.78"))
+        with closing(sqlite3.connect(self.database)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM certificates").fetchone(), (0,))
 
     def test_unsafe_sqlite_sidecars_are_rejected_before_open(self) -> None:
         self.assertTrue(provision_profile_ca(self.profile, self.ca_path, self.fingerprint, "157.0.8103.78"))

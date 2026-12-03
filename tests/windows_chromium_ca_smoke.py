@@ -132,9 +132,12 @@ def main() -> None:
         trusted.mkdir(parents=True)
         public_ca = trusted / "WireSift-CA.pem"
         public_ca.write_bytes(material.ca_pem.read_bytes())
+        provision_command = [
+            str(helper), "--desktop-browser-ca-trust", str(trusted), str(public_ca), fingerprint,
+            "158.0.8127.88-1.1",
+        ]
         provision = subprocess.run(
-            [str(helper), "--desktop-browser-ca-trust", str(trusted), str(public_ca), fingerprint,
-             "158.0.8127.88-1.1"],
+            provision_command,
             stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
         )
         assert provision.returncode == 0 and provision.stdout == fingerprint.encode("ascii") and not provision.stderr, (
@@ -164,7 +167,16 @@ def main() -> None:
                 assert _Origin.marker.encode("ascii") in positive.stdout and _Origin.hits == ["/verified"], (
                     f"Trusted Chromium did not load the HTTPS fixture (stderr={positive.stderr[:300]!r})"
                 )
-    print("Installed Windows Chromium 158 verified automatic profile CA trust and an untrusted HTTPS control.")
+                provision_again = subprocess.run(
+                    provision_command, stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+                )
+                assert (provision_again.returncode == 0
+                        and provision_again.stdout == fingerprint.encode("ascii")
+                        and not provision_again.stderr), (
+                    "Installed CA helper could not reprovision the profile after Chromium exited "
+                    f"(exit={provision_again.returncode}, stderr={provision_again.stderr[:300]!r})"
+                )
+    print("Installed Windows Chromium 158 verified trusted and untrusted HTTPS controls and profile CA reuse.")
 
 
 if __name__ == "__main__":

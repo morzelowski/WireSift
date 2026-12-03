@@ -5,10 +5,12 @@ the native host refuses to launch that browser profile.
 """
 
 from contextlib import closing
+import errno
 from hashlib import sha256
 import os
 from pathlib import Path
 import re
+import socket
 import sqlite3
 import ssl
 import stat
@@ -20,6 +22,7 @@ _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _TRUSTED_CA = b"\x0a\x02\x08\x03"  # CertificateMetadata.trust.trust_type = TRUSTED.
 _MAX_CA_BYTES = 16_384
 _MAX_DATABASE_BYTES = 16 * 1024 * 1024
+_MAX_SINGLETON_TARGET_BYTES = 255 + 1 + 10  # Hostname, separator and decimal PID.
 _META_COLUMNS = [("key", "LONGVARCHAR", 1, 1), ("value", "LONGVARCHAR", 0, 0)]
 _CERT_COLUMNS = [("sha256hash_hex", "TEXT", 0, 1), ("der_cert", "BLOB", 1, 0),
                  ("trust_settings", "BLOB", 1, 0)]
@@ -51,6 +54,39 @@ def _certificate(path: Path, fingerprint: str) -> bytes | None:
         return der if sha256(der).hexdigest() == fingerprint else None
     except (OSError, UnicodeError, ValueError):
         return None
+
+
+def _singleton_unowned(profile: Path) -> bool:
+    """Accept only an absent lock or a local Chromium lock whose PID is gone.
+
+    Leave stale symlinks for Chromium's own singleton handling on launch.
+    """
+    lock = profile / "SingletonLock"
+    try:
+        info = lock.lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    if (os.name == "nt" or not stat.S_ISLNK(info.st_mode) or info.st_nlink != 1
+            or info.st_uid != os.geteuid() or not 1 <= info.st_size <= _MAX_SINGLETON_TARGET_BYTES):
+        return False
+    try:
+        target = os.readlink(lock)
+    except OSError:
+        return False
+    host, separator, pid_text = target.rpartition("-")
+    if (separator != "-" or host != socket.gethostname() or not pid_text.isascii()
+            or not pid_text.isdecimal() or len(pid_text) > 10):
+        return False
+    pid = int(pid_text)
+    if not 1 <= pid < 2**31:
+        return False
+    try:
+        os.kill(pid, 0)
+    except OSError as error:
+        return error.errno == errno.ESRCH
+    return False
 
 
 def _schema_matches(connection: sqlite3.Connection) -> bool:
@@ -90,6 +126,8 @@ def _create_database(path: Path, fingerprint: str, der: bytes) -> bool:
             return False
         with staged.open("rb") as stream:
             os.fsync(stream.fileno())
+        if not _singleton_unowned(path.parent.parent):
+            return False
         os.link(staged, path)  # Exclusive publication; never replace another profile database.
         return _read_back(path, fingerprint, der)
     finally:
@@ -106,6 +144,9 @@ def _update_database(path: Path, fingerprint: str, der: bytes) -> bool:
         return False
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=rw", uri=True, timeout=0)) as connection:
         connection.execute("BEGIN IMMEDIATE")
+        if not _singleton_unowned(path.parent.parent):
+            connection.rollback()
+            return False
         if not _schema_matches(connection):
             connection.rollback()
             return False
@@ -129,7 +170,7 @@ def provision_profile_ca(profile: Path, ca_path: Path, fingerprint: str, chromiu
             or ca_path != profile / "WireSift-CA.pem"
             or not _private_directory(profile.parent.parent, app_root=True)
             or not all(_private_directory(path) for path in (profile.parent, profile))
-            or (profile / "SingletonLock").exists() or (profile / "SingletonLock").is_symlink()):
+            or not _singleton_unowned(profile)):
         return False
     der = _certificate(ca_path, fingerprint)
     if der is None:
