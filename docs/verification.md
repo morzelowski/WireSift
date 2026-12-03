@@ -218,6 +218,8 @@ The Apple Silicon WKWebView probe exercised global diagnostics, severity, event 
 
 The Rust desktop capture helper recorded typed lifecycle and bind failure events during local synthetic tests. The diagnostics reader preserved the database bytes and returned an empty log when the store was absent. The native Tk export and reopening smoke passed on Apple Silicon. [Diagnostics tests](../tests/test_diagnostics.py) · [Capture helper tests](../tests/test_desktop_capture.py)
 
+The newer project-scoped HTML candidate has a source smoke for clearing the previous project's rows, ignoring a late reply after a project switch, validating bounded stage, host and reason fields, and checking labels in five locales. This source check does not verify project persistence or native installed builds. The global-log checks above are historical evidence for the earlier workflow. [Project diagnostics UI smoke](../tests/project_diagnostics_ui_smoke.js)
+
 In 0.1.42, selecting an event shows its meaning, exact recorded UTC timestamp, reported count, suggested troubleshooting where available and up to six other entries in the same capture session. Start and stop appear separately when they are present in the loaded log. The HTTP proxy failure count includes policy rejections and actual request or connection failures. Chromium opened the real diagnostic helper at 720 × 480 in all five locales and verified event selection, scrolling, exact large counts, session isolation and unchanged log bytes.
 
 ### Passive review of saved HTTP responses

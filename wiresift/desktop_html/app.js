@@ -94,6 +94,7 @@
     ["proxy_network_failed", "proxy/warning"], ["tls_verification_failed", "tls/warning"], ["writer_failed", "storage/error"],
     ["relay_started", "relay/info"], ["relay_bind_failed", "relay/error"], ["relay_config_invalid", "relay/warning"],
     ["relay_network_failed", "relay/warning"], ["listener_dropped", "capture/warning"], ["queue_dropped", "capture/warning"],
+    ["diagnostic_details_dropped", "capture/warning"],
     ["capture_stopped", "capture/info"],
   ]);
   const reviewRules = new Map([
@@ -192,7 +193,8 @@
     open: false, fromVariants: false, drafts: new Map(), active: null, pending: null, approving: false, originControl: null,
     notice: "", storage: newWorkbenchStorage(), inspectorVisible: true,
   };
-  const activity = { open: false, tab: "recent", events: [], selected: null, loading: false, error: "", lastImport: null };
+  const activity = { open: false, tab: "recent", events: [], selected: null, loading: false,
+    request: null, error: "", lastImport: null };
   let replayAttempt = 0;
   let visibleProxyTab = null;
   const annotationDrafts = new Map();
@@ -6163,8 +6165,21 @@
     if (document.activeElement === document.body && !$("review-panel").hidden) $("review-report-save").focus({ preventScroll: true });
   }
 
+  function usableActivityDetail(detail) {
+    if (detail === null) return true;
+    if (!detail || typeof detail !== "object" || Array.isArray(detail)
+        || Object.keys(detail).length !== 4) return false;
+    const identifier = (value, limit) => value === null || (typeof value === "string" && value.length <= limit
+      && /^[a-z][a-z0-9_]*$/.test(value));
+    return identifier(detail.code, 64) && identifier(detail.stage, 64) && identifier(detail.reason, 256)
+      && (detail.host === null || (typeof detail.host === "string" && detail.host.length <= 255
+        && /^[a-z0-9.:[\]_-]+$/i.test(detail.host)));
+  }
+
   function usableActivityEvent(row) {
-    return row && Object.keys(row).length === 6 && typeof row.module === "string" && typeof row.severity === "string"
+    return row && (Object.keys(row).length === 6 || (Object.keys(row).length === 7
+      && Object.hasOwn(row, "detail") && usableActivityDetail(row.detail)))
+      && typeof row.module === "string" && typeof row.severity === "string"
       && activityEvents.get(row.event) === `${row.module}/${row.severity}`
       && typeof row.timeUtc === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(row.timeUtc)
       && (row.session === null || (typeof row.session === "string"
@@ -6179,19 +6194,30 @@
     return row.module === "tls" ? "TLS" : tr(activityModules[row.module]);
   }
 
+  function activityDetailLabel(kind, value) {
+    if (!value) return "";
+    const translated = tr(`diag_${kind}_${value}`);
+    return translated ? `${translated} (${value})` : value;
+  }
+
   function renderActivityDetails() {
     const row = activity.events.find(entry => entry.key === activity.selected);
     const panel = $("activity-event-details");
     if (!row) {
-      panel.replaceChildren(node("p", tr("activityChooseEvent"), "empty"));
+      panel.replaceChildren(node("p", tr(state.project ? "activityChooseEvent" : "activityOpenProject"), "empty"));
       return;
     }
     const number = new Intl.NumberFormat(state.locale);
     const fields = [
       ["activityRecordedAt", row.timeUtc], ["activitySeverity", tr(activitySeverities[row.severity])],
-      ["activityModule", activityModule(row)], ["activityEventCode", row.event], ["activitySession", row.session ?? "—"],
-      ["activityCount", number.format(BigInt(row.count))],
+      ["activityModule", activityModule(row)],
     ];
+    if (row.detail?.code) fields.push(["activityFailureCode", activityDetailLabel("event", row.detail.code)]);
+    if (row.detail?.stage) fields.push(["activityFailureStage", activityDetailLabel("stage", row.detail.stage)]);
+    if (row.detail?.host) fields.push(["activityFailureHost", row.detail.host]);
+    if (row.detail?.reason) fields.push(["activityFailureReason", activityDetailLabel("reason", row.detail.reason)]);
+    fields.push(["activityEventCode", row.event], ["activitySession", row.session ?? "—"],
+      ["activityCount", number.format(BigInt(row.count))]);
     const session = row.session ? activity.events.filter(entry => entry.session === row.session) : [];
     const start = session.find(entry => entry.event === "proxy_started" || entry.event === "relay_started");
     const stop = session.find(entry => entry.event === "capture_stopped");
@@ -6261,7 +6287,9 @@
       if (severity && severity !== row.severity) continue;
       const title = activityEventTitle(row);
       const level = tr(activitySeverities[row.severity]);
-      if (query && ![title, level, activityModule(row), row.event, row.module, row.session ?? "", row.timeUtc]
+      if (query && ![title, level, activityModule(row), row.event, row.module, row.session ?? "", row.timeUtc,
+        row.detail?.code ?? "", row.detail?.stage ?? "", row.detail?.host ?? "", row.detail?.reason ?? "",
+        activityDetailLabel("stage", row.detail?.stage), activityDetailLabel("reason", row.detail?.reason)]
         .some(value => value.toLocaleLowerCase(state.locale).includes(query))) continue;
       const trNode = node("tr");
       cell(trNode, row.timeUtc.replace("T", " ").slice(0, -1));
@@ -6269,6 +6297,9 @@
       const button = node("button", title, "row-button");
       button.type = "button";
       button.dataset.activityKey = row.key;
+      const context = [row.detail?.host, activityDetailLabel("stage", row.detail?.stage),
+        activityDetailLabel("reason", row.detail?.reason)].filter(Boolean);
+      if (context.length) button.append(node("small", context.join(" · "), "activity-event-context"));
       cell(trNode, "").append(button);
       fragment.append(trNode);
       retained ||= row.key === activity.selected;
@@ -6280,25 +6311,41 @@
     if (restoreFocus && !first) $("activity-search").focus();
     const empty = $("activity-empty");
     empty.hidden = visible > 0 || activity.loading || Boolean(activity.error);
-    empty.textContent = tr(query || severity ? "activityNoMatches" : "activityEmpty");
+    empty.textContent = tr(!state.project ? "activityOpenProject" : query || severity ? "activityNoMatches" : "activityEmpty");
     const status = $("activity-status");
     status.dataset.error = String(Boolean(activity.error));
-    status.textContent = activity.error ? tr(activity.error) : activity.loading ? tr("activityLoading")
+    status.textContent = !state.project ? "" : activity.error ? tr(activity.error) : activity.loading ? tr("activityLoading")
       : tr("activityShown", { count: humanNumber(visible) });
   }
 
   async function loadActivity() {
+    if (!state.project) {
+      activity.events = [];
+      activity.selected = null;
+      activity.loading = false;
+      activity.request = null;
+      activity.error = "";
+      syncActivityControls();
+      renderActivityRows();
+      return;
+    }
     if (activity.loading) return;
+    const request = { generation: projectGeneration, project: state.project };
+    activity.request = request;
     activity.loading = true;
     activity.error = "";
     syncActivityControls();
     renderActivityRows();
-    const result = await send({ action: "diagnostics" });
+    const isCurrent = () => activity.request === request && projectGeneration === request.generation
+      && state.project === request.project;
+    const result = await send({ action: "diagnostics" }, isCurrent);
+    if (!isCurrent()) return;
+    activity.request = null;
     activity.loading = false;
     if (result.ok === true && Array.isArray(result.events) && result.events.length <= 1024 && result.events.every(usableActivityEvent)) {
       const occurrences = new Map();
       activity.events = result.events.map(row => {
-        const signature = [row.timeUtc, row.event, row.session ?? "", row.count].join("|");
+        const signature = JSON.stringify([row.timeUtc, row.event, row.session, row.count, row.detail ?? null]);
         const occurrence = (occurrences.get(signature) ?? 0) + 1;
         occurrences.set(signature, occurrence);
         return { ...row, key: `${signature}|${occurrence}` };
@@ -6317,7 +6364,9 @@
       if (active) tab.setAttribute("aria-current", "page");
       else tab.removeAttribute("aria-current");
     }
-    $("activity-refresh").setAttribute("aria-disabled", String(activity.loading));
+    $("activity-project").textContent = state.project ? tr("activityForProject", { project: state.project }) : "";
+    $("activity-refresh").disabled = !state.project || activity.loading;
+    $("activity-search").disabled = $("activity-severity").disabled = !state.project;
     $("activity-events").setAttribute("aria-busy", String(activity.loading));
     $("activity-capture").hidden = !captureAvailable;
     const phase = capturePhase();
@@ -7564,7 +7613,7 @@
     const liveReadLost = captureActive() && ["history", "resources", "message", "messageHead", "messageChunk"].includes(job.data.action)
       && ["capture_unconfirmed", "no_project"].includes(result.error);
     if (!captureActions.has(job.data.action) && !Object.hasOwn(projectOpening, job.data.action)
-        && job.data.action !== "diagnostics"
+        && (job.data.action !== "diagnostics" || job.isCurrent())
         && (result.error === "project_changed" || liveReadLost)) dropChangedProject(result.error, {
       importFailed: job.data.action === "harImport", reviewFailed: job.data.action === "passiveReview",
     });
@@ -8145,6 +8194,8 @@
 
   function resetWorkspaces() {
     ++projectGeneration;
+    Object.assign(activity, { events: [], selected: null, loading: false, request: null, error: "", lastImport: null });
+    $("activity-search").value = $("activity-severity").value = "";
     resourceBranches = resourceBranchState();
     renderResourceBranches();
     clearResourceAnalysis();
@@ -8160,7 +8211,6 @@
     evidence = null;
     har = null;
     historyDisplay = historyDisplayState();
-    activity.lastImport = null;
     projectSearch = projectSearchState(projectSearch.open);
     $("project-search-query").value = "";
     $("project-search-location").value = "all";
@@ -8229,6 +8279,7 @@
     state.project = "";
     state.projectTemporary = false;
     state.error = error;
+    renderActivityRows();
     showPage();
     if (document.activeElement === document.body) {
       (draft && !$("details").hidden ? $("annotation-note") : $("project-menu-toggle")).focus({ preventScroll: true });
@@ -8278,8 +8329,10 @@
     state.project = result.project;
     state.projectTemporary = result.temporary === true;
     state.error = "";
+    renderActivityRows();
     setPage(proxy, result);
     showPage();
+    if (activity.open && activity.tab === "diagnostics") void loadActivity();
     if (current() === target) {
       if (scope.open) void loadScope();
       else if (siteMapOpen()) void readPage(target, [null]);
