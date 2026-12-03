@@ -7413,8 +7413,8 @@
     const locked = workspaceLocked();
     const rowsLocked = readLocked();
     const pagingBlocked = rowsLocked || annotationReadingPage() || (active === proxy && capture.searchDeferred);
-    const newest = $("show-latest-history");
-    newest.hidden = !active.heldLive;
+    const newest = $("show-latest-resources");
+    newest.hidden = active !== target || !target.heldLive;
     newest.disabled = pagingBlocked;
     const projectBusy = locked || Boolean(workbench.pending) || variants.running || workbench.storage.saving || scope.saving || organizer.saving;
     $("new-project").disabled = $("open-project").disabled = projectBusy;
@@ -7667,9 +7667,8 @@
     if (refresh) {
       target.loaded = false;
       invalidateReview(true);
-      if (sameFilter && historyAwayFromLatest()) {
-        proxy.heldLive = true;
-        syncControls();
+      if (sameFilter && historyScrolledAway() && proxy.historyWindow.pages.length) {
+        deferProxyLiveRows();
       } else await readPage(proxy, [null], query, { preserveSelection: sameFilter });
       if (state.view === "target" && siteMapOpen()) await readPage(target, [null], target.query, { preserveSelection: true });
     } else if (action === "captureStop" && !sameFilter && !readLocked(proxy)) {
@@ -7697,12 +7696,16 @@
       space.shownSaved = capture.snapshot.saved;
       return;
     }
-    if (space === proxy ? historyAwayFromLatest() : space.pages.length > 1 || $("history-scroll").scrollTop > 0) {
+    if (space === proxy && historyScrolledAway() && space.historyWindow.pages.length) {
+      deferProxyLiveRows(capture.snapshot.saved);
+      return;
+    }
+    if (space === target && (space.pages.length > 1 || $("history-scroll").scrollTop > 0)) {
       space.heldLive = true;
       syncControls();
       return;
     }
-    await readPage(space, space.pages, space.query, { incoming: true });
+    await readPage(space, space === proxy ? [null] : space.pages, space.query, { incoming: true });
   }
 
   function scheduleCaptureStatus() {
@@ -7812,10 +7815,16 @@
     return true;
   }
 
-  function historyAwayFromLatest() {
-    const window = proxy.historyWindow;
+  function historyScrolledAway() {
     const scrollTop = state.view === "proxy" ? $("history-scroll").scrollTop : proxy.scrollTop;
-    return !window.newerEnd || window.pages.length > 1 || scrollTop > 0;
+    return scrollTop > historyEdge;
+  }
+
+  function deferProxyLiveRows(saved = null) {
+    // Keep an older viewport stable. The newer cursor catches up automatically at the top.
+    proxy.historyWindow.newerEnd = false;
+    proxy.historyWindow.anchor = null;
+    if (saved !== null) proxy.shownSaved = saved;
   }
 
   function historyRowHeight() {
@@ -7881,7 +7890,8 @@
     proxy.retainedSelection = Boolean(proxy.selected && !proxy.rows.some(row => row.id === proxy.selected)
       && (proxy.message || proxy.readingMessage));
     renderRows();
-    scroll.scrollTop = Math.max(0, priorTop + shifted);
+    scroll.scrollTop = direction === "newer" && priorTop === 0 && !focusBoundary
+      ? 0 : Math.max(0, priorTop + shifted);
     if (focusBoundary && rows.length) {
       const id = direction === "older" ? rows[0].id : rows.at(-1).id;
       void selectExchange(id);
@@ -8354,11 +8364,14 @@
     const updated = incoming && (result.nextBefore !== space.nextBefore || result.rows.length !== space.rows.length
       || result.rows.some((row, index) => row?.id !== space.rows[index]?.id));
     const losesSelection = space.selected && !result.rows.some(row => row?.id === space.selected);
-    if ((updated && $("history-scroll").scrollTop > 0) || ((updated || preserveSelection) && losesSelection)) {
+    if (incoming && !history && ((updated && $("history-scroll").scrollTop > 0)
+        || (updated && losesSelection))) {
       space.heldLive = true;
       syncControls();
       return;
     }
+    const retainMessage = history && (incoming || preserveSelection) && losesSelection
+      && (space.message || space.readingMessage);
     if (before === null) {
       if (saved !== null) space.shownSaved = saved;
       space.heldLive = false;
@@ -8366,11 +8379,17 @@
     if (incoming) {
       if (updated) {
         setPage(space, result);
-        if (space.selected) {
-          if (space === target) renderTree();
-          renderRows();
+        if (retainMessage) space.retainedSelection = true;
+        if (space === current()) {
+          if (history) {
+            space.scrollTop = 0;
+            showPage();
+            $("history-scroll").scrollTop = 0;
+          } else if (space.selected) {
+            renderTree();
+            renderRows();
+          } else showPage();
         }
-        else showPage();
       }
       syncControls();
       return;
@@ -8384,6 +8403,7 @@
     space.pages = pages;
     space.scrollTop = 0;
     setPage(space, result);
+    if (retainMessage) space.retainedSelection = true;
     if (space !== current()) return;
     showPage();
     $("history-scroll").scrollTop = 0;
@@ -9861,9 +9881,8 @@
   }
   $("resource-search").addEventListener("input", filterResources);
   $("retry-resources").addEventListener("click", event => void readPage(target, [null], target.query, { control: event.currentTarget }));
-  $("show-latest-history").addEventListener("click", event => {
-    const space = current();
-    void readPage(space, [null], space.query, { control: event.currentTarget });
+  $("show-latest-resources").addEventListener("click", event => {
+    void readPage(target, [null], target.query, { control: event.currentTarget });
   });
   $("newer").addEventListener("click", event => {
     const space = current();

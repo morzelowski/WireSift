@@ -757,16 +757,24 @@ class WorkspaceSmoke:
             marker = "capture-while-viewing-older"
             assert request_through_proxy(port, origin, fixture=marker) == (201, RESPONSE_BODY)
             self.wait_saved(1)
-            self.wait_js("!document.querySelector('#show-latest-history').hidden", "latest entries available on older page")
+            assert self.js("!document.querySelector('#show-latest-history')")
+            assert self.js("document.querySelector('#show-latest-resources').hidden")
             assert self.history_selection() == ["", "1"]
-            self.click("#show-latest-history")
-            self.wait_project(path, 50)
+            assert self.js("document.querySelector('#history-rows tr').dataset.rowId === '51'")
+            self.js("""(() => {
+                const history = document.querySelector('#history-scroll');
+                history.scrollTop = 0;
+                history.dispatchEvent(new Event('scroll'));
+                return true;
+            })()""")
             self.wait_js(
                 "document.querySelector('#history-rows tr').dataset.rowId === '52' && "
-                "document.querySelector('#show-latest-history').hidden",
-                "latest history page displayed",
+                "document.querySelector('#history-scroll').scrollTop === 0",
+                "latest history entries loaded automatically on return to the top",
             )
-            assert self.history_selection() == ["", "52"]
+            assert self.history_selection() == ["", "1"]
+            self.wait_js("document.querySelector('#request-message').textContent.includes('/inventory')",
+                         "older selection and inspector remain available after live catch-up")
 
             def defer_live_search(client, selection, fields):
                 if fields["action"] == "history" and fields["query"] == REQUEST_PATH:

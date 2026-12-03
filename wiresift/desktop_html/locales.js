@@ -920,7 +920,7 @@
     ["listenerEdit", "Edit", "Edytuj", "Bearbeiten", "Modifier", "Editar"],
     ["listenerDone", "Done", "Gotowe", "Fertig", "Terminé", "Concluído"],
     ["listenerEditTitle", "Edit listener", "Edytuj nasłuch", "Listener bearbeiten", "Modifier le point d’écoute", "Editar ponto de escuta"],
-    ["showLatestHistory", "Show latest entries", "Pokaż najnowsze wpisy", "Neueste Einträge anzeigen", "Afficher les entrées récentes", "Mostrar entradas recentes"],
+    ["showLatestResources", "Show latest resources", "Pokaż najnowsze zasoby", "Neueste Ressourcen anzeigen", "Afficher les ressources récentes", "Mostrar recursos recentes"],
     ["captureSettingsLocked", "Stop capture to change the interface or port.", "Zatrzymaj przechwytywanie, aby zmienić interfejs lub port.", "Stoppen Sie die Aufzeichnung, um Schnittstelle oder Port zu ändern.", "Arrêtez la capture pour modifier l’interface ou le port.", "Interrompa a captura para alterar a interface ou a porta."],
     ["captureStart", "Start capture", "Rozpocznij", "Aufzeichnung starten", "Démarrer la capture", "Iniciar captura"],
     ["captureStop", "Stop capture", "Zatrzymaj", "Aufzeichnung stoppen", "Arrêter la capture", "Interromper captura"],
