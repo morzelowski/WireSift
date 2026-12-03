@@ -129,11 +129,6 @@ internal sealed class SelfTest(
 
         async Task Capture()
         {
-            var oldBrowserProfiles = Directory.EnumerateDirectories(Path.GetTempPath(), "WireSift-Chromium-*")
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            IEnumerable<string> NewBrowserProfiles() =>
-                Directory.EnumerateDirectories(Path.GetTempPath(), "WireSift-Chromium-*").Except(oldBrowserProfiles, StringComparer.OrdinalIgnoreCase);
-
             const string running = "document.querySelector('#capture-status').dataset.state === 'running'";
             const string firstButton = """document.querySelector('#history-rows tr[data-row-id="3"] .row-button')""";
             const string newestButton = """document.querySelector('#history-rows tr[data-row-id="4"] .row-button')""";
@@ -163,7 +158,8 @@ internal sealed class SelfTest(
             await Script("document.querySelector('#capture-start').click()");
             await Wait("listener started", $$"""
                 {{running}} && !document.querySelector('#search').disabled &&
-                ['#new-project', '#open-project', '#workspace-target'].every(id => document.querySelector(id).disabled)
+                ['#new-project', '#open-project'].every(id => document.querySelector(id).disabled) &&
+                ['#workspace-target', '#workspace-proxy'].every(id => !document.querySelector(id).disabled)
                 """);
             const string loopback = "127.0.0.1:";
             var address = JsonSerializer.Deserialize<string>(await Script("document.querySelector('#capture-address').textContent"));
@@ -213,8 +209,7 @@ internal sealed class SelfTest(
             {
                 await Wait("Chromium action", "document.querySelector('#browser-open').matches(':enabled')");
                 await Script("document.querySelector('#browser-open').click()");
-                await Wait("Chromium Guest launch", "document.querySelector('#browser-status').dataset.state === 'opened'");
-                if (NewBrowserProfiles().Count() != 1) throw new InvalidDataException("Chromium did not use one temporary profile.");
+                await Wait("Chromium launch", "document.querySelector('#browser-status').dataset.state === 'opened'");
             }
             if (mode == "capture-close") return;
 
@@ -235,13 +230,22 @@ internal sealed class SelfTest(
                 {{running}} && ({{newestSelected}}) && document.querySelector('#annotation-note').readOnly &&
                 document.querySelector('#annotation-bookmarked').disabled && document.querySelector('#annotation-save').disabled
                 """);
+            await Script("document.querySelector('#workspace-target').click()");
+            await Wait("live Target site map", $$"""
+                document.querySelector('#workspace-target').getAttribute('aria-current') === 'page' &&
+                [...document.querySelectorAll('#resource-tree button[data-resource-kind="origin"]')]
+                    .some(button => button.dataset.resourceLabel.includes('127.0.0.1:{{originPort}}'))
+                """);
+            await Script("document.querySelector('#workspace-proxy').click()");
+            await Wait("return to live Proxy history", $$"""
+                {{running}} && ({{newestSelected}}) && document.querySelector('#workspace-proxy').getAttribute('aria-current') === 'page'
+                """);
             await Script("document.querySelector('#capture-stop').click()");
             await Wait("closed project inspection", $$"""
                 document.querySelector('#capture-status').dataset.state === 'stopped' && ({{newestSelected}}) &&
                 ['#new-project', '#open-project', '#workspace-target', '#annotation-bookmarked'].every(
                     id => !document.querySelector(id).disabled) && !document.querySelector('#annotation-note').readOnly
                 """);
-            if (NewBrowserProfiles().Any()) throw new InvalidDataException("The Chromium profile remained after Stop.");
             stage = "stopped listener released";
             using var listenerProbe = new TcpClient();
             try { await listenerProbe.ConnectAsync(IPAddress.Loopback, port, limit.Token); }

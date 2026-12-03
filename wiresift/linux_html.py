@@ -1,7 +1,7 @@
 """Run the bundled desktop workspace in GTK and WebKitGTK on Linux."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import suppress
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 import errno
 from hashlib import sha256
@@ -16,17 +16,20 @@ from threading import Lock
 from time import monotonic
 
 from .capture import HttpListenerConfig
+from .ca_store import ca_public_path
 from .desktop_capture import _capture_listeners
 from .diagnostics import MAX_EVENTS, DiagnosticRecord, Event
 from .html_preferences import load_preferences, preference_directory, save_preference, valid_preference
 from .linux_browser import DesktopBrowser, browser_proxy
 from .linux_capture import HISTORY_COMMAND_LIMIT, LIVE_READ_ACTIONS, CaptureClient
 from .linux_project_dialogs import copy_passphrase_dialog, passphrase_dialog, project_dialog, valid_passphrase
-from .listener_settings import LISTENER_SETTINGS_BYTES, InvalidListenerSettings, encode_listener_settings
+from .listener_settings import (
+    LISTENER_SETTINGS_BYTES, InvalidListenerSettings, encode_listener_settings, listener_network_settings,
+)
 from .message_search import SEARCH_REQUEST_FIELDS, parse_search_request, valid_search_reply
 from .project import (
     ENCRYPTED_PROJECT_SUFFIX, HISTORY_FILTER_LIMIT, HISTORY_FILTER_NAME_LIMIT, HISTORY_FILTER_QUERY_LIMIT,
-    valid_annotation_note,
+    Project, valid_annotation_note,
 )
 from .resource_report import (
     RESOURCE_REPORT_DOCUMENT_BYTES, RESOURCE_REPORT_PREVIEW_FIELDS, RESOURCE_REPORT_SAVE_FIELDS,
@@ -58,7 +61,10 @@ _PROJECT_ACTIONS = {"open", "create", _TEMPORARY_PROJECT}
 _ENCRYPTED_COPY = "projectEncryptedCopy"
 _RUNNING_CAPTURE_CONTROLS = {"captureStatus", "captureStop"}
 _CAPTURE_ACTIONS = {"captureStart", *_RUNNING_CAPTURE_CONTROLS}
-_BROWSER_ERRORS = {"browser_unavailable", "browser_requires_capture", "browser_listener_in_use", "browser_launch_failed"}
+_BROWSER_ERRORS = {
+    "browser_unavailable", "browser_requires_capture", "browser_listener_in_use", "browser_launch_failed",
+    "browser_ca_unavailable", "browser_ca_invalid",
+}
 _CAPTURE_ERRORS = {
     "capture_unavailable", "capture_start_failed", "capture_stop_failed", "capture_unconfirmed",
     "project_busy", "project_changed", "unlock_failed", "encryption_unavailable", "invalid_request",
@@ -70,6 +76,7 @@ _REPLAY_FIELDS = {"origin", "method", "path", "contentType", "bodyBase64"}
 _LARGE_WORKSPACE_ACTIONS = {"workbenchLoad", "workbenchSave", "organizerLoad", "organizerSave"}
 _SCOPE_ACTIONS = {"scopeLoad", "scopeSave"}
 _LISTENER_SETTINGS_ACTIONS = {"listenerSettingsLoad", "listenerSettingsSave"}
+_CA_ACTIONS = {"caStatus", "caEnsure", "caExport"}
 _EVIDENCE_ACTIONS = {"evidencePreview", "evidenceSave"}
 _REVIEW_REPORT_ACTIONS = {"reviewReportPreview", "reviewReportSave"}
 _RESOURCE_REPORT_ACTIONS = {"resourceReportPreview", "resourceReportSave"}
@@ -105,11 +112,12 @@ _REQUEST_KEYS = {
     "resourceReportSave": {*RESOURCE_REPORT_SAVE_FIELDS, *RESOURCE_SUMMARY_OPTIONAL_FIELDS, "locale"},
     "searchMessages": {*SEARCH_REQUEST_FIELDS, "before"},
     "message": {"action", "id"}, "annotate": {"action", "id", "note", "bookmarked"},
-    "replay": {"action", "id", "attempt", *_REPLAY_FIELDS},
+    "replay": {"action", "id", "attempt", "headers", *_REPLAY_FIELDS},
     "cancelReplay": {"action", "attempt"},
     "workbenchLoad": {"action"}, "workbenchSave": {"action", "snapshot"},
     "scopeLoad": {"action"}, "scopeSave": {"action", "scope"},
     "listenerSettingsLoad": {"action"}, "listenerSettingsSave": {"action", "settings"},
+    "caStatus": {"action"}, "caEnsure": {"action"}, "caExport": {"action"},
     "organizerLoad": {"action"}, "organizerSave": {"action", "organizer"},
     "evidencePreview": {"action", "id", "format"},
     "evidenceSave": {"action", "id", "format", "digest", "locale"},
@@ -128,6 +136,7 @@ _ERRORS = {
     "project_copy_failed", "project_copy_durability", "project_copy_unconfirmed",
     "annotation_save_failed", "annotation_save_unconfirmed",
     "replay_invalid_destination", "replay_failed", "replay_timeout", "replay_cancelled",
+    "replay_tls_untrusted", "replay_tls_failed", "replay_upstream_failed",
     "workbench_load_failed", "workbench_save_failed", "workbench_save_unconfirmed",
     "scope_load_failed", "scope_save_failed", "scope_save_unconfirmed", "invalid_scope",
     "listener_settings_load_failed", "listener_settings_save_failed", "listener_settings_save_unconfirmed",
@@ -139,6 +148,7 @@ _ERRORS = {
     "passive_review_failed", "review_report_failed", "message_search_failed", "resource_summary_failed", "resource_report_failed",
     "history_filters_failed", "history_filter_name_conflict", "history_filter_limit",
     "history_filter_save_failed", "history_filter_save_unconfirmed",
+    "ca_unavailable", "ca_invalid", "ca_missing", "ca_export_failed", "ca_exists", "ca_export_unconfirmed",
 }
 _COMMAND_LIMIT = 8192
 _ANNOTATION_LIMIT = 32768
@@ -168,6 +178,10 @@ _LABELS = {
            "Déverrouiller le projet chiffré", "Phrase secrète", "Déverrouiller"),
     "pt-BR": ("Abrir projeto", "Abrir", "Novo projeto", "Criar", "Cancelar",
               "Desbloquear projeto criptografado", "Senha", "Desbloquear"),
+}
+_CA_DIALOG_TITLE = {
+    "en": "Export CA certificate", "pl": "Eksportuj certyfikat CA", "de": "CA-Zertifikat exportieren",
+    "fr": "Exporter le certificat de l’autorité", "pt-BR": "Exportar certificado da CA",
 }
 _DISCARD_TEMPORARY_TEXT = {
     "en": ("Discard the temporary project?",
@@ -486,6 +500,9 @@ def _parse_request(raw: str | None) -> dict | None:
         if (fields.keys() != allowed or type(fields["listenerIndex"]) is not int
                 or not 0 <= fields["listenerIndex"] < 8 or len(json.loads(raw, object_pairs_hook=list)) != len(allowed)):
             return None
+    elif action in _CA_ACTIONS:
+        if fields.keys() != allowed or len(json.loads(raw, object_pairs_hook=list)) != len(allowed):
+            return None
     elif action in ("history", "resources"):
         before = fields.get("before")
         query = fields.get("query", "")
@@ -510,6 +527,12 @@ def _parse_request(raw: str | None) -> dict | None:
         if action == "replay" and (
             any(not isinstance(fields.get(name), str) for name in _REPLAY_FIELDS)
             or ("attempt" in fields and not _valid_identifier(fields["attempt"]))
+            or ("headers" in fields and (
+                not isinstance(fields["headers"], list) or len(fields["headers"]) > 64
+                or any(not isinstance(pair, list) or len(pair) != 2
+                       or not isinstance(pair[0], str) or not isinstance(pair[1], str)
+                       or len(pair[0]) > 256 or len(pair[1]) > 8192 for pair in fields["headers"])
+            ))
         ):
             return None
     return fields
@@ -528,6 +551,7 @@ def _default_error(action: str) -> str:
         "workbenchLoad": "workbench_load_failed", "workbenchSave": "workbench_save_unconfirmed",
         "scopeLoad": "scope_load_failed", "scopeSave": "scope_save_unconfirmed",
         "listenerSettingsLoad": "listener_settings_load_failed", "listenerSettingsSave": "listener_settings_save_unconfirmed",
+        "caStatus": "ca_unavailable", "caEnsure": "ca_invalid", "caExport": "ca_export_unconfirmed",
         "organizerLoad": "organizer_load_failed", "organizerSave": "organizer_save_unconfirmed",
         "evidencePreview": "evidence_preview_failed", "evidenceSave": "evidence_save_unconfirmed",
         "harPreview": "har_invalid", "harImport": "har_import_unconfirmed",
@@ -633,6 +657,7 @@ def _run_project(
     if selection.stamp is None and (large_workspace or action in _HISTORY_FILTER_ACTIONS
                                     or action == "replay" or action in _SCOPE_ACTIONS
                                     or action in _LISTENER_SETTINGS_ACTIONS
+                                    or action in _CA_ACTIONS
                                     or action in _EVIDENCE_ACTIONS or action in _HAR_ACTIONS
                                     or action in _REVIEW_REPORT_ACTIONS or action in _RESOURCE_ANALYSIS_ACTIONS
                                     or action in ("apiCompare", "passiveReview", "searchMessages", _ENCRYPTED_COPY)):
@@ -640,6 +665,7 @@ def _run_project(
     mode = {
         "create": "create", "annotate": "annotate", "replay": "replay", "workbenchSave": "workbench-save",
         "scopeSave": "scope-save", "listenerSettingsSave": "listener-settings-save",
+        "caEnsure": "ca-ensure", "caExport": "ca-export",
         "organizerSave": "organizer-save", "evidenceSave": "evidence-save",
         "reviewReportSave": "evidence-save", "resourceReportSave": "evidence-save",
         _ENCRYPTED_COPY: "encrypted-copy",
@@ -649,6 +675,10 @@ def _run_project(
     if action in _REPORT_EXPORTS:
         if destination is None:
             return _failure("evidence_save_failed")
+        payload["_destination"] = str(destination)
+    if action == "caExport":
+        if destination is None or not destination.is_absolute() or destination.suffix.casefold() != ".pem":
+            return _failure("ca_export_failed")
         payload["_destination"] = str(destination)
     if encrypted_copy:
         if (destination is None or not destination.is_absolute() or destination.suffix.casefold() != ENCRYPTED_PROJECT_SUFFIX
@@ -786,6 +816,14 @@ def _verify_capture_read(result: dict, fields: dict) -> dict:
         return _failure(code if isinstance(code, str) and code in _CAPTURE_READ_ERRORS else "capture_unconfirmed")
     if fields["action"] == "history":
         if not _valid_history_reply(result, fields.get("source")):
+            return _failure("capture_unconfirmed")
+    elif fields["action"] == "resources":
+        rows, omitted = result.get("rows"), result.get("omittedCount")
+        if (result.keys() != {"ok", "project", "rows", "nextBefore", "omittedCount"}
+                or not isinstance(result["project"], str) or not result["project"]
+                or not isinstance(rows, list) or type(omitted) is not int or omitted < 0 or len(rows) + omitted > 200
+                or (result["nextBefore"] is not None and not _valid_identifier(result["nextBefore"]))
+                or any(not isinstance(row, dict) for row in rows)):
             return _failure("capture_unconfirmed")
     elif (result.keys() - {"details"} != {"ok", "id", "method", "url", "status", "request", "response", "annotation"}
             or result["id"] != fields["id"] or not isinstance(result["request"], dict)
@@ -986,6 +1024,11 @@ def _run_capture(client: CaptureClient, selection: _Selection, fields: dict) -> 
     action = fields["action"]
     payload = dict(fields)
     if action == "captureStart":
+        try:
+            with closing(Project(selection.path, create=False, read_only=True, password=selection.passphrase)) as project:
+                client.inspect_tls = listener_network_settings(project.listener_settings()).tls_inspection
+        except (OSError, ValueError):
+            return _failure("capture_start_failed"), False
         payload.update(_projectPath=str(selection.path), _projectStamp=selection.stamp)
         if selection.passphrase is not None:
             payload["_passphrase"] = selection.passphrase
@@ -1375,6 +1418,8 @@ class DesktopWindow:
                 self._choose_encrypted_copy()
             elif self._pending.action in _REPORT_EXPORTS:
                 self._choose_evidence_destination()
+            elif self._pending.action == "caExport":
+                self._choose_ca_destination()
             elif self._pending.action == "harPreview":
                 self._choose_har_source()
             elif self._pending.action == "harImport":
@@ -1486,6 +1531,36 @@ class DesktopWindow:
         dialog.connect("response", self._chosen_evidence_destination, self._selected, suffix)
         self._dialog = dialog
         dialog.show()
+
+    def _choose_ca_destination(self) -> None:
+        selection = self._selected
+        if selection is None or selection.stamp is None:
+            self._complete(_failure("no_project"))
+            return
+        locale = self._dialog_locale()
+        dialog = self.Gtk.FileChooserDialog(
+            title=_CA_DIALOG_TITLE[locale], transient_for=self.window, modal=True,
+            action=self.Gtk.FileChooserAction.SAVE,
+        )
+        dialog.set_name("ca-save-chooser")
+        dialog.set_local_only(True)
+        dialog.set_do_overwrite_confirmation(False)
+        dialog.set_current_name("wiresift-ca.pem")
+        file_filter = self.Gtk.FileFilter()
+        file_filter.set_name("PEM")
+        file_filter.add_pattern("*.pem")
+        dialog.add_filter(file_filter)
+        dialog.add_button(_LABELS[locale][4], self.Gtk.ResponseType.CANCEL)
+        dialog.add_button(_EVIDENCE_DIALOG_TEXT[locale][1], self.Gtk.ResponseType.ACCEPT)
+        dialog.set_default_response(self.Gtk.ResponseType.ACCEPT)
+        dialog.connect("response", self._chosen_ca_destination, selection)
+        self._dialog = dialog
+        dialog.show()
+
+    def _chosen_ca_destination(self, dialog, response, selection: _Selection) -> None:
+        path = self._take_save_destination(dialog, response, selection, ".pem", "ca_export_failed")
+        if path is not None:
+            self._start_worker(selection, destination=path)
 
     def _chosen_evidence_destination(self, dialog, response, selection: _Selection, suffix: str) -> None:
         path = self._take_save_destination(dialog, response, selection, suffix, "evidence_save_failed")
@@ -1749,7 +1824,15 @@ class DesktopWindow:
             return result, keep
         if not keep or listener_index >= len(client.bound_addresses):
             return _failure("browser_requires_capture"), keep
-        error = self._browser.open(browser_proxy(client.bound_addresses[listener_index]))
+        public_ca = None
+        if client.inspect_tls:
+            try:
+                public_ca = ca_public_path()
+            except (OSError, ValueError):
+                return _failure("browser_ca_invalid"), keep
+            if public_ca is None:
+                return _failure("browser_ca_invalid"), keep
+        error = self._browser.open(browser_proxy(client.bound_addresses[listener_index]), ca_path=public_ca)
         return ({"ok": True} if error is None else _failure(error)), keep
 
     def _capture_ready(self, request: _Request, selection: _Selection | None, client: CaptureClient, future) -> bool:
@@ -1847,6 +1930,22 @@ class DesktopWindow:
                     self._set_selection(None)
                 self._complete(_failure(fallback))
                 return False
+        if action in _CA_ACTIONS:
+            present = result.get("present")
+            fingerprint = result.get("sha256")
+            valid = (
+                result.get("ok") is True
+                and (
+                    action == "caStatus" and type(present) is bool
+                    and (result.keys() == {"ok", "present"} if not present else
+                         result.keys() == {"ok", "present", "sha256"} and _is_digest(fingerprint))
+                    or action == "caEnsure" and present is True
+                    and result.keys() == {"ok", "present", "sha256"} and _is_digest(fingerprint)
+                    or action == "caExport" and result.keys() == {"ok", "sha256"} and _is_digest(fingerprint)
+                )
+            )
+            self._complete(result if valid else _failure(fallback))
+            return False
         stamp = result.pop("_projectStamp", None)
         result.pop("_passphrase", None)
         if action == "history" and not _valid_history_reply(result, request.fields.get("source")):

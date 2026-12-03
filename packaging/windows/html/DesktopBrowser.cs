@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Security;
+using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
@@ -10,9 +11,10 @@ using Microsoft.Win32.SafeHandles;
 namespace WireSiftDesktop;
 
 // MainForm owns this session on the UI thread, including asynchronous exit handling.
-internal sealed class DesktopBrowser(Func<DirectoryInfo> createProfile) : IDisposable
+internal sealed class DesktopBrowser(Func<string?, DirectoryInfo> createProfile) : IDisposable
 {
-    private sealed record Session(string Proxy, SafeFileHandle Job, Process Process, Task Exited, DirectoryInfo Profile);
+    private sealed record Session(string Proxy, SafeFileHandle Job, Process Process, Task Exited,
+        DirectoryInfo Profile, string? CaFingerprint, bool CaSetupRequired);
 
     private static readonly string InstallDirectory = Path.Combine(AppContext.BaseDirectory, "Chromium");
     private static readonly string Executable = Path.Combine(InstallDirectory, "chrome.exe");
@@ -38,13 +40,46 @@ internal sealed class DesktopBrowser(Func<DirectoryInfo> createProfile) : IDispo
     }
 
     internal bool RequiresClose => session is not null || !cleanup.IsCompleted;
+    internal bool RequiresCaSetup => session is { Exited.IsCompleted: false, CaSetupRequired: true } active &&
+        !CaAcknowledged(active.CaFingerprint, active.Profile);
 
-    internal async Task<string?> OpenAsync(IPEndPoint endpoint, CancellationToken cancellation)
+    internal string PrepareCaExport(string fingerprint)
+    {
+        var path = Path.Combine(createProfile(fingerprint).FullName, "WireSift-CA.pem");
+        if (File.Exists(path)) File.Delete(path);
+        return path;
+    }
+
+    internal string CaImportPath(string fingerprint)
+    {
+        var path = Path.Combine(createProfile(fingerprint).FullName, "WireSift-CA.pem");
+        var info = new FileInfo(path);
+        if (!info.Exists) throw new FileNotFoundException("Public CA export is unavailable.");
+        if (info.Length is < 1 or > 16_384 ||
+            info.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new InvalidDataException();
+        const string begin = "-----BEGIN CERTIFICATE-----";
+        const string end = "-----END CERTIFICATE-----";
+        var pem = File.ReadAllText(path, Encoding.ASCII);
+        var stop = pem.IndexOf(end, begin.Length, StringComparison.Ordinal);
+        if (!pem.StartsWith(begin, StringComparison.Ordinal) || stop <= begin.Length ||
+            !string.IsNullOrWhiteSpace(pem[(stop + end.Length)..])) throw new InvalidDataException();
+        try
+        {
+            var encoded = new string(pem[begin.Length..stop].Where(character => !char.IsWhiteSpace(character)).ToArray());
+            var der = Convert.FromBase64String(encoded);
+            if (!Convert.ToHexString(SHA256.HashData(der)).Equals(fingerprint, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException();
+        }
+        catch (FormatException) { throw new InvalidDataException(); }
+        return path;
+    }
+
+    internal async Task<string?> OpenAsync(IPEndPoint endpoint, string? caFingerprint, CancellationToken cancellation)
     {
         string proxy = endpoint.ToString();
         if (session is { Exited.IsCompleted: false } current)
         {
-            if (current.Proxy != proxy) return "browser_listener_in_use";
+            if (current.Proxy != proxy || current.CaFingerprint != caFingerprint) return "browser_listener_in_use";
             current.Process.Refresh();
             nint window = current.Process.MainWindowHandle;
             if (window != 0)
@@ -59,8 +94,8 @@ internal sealed class DesktopBrowser(Func<DirectoryInfo> createProfile) : IDispo
         cancellation.ThrowIfCancellationRequested();
         if (!IsAvailable()) return "browser_unavailable";
         if (HasManagedOverrides()) return "browser_launch_failed";
-        var profile = createProfile();
-        var active = Start(profile, proxy);
+        var profile = createProfile(caFingerprint);
+        var active = Start(profile, proxy, caFingerprint);
         session = active;
         _ = ObserveExitAsync(active);
         try
@@ -89,7 +124,7 @@ internal sealed class DesktopBrowser(Func<DirectoryInfo> createProfile) : IDispo
                 if (policies is null) continue;
                 if (policies.GetValueNames().Any(ManagedOverrides.Contains) ||
                     policies.GetSubKeyNames().Any(ManagedOverrides.Contains) ||
-                    Equals(policies.GetValue("BrowserGuestModeEnabled"), 0) ||
+                    policies.GetValue("IncognitoModeAvailability") is not null ||
                     Equals(policies.GetValue("RoamingProfileSupportEnabled"), 1)) return true;
             }
         }
@@ -120,16 +155,40 @@ internal sealed class DesktopBrowser(Func<DirectoryInfo> createProfile) : IDispo
         try { await active.Exited.WaitAsync(TimeSpan.FromSeconds(2)); }
         catch (Exception error) when (error is InvalidOperationException or Win32Exception or TimeoutException) { }
         finally { active.Process.Dispose(); }
-        for (int attempt = 0; attempt < 30 && !await Task.Run(() => TryDeleteProfile(active.Profile)); attempt++)
-            await Task.Delay(100);
     }
 
-    private static bool TryDeleteProfile(DirectoryInfo profile)
+    internal bool AcknowledgeCa(string fingerprint)
     {
-        try { profile.Delete(recursive: true); }
-        catch (DirectoryNotFoundException) { }
+        if (session is not { Exited.IsCompleted: false, CaSetupRequired: true } active ||
+            active.CaFingerprint != fingerprint) return false;
+        // This records a user's import confirmation; Chromium still verifies every TLS certificate.
+        var marker = Path.Combine(active.Profile.FullName, "wiresift-ca-confirmed.sha256");
+        var temporary = marker + $".{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temporary, fingerprint, Encoding.ASCII);
+            File.Move(temporary, marker, overwrite: true);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            try { File.Delete(temporary); }
+            catch (Exception cleanupError) when (cleanupError is IOException or UnauthorizedAccessException) { }
+            return false;
+        }
+    }
+
+    private static bool CaAcknowledged(string? fingerprint, DirectoryInfo profile)
+    {
+        if (fingerprint is null) return false;
+        try
+        {
+            var marker = Path.Combine(profile.FullName, "wiresift-ca-confirmed.sha256");
+            var info = new FileInfo(marker);
+            if (!info.Exists || info.Length != 64 || info.Attributes.HasFlag(FileAttributes.ReparsePoint)) return false;
+            return File.ReadAllText(marker, Encoding.ASCII) == fingerprint;
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
-        return true;
     }
 
     public void Dispose()
@@ -138,11 +197,11 @@ internal sealed class DesktopBrowser(Func<DirectoryInfo> createProfile) : IDispo
         session = null;
         active.Job.Dispose();
         active.Process.Dispose();
-        TryDeleteProfile(active.Profile);
     }
 
-    private static Session Start(DirectoryInfo profile, string proxy)
+    private static Session Start(DirectoryInfo profile, string proxy, string? caFingerprint)
     {
+        bool caSetupRequired = caFingerprint is not null && !CaAcknowledged(caFingerprint, profile);
         SafeFileHandle job = CreateJobObject(0, null);
         Process? process = null;
         try
@@ -155,10 +214,11 @@ internal sealed class DesktopBrowser(Func<DirectoryInfo> createProfile) : IDispo
             if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, in limits,
                 (uint)Marshal.SizeOf<ExtendedLimitInformation>())) throw new Win32Exception();
 
-            // These fixed arguments contain a generated profile path and a validated numeric endpoint.
+            // These fixed arguments contain an app-owned profile path and a validated numeric endpoint.
             var command = new StringBuilder($"\"{Executable}\" \"--user-data-dir={profile.FullName}\" " +
                 $"--proxy-server=http://{proxy} --proxy-bypass-list=<-loopback> --disable-background-networking " +
-                "--guest --no-first-run --no-default-browser-check --new-window about:blank");
+                "--incognito --no-first-run --no-default-browser-check --new-window " +
+                (caSetupRequired ? "chrome://certificate-manager" : "about:blank"));
             var startup = new StartupInformation { Size = (uint)Marshal.SizeOf<StartupInformation>() };
             if (!CreateProcess(Executable, command, 0, 0, false, CreateSuspended, 0, InstallDirectory,
                 in startup, out var created)) throw new Win32Exception();
@@ -173,13 +233,12 @@ internal sealed class DesktopBrowser(Func<DirectoryInfo> createProfile) : IDispo
             process = Process.GetProcessById(checked((int)created.ProcessId));
             var exited = process.WaitForExitAsync();
             if (ResumeThread(thread) == uint.MaxValue) throw new Win32Exception();
-            return new Session(proxy, job, process, exited, profile);
+            return new Session(proxy, job, process, exited, profile, caFingerprint, caSetupRequired);
         }
         catch
         {
             job.Dispose();
             process?.Dispose();
-            TryDeleteProfile(profile);
             throw;
         }
     }

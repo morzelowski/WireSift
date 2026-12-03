@@ -637,8 +637,8 @@ class WorkspaceSmoke:
         host, port = address.split(":")
         assert host == "127.0.0.1" and 1 <= int(port) <= 65535
         assert self.js("""!document.querySelector('#search').disabled &&
-                       ['#open-project', '#new-project', '#workspace-target']
-                       .every(selector => document.querySelector(selector).disabled)""")
+                       ['#open-project', '#new-project'].every(selector => document.querySelector(selector).disabled) &&
+                       ['#workspace-target', '#workspace-proxy'].every(selector => !document.querySelector(selector).disabled)""")
         return int(port)
 
     def wait_saved(self, count: int) -> None:
@@ -806,6 +806,14 @@ class WorkspaceSmoke:
                 assert self.js("""document.querySelector('#annotation-note').readOnly &&
                                document.querySelector('#annotation-bookmarked').disabled &&
                                document.querySelector('#annotation-save').disabled""")
+
+                self.click("#workspace-target")
+                self.wait_js("""document.querySelector('#workspace-target').getAttribute('aria-current') === 'page' &&
+                    [...document.querySelectorAll('#resource-tree button[data-resource-kind="origin"]')]
+                        .some(button => button.dataset.resourceLabel.includes('127.0.0.1:'))""", "live Target site map")
+                self.click("#workspace-proxy")
+                self.wait_js(large_exchange, "return to the selected exchange during live capture")
+                assert self.history_selection() == ["inventory", captured_id]
 
                 self.click("#capture-stop")
                 self.wait_js("document.querySelector('#capture-status').dataset.state === 'stopped'", "capture stopped")

@@ -17,6 +17,8 @@ A local Apple Silicon run with macOS 27.0.1 and Google Chrome 158.0.8127.37 obse
 
 Hosted CI for `ce6f210` verified the visible window, saved response, removal of the temporary profile, and fresh-process reopen on all three platforms. The jobs used Chrome 158.0.8127.36 on Ubuntu 24.04, 158.0.8127.37 on macOS, and 158.0.8127.89 on Windows Server 2025. Concurrent use with an existing user profile and attachment to already-running windows still need separate evidence. [Ubuntu job](https://github.com/morzelowski/WireSift/actions/runs/46620484772/job/142548621217) · [macOS job](https://github.com/morzelowski/WireSift/actions/runs/46620484772/job/142548621243) · [Windows job](https://github.com/morzelowski/WireSift/actions/runs/46620484772/job/142548620732)
 
+The bundled HTML workspace uses a separate browser flow. Linux keeps a disposable profile with local NSS trust. macOS and Windows retain an application-owned profile for each local CA fingerprint and open Chromium in incognito mode. The first inspected HTTPS launch on those platforms asks the user to import the public CA certificate in that profile. A new CA fingerprint opens a fresh profile; the private key is never copied into Chromium.
+
 ## First-use choices
 
 | Choice | UI action and evidence | Scope and first platform gate |

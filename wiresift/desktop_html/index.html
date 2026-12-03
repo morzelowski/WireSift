@@ -69,6 +69,7 @@
                 <select id="browser-listener" disabled></select>
               </label>
               <button id="browser-open" type="button" data-i18n="browserOpen" disabled>Open browser</button>
+              <button id="browser-ca-acknowledge" type="button" data-i18n="browserCaAcknowledge" hidden disabled>I imported the CA</button>
               <span id="browser-status" class="muted" role="status" hidden></span>
             </div>
           </div>
@@ -204,6 +205,7 @@
     <section id="proxy-settings-panel" class="proxy-settings-panel" aria-labelledby="workspace-title" tabindex="-1" hidden>
       <nav id="settings-nav" class="surface settings-nav" data-aria="settings" aria-label="Settings">
         <button id="settings-listeners-nav" type="button" class="settings-nav-button" data-i18n="proxyListeners" aria-controls="settings-listeners" hidden>Proxy listeners</button>
+        <button id="settings-network-nav" type="button" class="settings-nav-button" data-i18n="settingsNetwork" aria-controls="settings-network" hidden>Network</button>
         <button id="settings-appearance-nav" type="button" class="settings-nav-button" data-i18n="appearance" aria-controls="settings-appearance" aria-current="page">Appearance</button>
       </nav>
       <div class="settings-content">
@@ -288,6 +290,68 @@
             <p id="capture-port-error" data-i18n="captureInvalidPort" role="alert" hidden>Enter a whole number from 0 to 65535.</p>
             <p id="capture-settings-locked" class="muted" data-i18n="captureSettingsLocked" hidden>Stop capture to change the interface or port.</p>
           </section>
+        </section>
+        <section id="settings-network" aria-labelledby="settings-network-title" hidden>
+          <header class="settings-title">
+            <h2 id="settings-network-title" data-i18n="settingsNetwork">Network</h2>
+          </header>
+          <form id="network-settings-form" class="network-settings-form" novalidate>
+            <section class="surface settings-card" aria-labelledby="network-upstream-title">
+              <header class="panel-header"><h3 id="network-upstream-title" data-i18n="networkUpstream">Upstream proxy</h3></header>
+              <div class="network-settings-fields">
+                <label for="network-route" data-i18n="networkConnection">Connection</label>
+                <select id="network-route" aria-controls="network-upstream-fields" disabled>
+                  <option value="direct" data-i18n="networkDirect">Direct</option>
+                  <option value="upstream" data-i18n="networkConnectGateway">HTTP CONNECT gateway</option>
+                </select>
+                <div id="network-upstream-fields" class="network-upstream-fields" hidden>
+                  <label><span data-i18n="networkGatewayHost">Gateway host</span>
+                    <input id="network-upstream-host" type="text" maxlength="254" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="network-upstream-help" aria-errormessage="network-host-error" disabled>
+                  </label>
+                  <label><span data-i18n="capturePort">Port</span>
+                    <input id="network-upstream-port" type="number" min="1" max="65535" step="1" inputmode="numeric" aria-errormessage="network-port-error" disabled>
+                  </label>
+                  <p id="network-host-error" class="network-field-error" data-i18n="networkInvalidHost" hidden>Enter a hostname or IP address.</p>
+                  <p id="network-port-error" class="network-field-error" data-i18n="networkInvalidPort" hidden>Enter a whole number from 1 to 65535.</p>
+                  <p id="network-upstream-help" class="muted" data-i18n="networkGatewayHelp">The gateway must allow CONNECT to the selected destination port, including local destinations.</p>
+                </div>
+              </div>
+            </section>
+            <section class="surface settings-card" aria-labelledby="network-dns-title">
+              <header class="panel-header"><h3 id="network-dns-title">DNS</h3></header>
+              <div class="network-settings-fields">
+                <label for="network-dns-preference" data-i18n="networkDnsPreference">Preferred IP version</label>
+                <select id="network-dns-preference" aria-describedby="network-dns-help" disabled>
+                  <option value="system" data-i18n="networkDnsSystem">System order</option>
+                  <option value="ipv4" data-i18n="networkDnsIPv4">Prefer IPv4</option>
+                  <option value="ipv6" data-i18n="networkDnsIPv6">Prefer IPv6</option>
+                </select>
+                <p id="network-dns-help" class="muted" data-i18n="networkDnsHelp">WireSift resolves destination names with the system resolver and checks each address. If needed, it tries the other IP version.</p>
+              </div>
+            </section>
+            <section class="surface settings-card" aria-labelledby="network-tls-title">
+              <header class="panel-header"><h3 id="network-tls-title" data-i18n="networkTlsTitle">HTTPS inspection</h3></header>
+              <label class="network-inspection-toggle" for="network-tls-inspection">
+                <input id="network-tls-inspection" type="checkbox" aria-describedby="network-tls-help" disabled>
+                <span data-i18n="networkTlsEnable">Inspect HTTPS traffic through this proxy</span>
+              </label>
+              <p id="network-tls-help" class="muted" data-i18n="networkTlsHelp">WireSift issues certificates for requested hosts from its local CA. Install that public CA in external browsers. The bundled browser uses its own isolated trust setup where supported.</p>
+              <div class="network-ca-controls" role="group" aria-labelledby="network-tls-title">
+                <p id="network-ca-status" class="muted" role="status" aria-live="polite"></p>
+                <div class="network-ca-actions">
+                  <button id="network-ca-create" type="button" data-i18n="networkCaCreate" disabled>Create local CA</button>
+                  <button id="network-ca-export" type="button" data-i18n="networkCaExport" disabled>Export CA certificate</button>
+                  <button id="network-ca-refresh" type="button" data-i18n="networkCaRefresh" disabled>Refresh status</button>
+                </div>
+              </div>
+            </section>
+            <div class="network-settings-actions">
+              <button id="network-save" type="submit" data-i18n="networkSave" disabled>Save network settings</button>
+              <button id="network-retry" type="button" data-i18n="retry" hidden>Retry</button>
+              <p id="network-settings-status" class="muted" role="status" tabindex="-1"></p>
+              <p id="network-settings-applied" class="muted" hidden></p>
+            </div>
+          </form>
         </section>
         <section id="settings-appearance" aria-labelledby="settings-appearance-title">
           <header class="settings-title"><h2 id="settings-appearance-title" data-i18n="appearance">Appearance</h2></header>
@@ -468,52 +532,43 @@
       <p id="workbench-empty" class="empty" data-i18n="workbenchEmpty" tabindex="-1">Open a captured request in Workbench from its inspector.</p>
       <div id="workbench-draft" class="workbench-draft" hidden>
         <div class="workbench-controls">
-          <label><span data-i18n="workbenchDestination">Local destination</span>
-            <input id="workbench-origin" type="text" maxlength="32" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="workbench-origin-hint">
+          <label><span data-i18n="workbenchDestination">Destination origin</span>
+            <input id="workbench-origin" type="text" maxlength="1024" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="workbench-origin-hint">
           </label>
           <div class="workbench-send-actions">
             <button id="workbench-send" type="button" data-i18n="workbenchSend">Send</button>
             <button id="workbench-cancel" type="button" data-i18n="workbenchCancel" hidden>Cancel request</button>
           </div>
-          <p id="workbench-origin-hint" class="muted" data-i18n="workbenchOriginHint">Use an HTTP address with 127.0.0.1 or [::1] and a port.</p>
+          <p id="workbench-origin-hint" class="muted" data-i18n="workbenchOriginHint">Use an HTTP or HTTPS origin, for example https://example.com:8443.</p>
         </div>
         <div id="workbench-pair" class="split editors">
           <section id="workbench-request" class="surface editor decoder-editor" aria-labelledby="workbench-request-title">
-            <div class="panel-header"><h2 id="workbench-request-title" data-i18n="request">Request</h2></div>
-            <div class="workbench-fields">
-              <label><span data-i18n="method">Method</span>
-                <select id="workbench-method">
-                  <option value="" data-i18n="workbenchSelectMethod">Choose method</option>
-                  <option>GET</option><option>HEAD</option><option>POST</option><option>PUT</option>
-                  <option>PATCH</option><option>DELETE</option><option>OPTIONS</option>
-                </select>
-              </label>
-              <label><span data-i18n="path">Path</span>
-                <input id="workbench-path" type="text" maxlength="2048" spellcheck="false" autocapitalize="off" autocomplete="off">
-              </label>
-              <label class="workbench-type"><span data-i18n="workbenchContentType">Content-Type (optional)</span>
-                <input id="workbench-content-type" type="text" maxlength="128" spellcheck="false" autocapitalize="off" autocomplete="off">
-              </label>
-            </div>
-            <p class="message-notice" data-i18n="workbenchSourceHint">Captured headers and URL query are excluded. Review the body before sending.</p>
-            <div class="panel-header workbench-body-tools">
-              <label for="workbench-request-body" data-i18n="workbenchBody">Body</label>
+            <div class="panel-header">
+              <h2 id="workbench-request-title" data-i18n="request">Request</h2>
               <span class="spacer"></span>
-              <select id="workbench-request-format" data-aria="decoderInputFormat" aria-label="Input format">
-                <option value="text" data-i18n="decoderText">UTF-8 text</option>
-                <option value="hex" data-i18n="decoderHexBytes">Hex bytes</option>
-              </select>
+              <div id="workbench-request-views" class="message-views" role="group" data-aria="workbenchRequestView" aria-label="Request view">
+                <button type="button" data-workbench-view="raw" data-i18n="raw">Raw</button>
+                <button type="button" data-workbench-view="hex" data-i18n="hex">Hex</button>
+              </div>
+            </div>
+            <p class="message-notice" data-i18n="workbenchSourceHint">Edit the request line, headers and body together. Check the target service before sending.</p>
+            <div class="panel-header workbench-message-actions">
+              <button id="workbench-clear-headers" type="button" data-i18n="workbenchClearHeaders">Clear headers</button>
               <button id="workbench-replace-body" type="button" data-i18n="workbenchReplaceBody">Clear body</button>
             </div>
             <p id="workbench-request-notice" class="message-notice" role="status" hidden></p>
-            <textarea id="workbench-request-body" maxlength="12288" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="workbench-request-notice"></textarea>
+            <textarea id="workbench-request-message" maxlength="65536" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="workbench-request-notice"></textarea>
           </section>
           <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="workbench-request" data-aria="workbenchResize" aria-label="Resize request and response panels"></div>
           <section id="workbench-response" class="surface editor decoder-editor" aria-labelledby="workbench-response-title">
             <div class="panel-header">
               <h2 id="workbench-response-title" data-i18n="response">Response</h2>
               <span class="spacer"></span>
-              <span id="workbench-response-format" class="muted"></span>
+              <span id="workbench-response-size" class="muted"></span>
+              <div id="workbench-response-views" class="message-views" role="group" data-aria="workbenchResponseView" aria-label="Response view">
+                <button type="button" data-workbench-response-view="raw" data-i18n="raw">Raw</button>
+                <button type="button" data-workbench-response-view="hex" data-i18n="hex">Hex</button>
+              </div>
             </div>
             <div id="workbench-history" class="workbench-history" role="group" data-aria="workbenchHistory" aria-label="Send history" hidden>
               <button id="workbench-history-prev" type="button" data-i18n="workbenchHistoryPrev">Previous</button>
@@ -522,10 +577,12 @@
               <button id="workbench-history-restore" type="button" data-i18n="workbenchRestore">Restore to editor</button>
             </div>
             <p id="workbench-response-empty" class="empty" data-i18n="workbenchResponseEmpty">The response appears after you send the draft.</p>
-            <p id="workbench-response-request" class="message-notice" hidden><span id="workbench-history-request"></span></p>
-            <pre id="workbench-response-head" class="workbench-response-head" tabindex="0" data-aria="responseHeaders" aria-label="Response headers" hidden></pre>
+            <details id="workbench-response-request" class="workbench-sent-request" hidden>
+              <summary data-i18n="workbenchSentRequest">Sent request</summary>
+              <pre id="workbench-history-request-message" tabindex="0"></pre>
+            </details>
             <p id="workbench-response-notice" class="message-notice" role="status" hidden></p>
-            <textarea id="workbench-response-body" readonly spellcheck="false" data-aria="workbenchResponseBody" aria-label="Response body" hidden></textarea>
+            <textarea id="workbench-response-message" readonly spellcheck="false" data-aria="workbenchResponseMessage" aria-label="Response message" hidden></textarea>
           </section>
         </div>
         <p id="workbench-status" class="workbench-status" role="status"></p>
@@ -1368,6 +1425,14 @@
     <span id="project-copy-notice" hidden></span>
     <span id="preference-save-error" data-i18n="appearanceSaveFailed" hidden>Could not save your display preferences.</span>
   </footer>
+  <dialog id="workbench-credential-dialog" class="workbench-credential-dialog" aria-labelledby="workbench-credential-title">
+    <h2 id="workbench-credential-title" data-i18n="workbenchCredentialTitle">Send this request to a different target?</h2>
+    <p data-i18n="workbenchCredentialWarning">This request may contain data from the captured target, including credentials. Review it before sending to the edited target.</p>
+    <form method="dialog" class="workbench-credential-actions">
+      <button id="workbench-credential-cancel" value="cancel" data-i18n="workbenchCredentialCancel">Cancel</button>
+      <button value="send" data-i18n="workbenchCredentialSend">Send once</button>
+    </form>
+  </dialog>
   <dialog id="command-palette" class="command-palette" aria-labelledby="command-palette-title">
     <header class="command-palette-header">
       <h2 id="command-palette-title" data-i18n="paletteTitle">Command palette</h2>

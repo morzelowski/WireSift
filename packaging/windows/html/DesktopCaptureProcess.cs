@@ -171,6 +171,8 @@ internal sealed class DesktopCaptureProcess(IReadOnlyList<CaptureListener> liste
     {
         if (request.Action == "history")
             return ProjectBridge.ValidHistoryPage(request, reply);
+        if (request.Action == "resources")
+            return ProjectBridge.ValidResourcePage(reply);
 
         bool hasDetails = reply.ContainsKey("details");
         return reply.Count == (hasDetails ? 9 : 8) && (!hasDetails || reply["details"] is JsonObject) &&

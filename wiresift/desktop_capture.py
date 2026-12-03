@@ -1,5 +1,6 @@
 """Own a Rust same-device HTTP capture session for a desktop window over private stdio."""
 
+from contextlib import closing
 from functools import partial
 import json
 from pathlib import Path
@@ -8,15 +9,17 @@ import sys
 from time import monotonic, sleep
 from uuid import uuid4
 
+from .ca_store import ca_directory, ensure_ca
 from .capture import CaptureSession, CaptureStatus, HttpListenerConfig
 from .desktop_project import (
-    _history, _history_request, _history_selectors, _id, _passphrase, _reply_frame, _scope_only, _selected_exchange,
+    _history, _history_request, _history_selectors, _id, _passphrase, _reply_frame, _resources, _scope_only,
+    _selected_exchange,
 )
 from .diagnostics import DiagnosticLog, Event, capture_event_counts, diagnostics_path
-from .listener_settings import HTTP_LISTENER_LIMIT, listener_endpoints
+from .listener_settings import HTTP_LISTENER_LIMIT, listener_endpoints, listener_network_settings
 from .native_proxy import NativeProxyUnavailable
 from .project import (
-    ENCRYPTED_PROJECT_SUFFIX, PROJECT_ERRORS, ProjectBusyError, ProjectChangedError,
+    ENCRYPTED_PROJECT_SUFFIX, PROJECT_ERRORS, Project, ProjectBusyError, ProjectChangedError,
     ProjectEncryptionUnavailable, ProjectUnlockError, closed_project_signature,
 )
 
@@ -156,11 +159,20 @@ def main() -> None:
         signature = closed_project_signature(path)
         if ":".join(map(str, signature)) != expected_stamp or path.suffix.casefold() != selected.suffix.casefold():
             raise ProjectChangedError("The capture project changed")
+        # The renderer sends listener controls only; the approved project determines the network route.
+        with closing(Project(path, create=False, read_only=True, password=password)) as project:
+            network = listener_network_settings(project.listener_settings())
+        if closed_project_signature(path) != signature:
+            raise ProjectChangedError("The capture project changed")
+        ca_path = None
+        if network.tls_inspection:
+            ensure_ca()
+            ca_path = ca_directory()
         listener = listeners[0]
         session = CaptureSession(
             path, None, bind_host=listener.bind_host, port=listener.port, additional_http_listeners=listeners[1:],
             http_engine="rust", password=password, project_signature=signature, same_device_bind=True,
-            desktop_proxy=True,
+            desktop_proxy=True, network=network, ca_directory=ca_path,
         )
         del password
         diagnostics = _CaptureDiagnostics()
@@ -182,7 +194,7 @@ def main() -> None:
         )
         _reply(ok=True, capture=_status(session.status, addresses))
         _serve_running(session, addresses, path, diagnostics)
-    except NativeProxyUnavailable:
+    except (NativeProxyUnavailable, ImportError):
         _error("capture_unavailable")
     except ProjectBusyError:
         _error("project_busy")
@@ -218,8 +230,11 @@ def _read_capture_project(session: CaptureSession, path: Path, command: dict) ->
             )
         elif command["action"] == "message" and command.keys() == {"action", "id"}:
             operation = partial(_selected_exchange, exchange_id=_id(command["id"]))
+        elif command["action"] == "resources" and command.keys() <= {"action", "before", "scopeOnly"}:
+            _, before = _history_request(command)
+            operation = partial(_resources, path=path, before=before, scope_only=_scope_only(command))
         else:
-            raise ValueError("Invalid capture history request")
+            raise ValueError("Invalid capture read request")
     except ValueError:
         return {"ok": False, "error": "invalid_request"}
 
@@ -246,7 +261,7 @@ def _serve_running(session: CaptureSession, addresses: tuple[str, ...], path: Pa
             status = session.status
             diagnostics.observe(status)
             _reply(ok=True, capture=_status(status, addresses))
-        elif command.get("action") in ("history", "message"):
+        elif command.get("action") in ("history", "message", "resources"):
             reply = _read_capture_project(session, path, command)
             _reply(**reply)
             if reply.get("error") == "project_changed":

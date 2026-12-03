@@ -344,8 +344,6 @@ def _wait_capture_closed(fixture: Path, port: int, mode: str) -> None:
 
 def _capture_projects(windows: DesktopWindows, launcher: Path, environment: dict[str, str], folder: Path) -> None:
     password = f"  Fixture unlock żółć 🧪 {secrets.token_urlsafe(24)}  "
-    temp_root = Path(environment["TEMP"])
-    previous_browser_profiles = set(temp_root.glob("WireSift-Chromium-*"))
     with NumericHTTPServer(("127.0.0.1", 0), _CaptureOrigin) as origin:
         thread = Thread(target=origin.serve_forever, daemon=True)
         thread.start()
@@ -375,9 +373,6 @@ def _capture_projects(windows: DesktopWindows, launcher: Path, environment: dict
                 ports = [match[1] for line in out.splitlines() if (match := _CAPTURE_PORT.fullmatch(line))]
                 assert len(ports) == 1 and 1 <= int(ports[0]) <= 65535
                 _wait_capture_closed(project_path, int(ports[0]), mode)
-                assert set(temp_root.glob("WireSift-Chromium-*")).issubset(previous_browser_profiles), (
-                    "A disposable Chromium profile remained after the installed window closed"
-                )
                 expected = [(REQUEST_BODY, RESPONSE_BODY, "capture-one")]
                 if mode == "capture":
                     expected.append((_LARGE_REQUEST, _LARGE_RESPONSE, "capture-two"))

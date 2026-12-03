@@ -72,8 +72,10 @@ MACOSX_DEPLOYMENT_TARGET=13.0 "$python" "$source_root/engine/build_extension.py"
 (cd "$source_root" && "$python" -c '
 from wiresift._native_capture import Listener
 
-if not callable(getattr(Listener, "from_desktop_proxy", None)):
-    raise SystemExit("The HTML workspace requires desktop proxy routing in the Rust runtime")
+if (not callable(getattr(Listener, "from_desktop_proxy", None))
+        or getattr(Listener, "SUPPORTS_NETWORK_SETTINGS", False) is not True
+        or getattr(Listener, "SUPPORTS_TLS_INSPECTION", False) is not True):
+    raise SystemExit("The HTML workspace requires network settings and HTTPS inspection in the Rust runtime")
 ')
 
 cat > "$work/WireSift.py" <<'PY'

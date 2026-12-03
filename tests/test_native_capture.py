@@ -27,6 +27,7 @@ from tests.http_fixture import (
 )
 from tests.tls_fixture import local_tls_material, openssl_path, serve_tls_origin
 from wiresift.capture import CaptureSession
+from wiresift.listener_settings import NetworkSettings
 from wiresift.model import HttpClientSocket
 from wiresift.native_proxy import NativeProxy, NativeProxyUnavailable
 from wiresift.project import Project, ProjectEncryptionUnavailable
@@ -62,6 +63,53 @@ class NativeCaptureBridgeTests(unittest.TestCase):
         self.assertEqual([call.args for call in legacy.from_request.call_args_list], [(0, "127.0.0.1"), (0, "::1")])
         legacy.from_local_interfaces.assert_called_once_with(0, "0.0.0.0")
         modern.from_desktop_proxy.assert_not_called()
+
+    def test_desktop_proxy_passes_supported_network_options(self):
+        native = SimpleNamespace(port=4321, receive=lambda: None, stop=lambda: None, counts=lambda: (0, 0, 0, 0))
+        modern = SimpleNamespace(SUPPORTS_NETWORK_SETTINGS=True, from_desktop_proxy=Mock(return_value=native))
+        with patch.dict(sys.modules, {"wiresift._native_capture": SimpleNamespace(Listener=modern)}):
+            proxy = NativeProxy(None, lambda _: None, desktop_proxy=True,
+                                network=NetworkSettings("ipv6", ("::1", 3128)))
+            try:
+                self.assertEqual(proxy.start(), 4321)
+            finally:
+                proxy.stop()
+        modern.from_desktop_proxy.assert_called_once_with(
+            0, "127.0.0.1", upstream_host="::1", upstream_port=3128, dns_preference="ipv6",
+        )
+
+    def test_desktop_proxy_does_not_bypass_configured_network_on_an_older_runtime(self):
+        legacy = SimpleNamespace(from_desktop_proxy=Mock(), from_request=Mock(), from_local_interfaces=Mock())
+        with patch.dict(sys.modules, {"wiresift._native_capture": SimpleNamespace(Listener=legacy)}):
+            for network in (NetworkSettings("ipv4"), NetworkSettings(upstream=("gateway.test", 3128))):
+                with self.subTest(network=network), self.assertRaises(NativeProxyUnavailable):
+                    NativeProxy(None, lambda _: None, desktop_proxy=True, network=network)
+        legacy.from_desktop_proxy.assert_not_called()
+        legacy.from_request.assert_not_called()
+        legacy.from_local_interfaces.assert_not_called()
+
+    def test_tls_inspection_requires_new_engine_and_passes_private_ca_directory(self):
+        ca_directory = Path("/private/fixture/inspection-ca")
+        native = SimpleNamespace(port=4321, receive=lambda: None, stop=lambda: None, counts=lambda: (0, 0, 0, 0))
+        modern = SimpleNamespace(SUPPORTS_NETWORK_SETTINGS=True, SUPPORTS_TLS_INSPECTION=True,
+                                 from_desktop_proxy=Mock(return_value=native))
+        network = NetworkSettings(tls_inspection=True)
+        with patch.dict(sys.modules, {"wiresift._native_capture": SimpleNamespace(Listener=modern)}):
+            proxy = NativeProxy(None, lambda _: None, desktop_proxy=True, network=network, ca_directory=ca_directory)
+            try:
+                self.assertEqual(proxy.start(), 4321)
+            finally:
+                proxy.stop()
+        modern.from_desktop_proxy.assert_called_once_with(
+            0, "127.0.0.1", upstream_host=None, upstream_port=None, dns_preference="system",
+            inspect_tls=True, ca_directory=ca_directory,
+        )
+        with patch.dict(sys.modules, {"wiresift._native_capture": SimpleNamespace(Listener=modern)}):
+            with self.assertRaises(ValueError):
+                NativeProxy(None, lambda _: None, desktop_proxy=True, network=network)
+            modern.SUPPORTS_TLS_INSPECTION = False
+            with self.assertRaises(NativeProxyUnavailable):
+                NativeProxy(None, lambda _: None, desktop_proxy=True, network=network, ca_directory=ca_directory)
 
     def test_legacy_native_records_leave_client_socket_unavailable(self):
         records = []

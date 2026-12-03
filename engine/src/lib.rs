@@ -1,5 +1,6 @@
 //! Bounded HTTP capture and same-device desktop web forwarding.
 
+mod ca;
 mod http;
 mod public_web;
 #[cfg(feature = "python")]
@@ -8,29 +9,33 @@ pub mod tcp_stream;
 mod tls;
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, join, split};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{timeout, timeout_at};
+use tokio_rustls::TlsAcceptor;
 
 use http::{Framing, Header, HttpError};
 
 const ACTIVE_LIMIT: usize = 16;
 const CONNECTION_LIMIT: usize = 32;
+const TUNNEL_LIMIT: usize = 32;
 const EVENT_LIMIT: usize = 32;
 const QUEUE_TIMEOUT: Duration = Duration::from_secs(2);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 const LIFETIME: Duration = Duration::from_secs(30);
 const TUNNEL_LIFETIME: Duration = Duration::from_secs(300);
+const INSPECTED_CERT_LIMIT: usize = 64;
 const DNS_SHUTDOWN_GRACE: Duration = Duration::from_millis(100);
 
 #[derive(Clone)]
@@ -66,7 +71,7 @@ impl Origin {
     }
 
     fn default_port(&self) -> u16 {
-        if self.tls.is_some() { 443 } else { 80 }
+        if self.scheme == "https" { 443 } else { 80 }
     }
 
     fn authority(&self) -> String {
@@ -210,6 +215,7 @@ fn loopback_host(host: &str) -> Option<(String, IpAddr)> {
 
 use tls::TlsMetadata;
 
+#[derive(Clone, Copy)]
 pub(crate) struct HttpClientSocket {
     pub client_endpoint: SocketAddr,
     pub listener_endpoint: SocketAddr,
@@ -251,7 +257,43 @@ pub(crate) struct Capture {
 enum Routing {
     Fixed(Arc<Origin>),
     Local,
-    Desktop(public_web::Resolver),
+    Desktop {
+        route: public_web::Route,
+        inspection: Option<Arc<Inspection>>,
+    },
+}
+
+struct Inspection {
+    ca: ca::LocalCa,
+    client: tls::ClientFactory,
+    certificates: Mutex<HashMap<String, TlsAcceptor>>,
+}
+
+impl Inspection {
+    fn load(directory: &Path) -> io::Result<Self> {
+        Ok(Self {
+            ca: ca::LocalCa::load(directory)?,
+            client: tls::ClientFactory::load(None).map_err(io::Error::other)?,
+            certificates: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn acceptor(&self, host: &str) -> io::Result<TlsAcceptor> {
+        let mut certificates = self
+            .certificates
+            .lock()
+            .map_err(|_| io::Error::other("Certificate cache failed"))?;
+        if let Some(acceptor) = certificates.get(host) {
+            return Ok(acceptor.clone());
+        }
+        let (chain, key) = self.ca.issue(host)?;
+        let acceptor = tls::server_acceptor(chain, key).map_err(io::Error::other)?;
+        if certificates.len() >= INSPECTED_CERT_LIMIT {
+            certificates.clear();
+        }
+        certificates.insert(host.to_owned(), acceptor.clone());
+        Ok(acceptor)
+    }
 }
 
 impl Routing {
@@ -259,30 +301,30 @@ impl Routing {
         &'a self,
         request: &http::RequestHead,
         listener: SocketAddr,
-    ) -> Result<(Cow<'a, Origin>, String, TcpStream), u16> {
-        if let Self::Desktop(resolver) = self {
+    ) -> Result<(Cow<'a, Origin>, String, BufReader<TcpStream>), u16> {
+        if let Self::Desktop { route, .. } = self {
             let (scheme, authority, path) = absolute_target(&request.target)?;
-            if scheme.eq_ignore_ascii_case("http") && parse_authority(authority, 80).is_err() {
-                let endpoint = public_web::Endpoint::for_request(
-                    authority,
-                    request_host(request)?,
-                    80,
-                    false,
-                )?;
-                let upstream = resolver.connect(&endpoint, listener).await?;
-                let address = upstream.peer_addr().map_err(|_| 502u16)?;
-                let origin = Origin {
-                    scheme: "http",
-                    host: endpoint.host(),
-                    address,
-                    tls: None,
-                };
-                return Ok((Cow::Owned(origin), origin_form(path), upstream));
+            if !scheme.eq_ignore_ascii_case("http") {
+                return Err(if scheme.eq_ignore_ascii_case("https") {
+                    405
+                } else {
+                    400
+                });
             }
+            let endpoint =
+                public_web::Endpoint::for_request(authority, request_host(request)?, 80, false)?;
+            let (address, upstream) = route.connect(&endpoint, listener).await?;
+            let origin = Origin {
+                scheme: "http",
+                host: endpoint.host(),
+                address,
+                tls: None,
+            };
+            return Ok((Cow::Owned(origin), origin_form(path), upstream));
         }
         let (origin, target) = match self {
             Self::Fixed(origin) => (Cow::Borrowed(origin.as_ref()), origin.target(request)?),
-            Self::Local | Self::Desktop(_) => {
+            Self::Local | Self::Desktop { .. } => {
                 let (origin, target) = Origin::from_request(request, listener)?;
                 (Cow::Owned(origin), target)
             }
@@ -291,7 +333,7 @@ impl Routing {
             .await
             .map_err(|_| 504u16)?
             .map_err(|_| 502u16)?;
-        Ok((origin, target, upstream))
+        Ok((origin, target, BufReader::new(upstream)))
     }
 }
 
@@ -303,10 +345,23 @@ impl Capture {
         Self::start_routed(origin.map_or(Routing::Local, Routing::Fixed), bind_address)
     }
 
-    pub fn start_desktop_proxy(
+    pub fn start_desktop_proxy_inspecting(
         bind_address: SocketAddr,
+        upstream: Option<(&str, u16)>,
+        dns_preference: &str,
+        ca_directory: Option<&Path>,
     ) -> io::Result<(Self, mpsc::Receiver<Exchange>)> {
-        Self::start_routed(Routing::Desktop(public_web::Resolver::new()), bind_address)
+        let inspection = ca_directory
+            .map(Inspection::load)
+            .transpose()?
+            .map(Arc::new);
+        Self::start_routed(
+            Routing::Desktop {
+                route: public_web::Route::new(upstream, dns_preference)?,
+                inspection,
+            },
+            bind_address,
+        )
     }
 
     fn start_routed(
@@ -393,7 +448,15 @@ async fn accept(
     mut stop: oneshot::Receiver<()>,
     counters: Arc<Counters>,
 ) {
-    let active = Arc::new(Semaphore::new(ACTIVE_LIMIT));
+    let slots = Arc::new(ConnectionSlots {
+        http: Semaphore::new(ACTIVE_LIMIT),
+        tunnels: Semaphore::new(TUNNEL_LIMIT),
+    });
+    let connection_limit = if matches!(routing, Routing::Desktop { .. }) {
+        CONNECTION_LIMIT + TUNNEL_LIMIT
+    } else {
+        CONNECTION_LIMIT
+    };
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
@@ -424,17 +487,13 @@ async fn accept(
                 // Measure acceptance before the worker admission queue can delay the request.
                 let client_socket = accepted_destination.zip(checked_epoch_nanos(SystemTime::now()))
                     .map(|(listener_endpoint, accepted_ns)| HttpClientSocket { client_endpoint, listener_endpoint, accepted_ns });
-                if connections.len() >= CONNECTION_LIMIT {
+                if connections.len() >= connection_limit {
                     counters.dropped.fetch_add(1, Relaxed);
                     continue;
                 }
-                let (routing, send, active, counters) = (routing.clone(), send.clone(), active.clone(), counters.clone());
+                let (routing, send, slots, counters) = (routing.clone(), send.clone(), slots.clone(), counters.clone());
                 connections.spawn(async move {
-                    let Ok(Ok(_permit)) = timeout(QUEUE_TIMEOUT, active.acquire_owned()).await else {
-                        counters.dropped.fetch_add(1, Relaxed);
-                        return;
-                    };
-                    handle(client, client_socket, listener_endpoint, &routing, &send, &counters).await;
+                    handle(client, client_socket, listener_endpoint, &routing, &send, &counters, &slots).await;
                 });
             }
         }
@@ -446,6 +505,11 @@ fn is_same_device(peer: IpAddr, destination: Option<SocketAddr>) -> bool {
     peer.is_loopback() || destination.is_some_and(|endpoint| endpoint.ip() == peer)
 }
 
+struct ConnectionSlots {
+    http: Semaphore,
+    tunnels: Semaphore,
+}
+
 async fn handle(
     client: TcpStream,
     client_socket: Option<HttpClientSocket>,
@@ -453,7 +517,12 @@ async fn handle(
     routing: &Routing,
     send: &mpsc::Sender<Exchange>,
     counters: &Counters,
+    slots: &ConnectionSlots,
 ) {
+    let Ok(Ok(http_permit)) = timeout(QUEUE_TIMEOUT, slots.http.acquire()).await else {
+        counters.dropped.fetch_add(1, Relaxed);
+        return;
+    };
     let deadline = tokio::time::Instant::now() + LIFETIME;
     let _ = client.set_nodelay(true);
     let (reader, mut writer) = client.into_split();
@@ -466,18 +535,45 @@ async fn handle(
             Err(_) => return reject(&mut writer, counters, 408).await,
         };
     if request.method == "CONNECT" {
-        if let Routing::Desktop(resolver) = routing {
-            return handle_connect(
+        let Routing::Desktop { route, inspection } = routing else {
+            return reject(&mut writer, counters, 405).await;
+        };
+        let endpoint = match connect_endpoint(&request) {
+            Ok(endpoint) => endpoint,
+            Err(status) => return reject(&mut writer, counters, status).await,
+        };
+        if let Some(inspection) = inspection {
+            drop(http_permit);
+            let Ok(_tunnel_permit) = slots.tunnels.try_acquire() else {
+                return reject(&mut writer, counters, 503).await;
+            };
+            return handle_inspected_connect(
                 &mut reader,
                 &mut writer,
-                &request,
+                &endpoint,
                 listener_endpoint,
-                resolver,
+                route,
+                inspection,
+                send,
                 counters,
+                client_socket,
+                tokio::time::Instant::now() + TUNNEL_LIFETIME,
             )
             .await;
         }
-        return reject(&mut writer, counters, 405).await;
+        drop(http_permit);
+        let Ok(_tunnel_permit) = slots.tunnels.try_acquire() else {
+            return reject(&mut writer, counters, 503).await;
+        };
+        return handle_connect(
+            &mut reader,
+            &mut writer,
+            &endpoint,
+            listener_endpoint,
+            route,
+            counters,
+        )
+        .await;
     }
     if !matches!(
         request.method.as_str(),
@@ -494,16 +590,19 @@ async fn handle(
         let (origin, target, upstream) = routing.connect_http(&request, listener_endpoint).await?;
         request.target = target;
         if let Some(tls) = &origin.tls {
-            match timeout(IDLE_TIMEOUT, tls.connect(upstream)).await {
+            // Fixed HTTPS origins dial directly, so their reader is still empty.
+            match timeout(IDLE_TIMEOUT, tls.connect(upstream.into_inner())).await {
                 Ok(Ok((stream, metadata))) => {
+                    let mut upstream = BufReader::new(stream);
                     forward(
                         &mut reader,
                         &mut writer,
-                        stream,
+                        &mut upstream,
                         &origin,
                         request,
                         &mut response_started,
                         Some(metadata),
+                        true,
                     )
                     .await
                 }
@@ -514,21 +613,23 @@ async fn handle(
                 Err(_) => Err(504),
             }
         } else {
+            let mut upstream = upstream;
             forward(
                 &mut reader,
                 &mut writer,
-                upstream,
+                &mut upstream,
                 &origin,
                 request,
                 &mut response_started,
                 None,
+                true,
             )
             .await
         }
     })
     .await;
     match result {
-        Ok(Ok(mut exchange)) => {
+        Ok(Ok((mut exchange, _))) => {
             exchange.started_ns = started_ns;
             exchange.duration_ns = nanos(started.elapsed());
             exchange.client_socket = client_socket;
@@ -544,29 +645,177 @@ async fn handle(
     }
 }
 
+fn connect_endpoint(request: &http::RequestHead) -> Result<public_web::Endpoint, u16> {
+    if !matches!(request.framing, Framing::Empty | Framing::Fixed(0)) {
+        return Err(400);
+    }
+    public_web::Endpoint::for_request(&request.target, request_host(request)?, 443, true)
+}
+
+fn inspected_target(
+    request: &http::RequestHead,
+    endpoint: &public_web::Endpoint,
+) -> Result<String, u16> {
+    endpoint.check_host(request_host(request)?)?;
+    if request.target.starts_with('/') {
+        return Ok(origin_form(&request.target));
+    }
+    let (scheme, authority, path) = absolute_target(&request.target)?;
+    if !scheme.eq_ignore_ascii_case("https") {
+        return Err(403);
+    }
+    endpoint.check_host(authority)?;
+    Ok(origin_form(path))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the connection carries explicit route, inspection, and recording state"
+)]
+async fn handle_inspected_connect<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    endpoint: &public_web::Endpoint,
+    listener: SocketAddr,
+    route: &public_web::Route,
+    inspection: &Inspection,
+    send: &mpsc::Sender<Exchange>,
+    counters: &Counters,
+    client_socket: Option<HttpClientSocket>,
+    deadline: tokio::time::Instant,
+) where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let host = endpoint.host();
+    let (address, upstream) = match route.connect(endpoint, listener).await {
+        Ok(connected) => connected,
+        Err(status) => return reject(writer, counters, status).await,
+    };
+    let client = match inspection.client.for_host(&host) {
+        Ok(client) => client,
+        Err(_) => return reject(writer, counters, 502).await,
+    };
+    let (upstream, metadata) = match timeout(IDLE_TIMEOUT, client.connect(upstream)).await {
+        Ok(Ok(connected)) => connected,
+        Ok(Err(_)) => {
+            counters.tls_failed.fetch_add(1, Relaxed);
+            return reject(writer, counters, 502).await;
+        }
+        Err(_) => return reject(writer, counters, 504).await,
+    };
+    let acceptor = match inspection.acceptor(&host) {
+        Ok(acceptor) => acceptor,
+        Err(_) => return reject(writer, counters, 502).await,
+    };
+    if http::write_all(
+        writer,
+        b"HTTP/1.1 200 Connection Established\r\n\r\n",
+        IDLE_TIMEOUT,
+    )
+    .await
+    .is_err()
+    {
+        counters.failed.fetch_add(1, Relaxed);
+        return;
+    }
+    let client_tls = match timeout(IDLE_TIMEOUT, acceptor.accept(join(reader, writer))).await {
+        Ok(Ok(stream)) => stream,
+        _ => {
+            counters.tls_failed.fetch_add(1, Relaxed);
+            return;
+        }
+    };
+    if client_tls
+        .get_ref()
+        .1
+        .server_name()
+        .is_some_and(|sni| !sni.eq_ignore_ascii_case(&host))
+    {
+        counters.tls_failed.fetch_add(1, Relaxed);
+        return;
+    }
+    let (client_read, mut client_write) = split(client_tls);
+    let mut client_read = BufReader::new(client_read);
+    let mut upstream = BufReader::new(upstream);
+    let origin = Origin {
+        scheme: "https",
+        host,
+        address,
+        tls: None,
+    };
+    loop {
+        let mut request =
+            match timeout_at(deadline, http::read_request(&mut client_read, IDLE_TIMEOUT)).await {
+                Ok(Ok(Some(request))) => request,
+                Ok(Ok(None)) => return,
+                Ok(Err(error)) => {
+                    return reject(&mut client_write, counters, request_status(&error)).await;
+                }
+                Err(_) => return reject(&mut client_write, counters, 408).await,
+            };
+        if !matches!(
+            request.method.as_str(),
+            "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
+        ) {
+            return reject(&mut client_write, counters, 501).await;
+        }
+        request.target = match inspected_target(&request, endpoint) {
+            Ok(target) => target,
+            Err(status) => return reject(&mut client_write, counters, status).await,
+        };
+        let started = Instant::now();
+        let started_ns = checked_epoch_nanos(SystemTime::now()).unwrap_or_default();
+        let mut response_started = false;
+        let result = timeout_at(
+            deadline,
+            forward(
+                &mut client_read,
+                &mut client_write,
+                &mut upstream,
+                &origin,
+                request,
+                &mut response_started,
+                Some(metadata.clone()),
+                false,
+            ),
+        )
+        .await;
+        match result {
+            Ok(Ok((mut exchange, keep_alive))) => {
+                exchange.started_ns = started_ns;
+                exchange.duration_ns = nanos(started.elapsed());
+                exchange.client_socket = client_socket;
+                if send.try_send(exchange).is_err() {
+                    counters.event_drops.fetch_add(1, Relaxed);
+                }
+                if !keep_alive {
+                    return;
+                }
+            }
+            _ if response_started => {
+                counters.failed.fetch_add(1, Relaxed);
+                return;
+            }
+            Ok(Err(status)) => return reject(&mut client_write, counters, status).await,
+            Err(_) => return reject(&mut client_write, counters, 504).await,
+        }
+    }
+}
+
 async fn handle_connect<R, W>(
     reader: R,
     mut writer: W,
-    request: &http::RequestHead,
+    endpoint: &public_web::Endpoint,
     listener: SocketAddr,
-    resolver: &public_web::Resolver,
+    route: &public_web::Route,
     counters: &Counters,
 ) where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let target = (|| {
-        if !matches!(request.framing, Framing::Empty | Framing::Fixed(0)) {
-            return Err(400);
-        }
-        public_web::Endpoint::for_request(&request.target, request_host(request)?, 443, true)
-    })();
-    let endpoint = match target {
-        Ok(endpoint) => endpoint,
-        Err(status) => return reject(&mut writer, counters, status).await,
-    };
-    let upstream = match resolver.connect(&endpoint, listener).await {
-        Ok(stream) => stream,
+    let upstream = match route.connect(endpoint, listener).await {
+        Ok((_, stream)) => stream,
         Err(status) => return reject(&mut writer, counters, status).await,
     };
     if let Ok(Err(_)) = timeout(
@@ -579,22 +828,27 @@ async fn handle_connect<R, W>(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the shared forwarding path preserves explicit connection and response state"
+)]
 async fn forward<R, W, S>(
     reader: &mut R,
     writer: &mut W,
-    upstream: S,
+    mut upstream: &mut S,
     origin: &Origin,
     request: http::RequestHead,
     response_started: &mut bool,
     tls: Option<TlsMetadata>,
-) -> Result<Exchange, u16>
+    close_client: bool,
+) -> Result<(Exchange, bool), u16>
 where
-    R: tokio::io::AsyncBufRead + Unpin,
+    R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncBufRead + AsyncWrite + Unpin,
 {
-    let mut upstream = BufReader::new(upstream);
     let authority = origin.authority();
+    let request_close = connection_close(&request.headers);
     let mut request_headers = end_to_end(request.headers, true);
     request_headers.push(header("Host", authority.as_bytes()));
     if let Framing::Fixed(length) = request.framing {
@@ -603,7 +857,12 @@ where
     let first_line = format!("{} {} HTTP/1.1", request.method, request.target);
     http::write_all(
         &mut upstream,
-        &serialize_head(&first_line, &request_headers, false),
+        &serialize_head(
+            &first_line,
+            &request_headers,
+            false,
+            close_client || request_close,
+        ),
         IDLE_TIMEOUT,
     )
     .await
@@ -620,6 +879,10 @@ where
     let response = http::read_response(&mut upstream, &request.method, IDLE_TIMEOUT)
         .await
         .map_err(upstream_status)?;
+    let keep_alive = !request_close
+        && !connection_close(&response.headers)
+        && !matches!(response.framing, Framing::Eof)
+        && response.status != 101;
     let declared_size = response
         .headers
         .iter()
@@ -640,7 +903,12 @@ where
     *response_started = true;
     http::write_all(
         writer,
-        &serialize_head(&first_line, &response_headers, chunked),
+        &serialize_head(
+            &first_line,
+            &response_headers,
+            chunked,
+            close_client || !keep_alive,
+        ),
         IDLE_TIMEOUT,
     )
     .await
@@ -654,25 +922,38 @@ where
     )
     .await
     .map_err(upstream_status)?;
-    timeout(IDLE_TIMEOUT, writer.shutdown())
-        .await
-        .map_err(|_| 504u16)?
-        .map_err(|_| 502u16)?;
-    Ok(Exchange {
-        started_ns: 0,
-        duration_ns: 0,
-        method: request.method,
-        url: format!("{}://{authority}{}", origin.scheme, request.target),
-        status: response.status,
-        request_headers,
-        response_headers,
-        request_preview: request_body.preview,
-        response_preview: response_body.preview,
-        request_bytes: request_body.total,
-        response_bytes: response_body.total,
-        tls,
-        client_socket: None,
-    })
+    if close_client || !keep_alive {
+        timeout(IDLE_TIMEOUT, writer.shutdown())
+            .await
+            .map_err(|_| 504u16)?
+            .map_err(|_| 502u16)?;
+    }
+    Ok((
+        Exchange {
+            started_ns: 0,
+            duration_ns: 0,
+            method: request.method,
+            url: format!("{}://{authority}{}", origin.scheme, request.target),
+            status: response.status,
+            request_headers,
+            response_headers,
+            request_preview: request_body.preview,
+            response_preview: response_body.preview,
+            request_bytes: request_body.total,
+            response_bytes: response_body.total,
+            tls,
+            client_socket: None,
+        },
+        keep_alive,
+    ))
+}
+
+fn connection_close(headers: &[Header]) -> bool {
+    headers
+        .iter()
+        .filter(|header| header.named("connection"))
+        .flat_map(|header| header.value.split(|byte| *byte == b','))
+        .any(|token| token.trim_ascii().eq_ignore_ascii_case(b"close"))
 }
 
 impl Header {
@@ -721,7 +1002,12 @@ fn header(name: &str, value: &[u8]) -> Header {
     }
 }
 
-fn serialize_head(first_line: &str, headers: &[Header], chunked: bool) -> Vec<u8> {
+fn serialize_head(
+    first_line: &str,
+    headers: &[Header],
+    chunked: bool,
+    close_connection: bool,
+) -> Vec<u8> {
     let mut output = first_line.as_bytes().to_owned();
     output.extend_from_slice(b"\r\n");
     for header in headers {
@@ -733,7 +1019,10 @@ fn serialize_head(first_line: &str, headers: &[Header], chunked: bool) -> Vec<u8
     if chunked {
         output.extend_from_slice(b"Transfer-Encoding: chunked\r\n");
     }
-    output.extend_from_slice(b"Connection: close\r\n\r\n");
+    if close_connection {
+        output.extend_from_slice(b"Connection: close\r\n");
+    }
+    output.extend_from_slice(b"\r\n");
     output
 }
 
@@ -788,6 +1077,7 @@ fn reason(status: u16) -> &'static str {
         431 => "Request Header Fields Too Large",
         501 => "Not Implemented",
         502 => "Bad Gateway",
+        503 => "Service Unavailable",
         504 => "Gateway Timeout",
         505 => "HTTP Version Not Supported",
         _ => "",
@@ -895,5 +1185,271 @@ mod tests {
             checked_epoch_nanos(UNIX_EPOCH + Duration::from_secs(10_000_000_000)),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn busy_desktop_tunnels_leave_capacity_for_local_http() {
+        use tokio::io::AsyncReadExt;
+
+        timeout(Duration::from_secs(8), async {
+            let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let gateway_port = gateway.local_addr().unwrap().port();
+            let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let authority = origin.local_addr().unwrap();
+            let gateway = tokio::spawn(async move {
+                let mut connections = Vec::new();
+                for _ in 0..TUNNEL_LIMIT {
+                    let mut request = BufReader::new(gateway.accept().await.unwrap().0);
+                    let head = http::read_request(&mut request, IDLE_TIMEOUT)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(head.method, "CONNECT");
+                    assert_eq!(head.target, "93.184.216.34:443");
+                    request
+                        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                        .await
+                        .unwrap();
+                    connections.push(request);
+                }
+                let mut local = BufReader::new(gateway.accept().await.unwrap().0);
+                let head = http::read_request(&mut local, IDLE_TIMEOUT)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(head.method, "CONNECT");
+                assert_eq!(head.target, authority.to_string());
+                let mut origin = TcpStream::connect(authority).await.unwrap();
+                local
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .await
+                    .unwrap();
+                tokio::io::copy_bidirectional(&mut local, &mut origin)
+                    .await
+                    .unwrap();
+                connections
+            });
+            let (mut capture, mut records) = Capture::start_desktop_proxy_inspecting(
+                "127.0.0.1:0".parse().unwrap(),
+                Some(("127.0.0.1", gateway_port)),
+                "system",
+                None,
+            )
+            .unwrap();
+            let address = (Ipv4Addr::LOCALHOST, capture.port);
+            let connect = b"CONNECT 93.184.216.34:443 HTTP/1.1\r\nHost: 93.184.216.34:443\r\n\r\n";
+            let mut tunnels = Vec::new();
+            for _ in 0..TUNNEL_LIMIT {
+                let mut client = BufReader::new(TcpStream::connect(address).await.unwrap());
+                client.write_all(connect).await.unwrap();
+                assert_eq!(
+                    http::read_response(&mut client, "CONNECT", IDLE_TIMEOUT)
+                        .await
+                        .unwrap()
+                        .status,
+                    200
+                );
+                tunnels.push(client);
+            }
+            let mut surplus = BufReader::new(TcpStream::connect(address).await.unwrap());
+            surplus.write_all(connect).await.unwrap();
+            assert_eq!(
+                http::read_response(&mut surplus, "CONNECT", IDLE_TIMEOUT)
+                    .await
+                    .unwrap()
+                    .status,
+                503
+            );
+
+            let server = tokio::spawn(async move {
+                let mut stream = BufReader::new(origin.accept().await.unwrap().0);
+                let head = http::read_request(&mut stream, IDLE_TIMEOUT)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(head.target, "/synthetic");
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+                    .await
+                    .unwrap();
+            });
+            let mut client = TcpStream::connect(address).await.unwrap();
+            let local =
+                format!("GET http://{authority}/synthetic HTTP/1.1\r\nHost: {authority}\r\n\r\n");
+            client.write_all(local.as_bytes()).await.unwrap();
+            let mut response = Vec::new();
+            client.read_to_end(&mut response).await.unwrap();
+            assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
+            assert!(response.ends_with(b"\r\n\r\nOK"));
+            assert_eq!(
+                records.recv().await.unwrap().url,
+                format!("http://{authority}/synthetic")
+            );
+            server.await.unwrap();
+            let _gateway_connections = gateway.await.unwrap();
+
+            capture.stop();
+            for mut tunnel in tunnels {
+                assert_eq!(tunnel.read(&mut [0]).await.unwrap(), 0);
+            }
+            assert!(records.recv().await.is_none());
+        })
+        .await
+        .expect("desktop tunnel and local HTTP test did not finish in time");
+    }
+
+    #[tokio::test]
+    async fn inspected_connect_records_verified_https_inside_the_existing_history() {
+        use std::fs;
+        use std::path::PathBuf;
+        use tokio::io::AsyncReadExt;
+        use tokio_rustls::TlsConnector;
+        use tokio_rustls::rustls::pki_types::pem::PemObject;
+        use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+        use tokio_rustls::rustls::{ClientConfig, RootCertStore, crypto};
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "wiresift-inspection-{}-{}", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+        )));
+        fs::create_dir(&scratch.0).unwrap();
+        let browser_ca = ca::LocalCa::ensure(&scratch.0.join("browser")).unwrap();
+        let origin_ca = ca::LocalCa::ensure(&scratch.0.join("origin")).unwrap();
+        assert_eq!(
+            ca::LocalCa::load(&scratch.0.join("browser"))
+                .unwrap()
+                .fingerprint(),
+            browser_ca.fingerprint()
+        );
+
+        let origin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin_address = origin_listener.local_addr().unwrap();
+        let (chain, key) = origin_ca.issue("93.184.216.34").unwrap();
+        let origin_acceptor = tls::server_acceptor(chain, key).unwrap();
+        let origin_server = tokio::spawn(async move {
+            let (socket, _) = origin_listener.accept().await.unwrap();
+            let tls = origin_acceptor.accept(socket).await.unwrap();
+            let mut stream = BufReader::new(tls);
+            for path in ["/local-proof", "/second-request"] {
+                let request = http::read_request(&mut stream, IDLE_TIMEOUT)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(request.method, "GET");
+                assert_eq!(request.target, path);
+                assert!(!connection_close(&request.headers));
+                assert!(request.headers.iter().any(|header| header.named("host") && header.value == b"93.184.216.34:9443"));
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nOK").await.unwrap();
+            }
+            stream.shutdown().await.unwrap();
+        });
+        let gateway_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_port = gateway_listener.local_addr().unwrap().port();
+        let gateway = tokio::spawn(async move {
+            let (socket, _) = gateway_listener.accept().await.unwrap();
+            let mut proxy = BufReader::new(socket);
+            let request = http::read_request(&mut proxy, IDLE_TIMEOUT)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.target, "93.184.216.34:9443");
+            let mut origin = TcpStream::connect(origin_address).await.unwrap();
+            proxy
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .unwrap();
+            tokio::io::copy_bidirectional(&mut proxy, &mut origin)
+                .await
+                .unwrap();
+        });
+        let inspection = Inspection {
+            ca: ca::LocalCa::load(&scratch.0.join("browser")).unwrap(),
+            client: tls::ClientFactory::load(Some(origin_ca.public_path())).unwrap(),
+            certificates: Mutex::new(HashMap::new()),
+        };
+        let route = public_web::Route::new(Some(("127.0.0.1", gateway_port)), "system").unwrap();
+        let (mut capture, mut records) = Capture::start_routed(
+            Routing::Desktop {
+                route,
+                inspection: Some(Arc::new(inspection)),
+            },
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .unwrap();
+        let mut browser = BufReader::new(
+            TcpStream::connect((Ipv4Addr::LOCALHOST, capture.port))
+                .await
+                .unwrap(),
+        );
+        browser
+            .write_all(b"CONNECT 93.184.216.34:9443 HTTP/1.1\r\nHost: 93.184.216.34:9443\r\n\r\n")
+            .await
+            .unwrap();
+        assert_eq!(
+            http::read_response(&mut browser, "CONNECT", IDLE_TIMEOUT)
+                .await
+                .unwrap()
+                .status,
+            200
+        );
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(
+                CertificateDer::from_pem_slice(&fs::read(browser_ca.public_path()).unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+        let mut config =
+            ClientConfig::builder_with_provider(Arc::new(crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let connector = TlsConnector::from(Arc::new(config));
+        let mut browser_tls = BufReader::new(
+            connector
+                .connect(
+                    ServerName::try_from("93.184.216.34".to_owned()).unwrap(),
+                    browser,
+                )
+                .await
+                .unwrap(),
+        );
+        for path in ["/local-proof", "/second-request"] {
+            browser_tls
+                .write_all(
+                    format!("GET {path} HTTP/1.1\r\nHost: 93.184.216.34:9443\r\n\r\n").as_bytes(),
+                )
+                .await
+                .unwrap();
+            let response = http::read_response(&mut browser_tls, "GET", IDLE_TIMEOUT)
+                .await
+                .unwrap();
+            assert_eq!(response.status, 200);
+            assert!(!connection_close(&response.headers));
+            let mut body = [0; 2];
+            browser_tls.read_exact(&mut body).await.unwrap();
+            assert_eq!(&body, b"OK");
+            let exchange = timeout(Duration::from_secs(2), records.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(exchange.method, "GET");
+            assert_eq!(exchange.url, format!("https://93.184.216.34:9443{path}"));
+            assert_eq!(exchange.status, 200);
+            assert_eq!(exchange.response_preview, b"OK");
+            assert_eq!(exchange.tls.unwrap().peer_sha256.len(), 64);
+        }
+        browser_tls.shutdown().await.unwrap();
+        capture.stop();
+        gateway.await.unwrap();
+        origin_server.await.unwrap();
     }
 }

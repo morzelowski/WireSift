@@ -49,6 +49,7 @@ _SYNTHETIC = Path(Path.cwd().anchor) / "synthetic"
 _SELECTION = _Selection(_SYNTHETIC / "approved.wiresiftx", "approved-stamp", "synthetic phrase")
 _HISTORY = {"action": "history", "query": "synthetic", "before": None}
 _MESSAGE = {"action": "message", "id": "42"}
+_RESOURCES = {"action": "resources", "before": "42", "scopeOnly": True}
 _PASSIVE = {"action": "passiveReview", "scopeOnly": True}
 _REPORT_PREVIEW = {"action": "reviewReportPreview", "scopeOnly": True, "rule": "hsts_missing", "exchangeId": "42"}
 _COPY = {"action": "projectEncryptedCopy", "locale": "pl"}
@@ -66,7 +67,8 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
         window._closed = False
         window._document_ready = True
         window._pending = None
-        window._capture = Mock(spec=CaptureClient, alive=True, bound_addresses=("127.0.0.1:8080",)) if running else None
+        window._capture = Mock(spec=CaptureClient, alive=True, bound_addresses=("127.0.0.1:8080",),
+                               inspect_tls=False) if running else None
         window._browser = Mock(spec=DesktopBrowser, available=browser_available)
         window._selected = _SELECTION if selected else None
         window._temporary_directory = None
@@ -80,6 +82,7 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
         window._start_capture_worker = Mock()
         window._start_worker = Mock()
         window._choose_evidence_destination = Mock()
+        window._choose_ca_destination = Mock()
         window._choose_temporary_project = Mock()
         window._choose_encrypted_copy = Mock()
         window._send_reply = Mock()
@@ -87,6 +90,16 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
         message.to_json.return_value = json.dumps(fields)
         self.assertTrue(window._receive(None, message, Mock()))
         return window
+
+    def test_replay_bridge_preserves_ordered_header_pairs(self):
+        replay = {"action": "replay", "id": "42", "attempt": "1", "origin": "https://example.test",
+                  "method": "GET", "path": "/items", "contentType": "", "bodyBase64": "",
+                  "headers": [["X-Case", "one"], ["X-Case", "two"]]}
+        self.assertEqual(_parse_request(json.dumps(replay)), replay)
+        for headers in ({"X-Case": "one"}, [["X-Case"]], [["X-Case", 42]], [["X"] * 3],
+                        [["X", "a"]] * 65):
+            with self.subTest(headers=headers):
+                self.assertIsNone(_parse_request(json.dumps({**replay, "headers": headers})))
 
     def test_browser_launch_accepts_only_an_active_listener_index(self):
         launch = {"action": "browserOpen", "listenerIndex": 0}
@@ -113,10 +126,35 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
         active._browser.open.return_value = None
         self.assertEqual(active._open_browser(client, _SELECTION, 0), ({"ok": True}, True))
         client.exchange.assert_called_once_with({"action": "captureStatus"})
-        active._browser.open.assert_called_once_with("127.0.0.1:43124")
+        active._browser.open.assert_called_once_with("127.0.0.1:43124", ca_path=None)
         active._browser.open.reset_mock()
         self.assertEqual(active._open_browser(client, _SELECTION, 1),
                          ({"ok": False, "error": "browser_requires_capture"}, True))
+        active._browser.open.assert_not_called()
+
+    def test_browser_imports_the_local_ca_only_for_an_inspecting_capture(self):
+        active = self._dispatch({"action": "browserOpen", "listenerIndex": 0}, browser_available=True)
+        client = active._capture
+        client.listeners = (HttpListenerConfig(bind_host="0.0.0.0", same_device_bind=True),)
+        client.bound_addresses = ("0.0.0.0:43124",)
+        client.exchange.return_value = {"ok": True, "capture": {
+            "state": "running", "address": "0.0.0.0:43124", "saved": 0, "skipped": 0, "failed": 0, "writerFailed": False,
+        }}
+        active._browser.open.return_value = None
+        public = _SYNTHETIC / "public-ca.pem"
+        with patch("wiresift.linux_html.ca_public_path", return_value=public) as ca_path:
+            self.assertEqual(active._open_browser(client, _SELECTION, 0), ({"ok": True}, True))
+            ca_path.assert_not_called()
+            active._browser.open.assert_called_once_with("127.0.0.1:43124", ca_path=None)
+            active._browser.open.reset_mock()
+            client.inspect_tls = True
+            self.assertEqual(active._open_browser(client, _SELECTION, 0), ({"ok": True}, True))
+            ca_path.assert_called_once_with()
+            active._browser.open.assert_called_once_with("127.0.0.1:43124", ca_path=public)
+        active._browser.open.reset_mock()
+        with patch("wiresift.linux_html.ca_public_path", return_value=None):
+            self.assertEqual(active._open_browser(client, _SELECTION, 0),
+                             ({"ok": False, "error": "browser_ca_invalid"}, True))
         active._browser.open.assert_not_called()
 
     def test_presentation_preferences_stay_independent_of_capture_and_projects(self):
@@ -157,7 +195,7 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
 
     def test_running_reads_use_only_the_authorized_capture_helper(self):
         for fields in (_HISTORY, {**_HISTORY, "statusClass": 2, "bookmarkedOnly": True, "scopeOnly": True, "source": "recorded"},
-                       {**_HISTORY, "source": "har"}, _MESSAGE):
+                       {**_HISTORY, "source": "har"}, _MESSAGE, _RESOURCES):
             with self.subTest(fields=fields):
                 window = self._dispatch(fields)
                 window._start_capture_worker.assert_called_once_with(_SELECTION)
@@ -224,6 +262,91 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
                 self.assertEqual(window._send_reply.call_args.args[-1], {"ok": False, "error": error})
                 self.assertIs(window._selected, _SELECTION if retain else None)
 
+    def test_ca_actions_require_a_closed_approved_project_and_private_export_path(self):
+        destination = _SYNTHETIC / "public-ca.pem"
+        digest = "a" * 64
+        replies = {
+            "caStatus": {"ok": True, "present": False},
+            "caEnsure": {"ok": True, "present": True, "sha256": digest},
+            "caExport": {"ok": True, "sha256": digest},
+        }
+        for action, reply in replies.items():
+            with self.subTest(action=action):
+                fields = {"action": action}
+                self.assertIsNone(_parse_request(json.dumps({**fields, "_destination": str(destination)})))
+                self.assertIsNone(_parse_request(f'{{"action":"{action}","action":"{action}"}}'))
+                busy = self._dispatch(fields)
+                self.assertEqual(busy._send_reply.call_args.args[-1], {"ok": False, "error": "project_busy"})
+                busy._start_worker.assert_not_called()
+                missing = self._dispatch(fields, running=False, selected=False)
+                self.assertEqual(missing._send_reply.call_args.args[-1], {"ok": False, "error": "no_project"})
+                window = self._dispatch(fields, running=False)
+                if action == "caExport":
+                    window._choose_ca_destination.assert_called_once_with()
+                    window._start_worker.assert_not_called()
+                else:
+                    window._start_worker.assert_called_once_with(_SELECTION)
+                    window._choose_ca_destination.assert_not_called()
+                self.assertEqual(_run_project(_Selection(_SELECTION.path), fields, destination=destination),
+                                 {"ok": False, "error": "no_project"})
+                with patch("wiresift.linux_html.subprocess.run", return_value=Mock(stdout=json.dumps(reply).encode())) as runner:
+                    self.assertEqual(_run_project(_SELECTION, fields, destination=destination), reply)
+                arguments = runner.call_args.args[0]
+                mode = {"caStatus": "read", "caEnsure": "ca-ensure", "caExport": "ca-export"}[action]
+                self.assertEqual(arguments[-3:], (f"--desktop-project-{mode}", str(_SELECTION.path), _SELECTION.stamp))
+                payload = json.loads(runner.call_args.kwargs["input"])
+                expected = {"action": action, "_passphrase": _SELECTION.passphrase}
+                if action == "caExport":
+                    expected["_destination"] = str(destination)
+                self.assertEqual(payload, expected)
+
+    def test_ca_export_uses_native_pem_chooser_and_validates_replies(self):
+        digest = "a" * 64
+        request = {"action": "caExport"}
+        window = self._dispatch(request, running=False)
+        window.window = Mock()
+        window.Gtk = Mock()
+        window._ui_locale = "pl"
+        window._complete = Mock()
+        dialog = window.Gtk.FileChooserDialog.return_value
+        DesktopWindow._choose_ca_destination(window)
+        self.assertEqual(window.Gtk.FileChooserDialog.call_args.kwargs["title"], "Eksportuj certyfikat CA")
+        dialog.set_current_name.assert_called_once_with("wiresift-ca.pem")
+        window._chosen_ca_destination(dialog, window.Gtk.ResponseType.CANCEL, _SELECTION)
+        window._complete.assert_called_once_with({"ok": True, "cancelled": True})
+        window._start_worker.assert_not_called()
+        dialog.get_filename.assert_not_called()
+
+        window._complete.reset_mock()
+        destination = _SYNTHETIC / "chosen.pem"
+        dialog.get_filename.return_value = str(destination.with_suffix(""))
+        window._chosen_ca_destination(dialog, window.Gtk.ResponseType.ACCEPT, _SELECTION)
+        window._start_worker.assert_called_once_with(_SELECTION, destination=destination)
+        window._complete.assert_not_called()
+
+        valid = {"ok": True, "sha256": digest}
+        for reply, expected in (
+            (valid, valid),
+            ({**valid, "_destination": str(destination)}, {"ok": False, "error": "ca_export_unconfirmed"}),
+            ({**valid, "sha256": "A" * 64}, {"ok": False, "error": "ca_export_unconfirmed"}),
+            ({"ok": True, "present": True, "sha256": digest}, {"ok": False, "error": "ca_export_unconfirmed"}),
+        ):
+            with self.subTest(reply=reply):
+                window._complete.reset_mock()
+                window._operation_ready(window._pending, _SELECTION, Mock(result=lambda: reply))
+                window._complete.assert_called_once_with(expected)
+
+        for action, good, invalid in (
+            ("caStatus", {"ok": True, "present": False}, {"ok": True, "present": False, "sha256": digest}),
+            ("caEnsure", {"ok": True, "present": True, "sha256": digest}, {"ok": True, "present": False}),
+        ):
+            case = self._dispatch({"action": action}, running=False)
+            case._complete = Mock()
+            for reply, expected in ((good, good), (invalid, {"ok": False, "error": "ca_unavailable" if action == "caStatus" else "ca_invalid"})):
+                case._complete.reset_mock()
+                case._operation_ready(case._pending, _SELECTION, Mock(result=lambda: reply))
+                case._complete.assert_called_once_with(expected)
+
     def test_history_source_rejects_noncanonical_values_and_resource_selector(self):
         for fields in (
             *({**_HISTORY, "source": source} for source in (None, "all", "HAR", False, 1, [])),
@@ -242,7 +365,6 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
             {"action": "open"},
             {"action": "create"},
             {"action": "createTemporary"},
-            {"action": "resources", "before": None},
             {"action": "annotate", "id": "42", "note": "fixture", "bookmarked": False},
             {"action": "historyFilters"},
             {"action": "historyFilterSave", "name": "Fixture", "query": "", "statusClass": None, "bookmarkedOnly": True},
@@ -288,6 +410,22 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
                 rejected._start_capture_worker.assert_not_called()
                 self.assertEqual(rejected._send_reply.call_args.args[-1], {"ok": False, "error": "invalid_request"})
 
+    def test_capture_reads_the_saved_inspection_switch_before_opening_a_browser(self):
+        client = Mock(spec=CaptureClient, alive=True, listeners=(HttpListenerConfig(),), bound_addresses=())
+        reply = {"ok": True, "capture": {"state": "running", "address": "127.0.0.1:49152",
+                                         "saved": 0, "skipped": 0, "failed": 0, "writerFailed": False}}
+        client.exchange.return_value = reply
+        saved = json.dumps({"version": 1, "listeners": [{"bindHost": "127.0.0.1", "port": 0}],
+                            "autoStart": False, "network": {"dnsPreference": "system", "upstream": None,
+                                                              "tlsInspection": True}})
+        with patch("wiresift.linux_html.Project") as project:
+            project.return_value.listener_settings.return_value = saved
+            self.assertEqual(_run_capture(client, _SELECTION,
+                                          {"action": "captureStart", "bindHost": "127.0.0.1", "port": 0}),
+                             (reply, True))
+        self.assertTrue(client.inspect_tls)
+        project.assert_called_once_with(_SELECTION.path, create=False, read_only=True, password=_SELECTION.passphrase)
+
     def test_listener_group_checks_endpoint_configuration_and_keeps_stable_auto_ports(self):
         configs = (HttpListenerConfig(), HttpListenerConfig(port=8081, bind_host="::1"))
         addresses = ["127.0.0.1:49152", "[::1]:8081"]
@@ -296,7 +434,10 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
         reply = {"ok": True, "capture": capture}
         client = Mock(spec=CaptureClient, alive=True, listeners=configs, bound_addresses=())
         client.exchange.return_value = reply
-        self.assertEqual(_run_capture(client, _SELECTION, _GROUP_START), (reply, True))
+        with patch("wiresift.linux_html.Project") as project:
+            project.return_value.listener_settings.return_value = DEFAULT_LISTENER_SETTINGS
+            self.assertEqual(_run_capture(client, _SELECTION, _GROUP_START), (reply, True))
+        self.assertFalse(client.inspect_tls)
         client.exchange.assert_called_once_with(
             {**_GROUP_START, "_projectPath": str(_SELECTION.path), "_projectStamp": _SELECTION.stamp,
              "_passphrase": _SELECTION.passphrase},
@@ -961,6 +1102,7 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
             (_HISTORY, {"ok": True, "project": "approved.wiresiftx", "rows": [], "nextBefore": None}),
             ({**_HISTORY, "source": "har"}, {"ok": True, "project": "approved.wiresiftx",
              "rows": [{"id": "42", "source": "har"}], "nextBefore": None}),
+            (_RESOURCES, {"ok": True, "project": "approved.wiresiftx", "rows": [], "nextBefore": None, "omittedCount": 3}),
             (_MESSAGE, _MESSAGE_REPLY),
             *((_HISTORY, {"ok": False, "error": error}) for error in (
                 "busy", "invalid_request", "not_found", "project_read_failed"

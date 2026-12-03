@@ -1,8 +1,8 @@
-use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
+use std::{fs, io};
 
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
@@ -10,7 +10,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyTuple};
 use tokio::sync::mpsc;
 
-use crate::{Capture, Counters, Exchange, Origin, http::Header, tcp_stream, tls::ConfigError};
+use crate::{
+    Capture, Counters, Exchange, Origin, ca::LocalCa, http::Header, tcp_stream, tls::ConfigError,
+};
 
 const TCP_BRIDGE_PAYLOAD_LIMIT: usize = 16 * 1024 * 1024;
 type ArchivedFrame<'py> = (u64, u32, u16, u32, Bound<'py, PyBytes>);
@@ -36,6 +38,12 @@ struct Listener {
 impl Listener {
     #[classattr]
     const SUPPORTS_BIND_HOST: bool = true;
+
+    #[classattr]
+    const SUPPORTS_NETWORK_SETTINGS: bool = true;
+
+    #[classattr]
+    const SUPPORTS_TLS_INSPECTION: bool = true;
 
     #[new]
     #[pyo3(signature = (scheme, host, port, listen_port, ca_file=None, *, bind_host=None))]
@@ -75,10 +83,49 @@ impl Listener {
     }
 
     #[staticmethod]
-    fn from_desktop_proxy(py: Python<'_>, port: u16, bind_host: &str) -> PyResult<Self> {
+    #[pyo3(signature = (port, bind_host, upstream_host=None, upstream_port=None, dns_preference="system", *, inspect_tls=false, ca_directory=None))]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the Python bridge exposes listener and route options directly"
+    )]
+    fn from_desktop_proxy(
+        py: Python<'_>,
+        port: u16,
+        bind_host: &str,
+        upstream_host: Option<&str>,
+        upstream_port: Option<u16>,
+        dns_preference: &str,
+        inspect_tls: bool,
+        ca_directory: Option<PathBuf>,
+    ) -> PyResult<Self> {
         let address = bind_address(Some(bind_host), port)?;
+        let upstream = match (upstream_host, upstream_port) {
+            (None, None) => None,
+            (Some(host), Some(port)) => Some((host, port)),
+            _ => {
+                return Err(PyValueError::new_err(
+                    "Specify both upstream proxy host and port",
+                ));
+            }
+        };
+        let directory = match (inspect_tls, ca_directory.as_deref()) {
+            (true, Some(path)) if path.is_absolute() => Some(path),
+            (false, None) => None,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "TLS inspection requires an absolute local CA directory",
+                ));
+            }
+        };
         let (capture, records) = py
-            .detach(|| Capture::start_desktop_proxy(address))
+            .detach(|| {
+                Capture::start_desktop_proxy_inspecting(
+                    address,
+                    upstream,
+                    dns_preference,
+                    directory,
+                )
+            })
             .map_err(config_error)?;
         Ok(Self::with_capture(capture, records))
     }
@@ -168,6 +215,41 @@ fn config_error(error: io::Error) -> PyErr {
     } else {
         PyOSError::new_err(error.to_string())
     }
+}
+
+fn ca_identity(ca: LocalCa) -> PyResult<(String, String)> {
+    let path = ca
+        .public_path()
+        .to_str()
+        .ok_or_else(|| PyValueError::new_err("Invalid local CA path"))?;
+    Ok((path.to_owned(), ca.fingerprint()))
+}
+
+#[pyfunction]
+fn ensure_ca(py: Python<'_>, directory: PathBuf) -> PyResult<(String, String)> {
+    py.detach(|| LocalCa::ensure(&directory))
+        .map_err(|error| PyOSError::new_err(error.to_string()))
+        .and_then(ca_identity)
+}
+
+#[pyfunction]
+fn ca_status(py: Python<'_>, directory: PathBuf) -> PyResult<Option<(String, String)>> {
+    let cert = directory.join("cert.pem");
+    let key = directory.join("key.pem");
+    let has_file = |path: &std::path::Path| match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    };
+    if !has_file(&cert).map_err(|error| PyOSError::new_err(error.to_string()))?
+        && !has_file(&key).map_err(|error| PyOSError::new_err(error.to_string()))?
+    {
+        return Ok(None);
+    }
+    py.detach(|| LocalCa::load(&directory))
+        .map_err(|error| PyOSError::new_err(error.to_string()))
+        .and_then(ca_identity)
+        .map(Some)
 }
 
 fn exchange_tuple(
@@ -313,5 +395,7 @@ fn assemble_tcp_direction<'py>(
 #[pymodule]
 fn _native_capture(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Listener>()?;
-    module.add_function(wrap_pyfunction!(assemble_tcp_direction, module)?)
+    module.add_function(wrap_pyfunction!(assemble_tcp_direction, module)?)?;
+    module.add_function(wrap_pyfunction!(ensure_ca, module)?)?;
+    module.add_function(wrap_pyfunction!(ca_status, module)?)
 }

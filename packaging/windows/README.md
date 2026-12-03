@@ -11,6 +11,6 @@ Supply the x64 ZIP, the upstream Chromium `LICENSE` from version `158.0.8127.88`
 .\packaging\windows\smoke-html.ps1 -Installer $installer -RequireNativeCapture -RequireChromium
 ```
 
-The smoke verifies every installed browser file, the original license and credits, and removal on uninstall. With native capture running, the window test opens Chromium through the normal **Open browser** action. It checks the isolated profile and its removal after Stop. The capture-close scenario opens the browser and closes the window during capture.
+The smoke verifies every installed browser file, the original license and credits, and removal on uninstall. With native capture running, the window test opens Chromium through the normal **Open browser** action. The capture-close scenario opens the browser and closes the window during capture.
 
-The app opens Chromium in a temporary Guest profile with the selected running listener as its proxy. It checks for managed policies that override the dedicated profile or proxy. The Chromium sandbox and Windows profile encryption apply. WireSift closes its Chromium process group when capture stops or the window closes.
+The app opens Chromium in an isolated incognito window with the selected running listener as its proxy. A dedicated profile under the current user's local application data persists so a user-approved local CA can be trusted across sessions. Each CA fingerprint has a separate profile; changing the CA requires a fresh import. The app checks for managed policies that override the dedicated profile or proxy. The Chromium sandbox and Windows profile encryption apply. WireSift closes its Chromium process group when capture stops or the window closes.

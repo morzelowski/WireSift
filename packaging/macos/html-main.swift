@@ -39,6 +39,7 @@ private let backendErrors: Set<String> = [
     "unlock_failed", "encryption_unavailable", "project_exists", "project_create_failed", "project_created_unavailable",
     "annotation_save_failed", "annotation_save_unconfirmed",
     "replay_invalid_destination", "replay_failed", "replay_timeout",
+    "replay_tls_untrusted", "replay_tls_failed", "replay_upstream_failed",
     "workbench_load_failed", "workbench_save_failed", "workbench_save_unconfirmed",
     "scope_load_failed", "scope_save_failed", "scope_save_unconfirmed", "invalid_scope",
     "listener_settings_load_failed", "listener_settings_save_failed", "listener_settings_save_unconfirmed",
@@ -51,6 +52,7 @@ private let backendErrors: Set<String> = [
     "history_filters_failed", "history_filter_name_conflict", "history_filter_limit",
     "history_filter_save_failed", "history_filter_save_unconfirmed",
     "message_search_failed", "resource_summary_failed", "resource_report_failed",
+    "ca_unavailable", "ca_invalid", "ca_missing", "ca_export_failed", "ca_exists", "ca_export_unconfirmed",
 ]
 
 private func failure(_ code: String) -> [String: Any] {
@@ -247,7 +249,7 @@ private struct Request: Sendable {
     enum Action: String, Sendable {
         case open, create, createTemporary, projectEncryptedCopy, history, resources, message, annotate, replay, cancelReplay
         case setLocale, setPreference
-        case captureStart, captureStatus, captureStop, browserOpen
+        case captureStart, captureStatus, captureStop, browserOpen, browserCaAcknowledge
         case workbenchLoad, workbenchSave, scopeLoad, scopeSave
         case listenerSettingsLoad, listenerSettingsSave
         case organizerLoad, organizerSave
@@ -256,16 +258,19 @@ private struct Request: Sendable {
         case harPreview, harImport
         case apiCompare, passiveReview, reviewReportPreview, reviewReportSave
         case historyFilters, historyFilterSave, historyFilterDelete, searchMessages, resourceSummary
+        case caStatus, caEnsure, caExport
         case diagnostics
 
         var selectsProject: Bool { self == .open || self == .create || self == .createTemporary }
         var updatesProject: Bool { self == .annotate || workspaceWriteUnconfirmed != nil }
         var exportsReport: Bool { self == .evidenceSave || self == .reviewReportSave || self == .resourceReportSave }
+        var managesCA: Bool { self == .caStatus || self == .caEnsure || self == .caExport }
         var usesResourceReport: Bool { self == .resourceReportPreview || self == .resourceReportSave }
         var usesListenerSettings: Bool { self == .listenerSettingsLoad || self == .listenerSettingsSave }
 
         var publicationUnconfirmed: String? {
             if self == .projectEncryptedCopy { return "project_copy_unconfirmed" }
+            if self == .caExport { return "ca_export_unconfirmed" }
             return exportsReport ? "evidence_save_unconfirmed" : nil
         }
 
@@ -294,6 +299,7 @@ private struct Request: Sendable {
     var bookmarked: Bool?
     var captureListeners: [DesktopCaptureListener] = []
     var listenerIndex: Int?
+    var browserCAFingerprint: String?
     var attempt: String?
     var snapshot: String?
     var scope: String?
@@ -318,6 +324,7 @@ private struct Request: Sendable {
     var caseSensitive: Bool?
     var resourceBranches: [ResourceBranch] = []
     private var replayFields: [String: String] = [:]
+    private var replayHeaders: [[String]]?
 
     init(action: Action) {
         self.action = action
@@ -426,7 +433,7 @@ private struct Request: Sendable {
         case .replay:
             let names = ["origin", "method", "path", "contentType", "bodyBase64"]
             let required = Set(["action", "id"] + names)
-            guard required.isSubset(of: keys), keys.isSubset(of: required.union(["attempt"])),
+            guard required.isSubset(of: keys), keys.isSubset(of: required.union(["attempt", "headers"])),
                   let id = Self.identifier(fields["id"]) else { return nil }
             self.id = id
             if let value = fields["attempt"] {
@@ -437,10 +444,17 @@ private struct Request: Sendable {
                 guard let value = fields[name] as? String, value.utf8.count <= replayCommandLimit else { return nil }
                 self.replayFields[name] = value
             }
+            if let value = fields["headers"] {
+                guard let rows = value as? [[String]], rows.count <= 64,
+                      rows.allSatisfy({ row in
+                          row.count == 2 && !row[0].isEmpty && row[0].utf8.count <= 256 && row[1].utf8.count <= 8192
+                      }) else { return nil }
+                self.replayHeaders = rows
+            }
         case .cancelReplay:
             guard keys == ["action", "attempt"], let attempt = Self.identifier(fields["attempt"]) else { return nil }
             self.attempt = attempt
-        case .workbenchLoad, .scopeLoad, .listenerSettingsLoad, .organizerLoad:
+        case .workbenchLoad, .scopeLoad, .listenerSettingsLoad, .organizerLoad, .caStatus, .caEnsure, .caExport:
             guard keys == ["action"] else { return nil }
         case .workbenchSave:
             guard keys == ["action", "snapshot"], let snapshot = fields["snapshot"] as? String,
@@ -570,6 +584,9 @@ private struct Request: Sendable {
                 return nil
             }
             listenerIndex = index
+        case .browserCaAcknowledge:
+            guard keys == ["action", "sha256"], let fingerprint = Self.digest(fields["sha256"]) else { return nil }
+            browserCAFingerprint = fingerprint
         }
     }
 
@@ -604,6 +621,15 @@ private struct Request: Sendable {
             guard let name = row["source"] as? String, let source = HistorySource(rawValue: name) else { return false }
             return historySource == nil || historySource == source
         }
+    }
+
+    static func acceptsResourcePage(_ result: [String: Any]) -> Bool {
+        guard Set(result.keys) == ["ok", "project", "rows", "nextBefore", "omittedCount"],
+              let name = result["project"] as? String, !name.isEmpty,
+              let rows = result["rows"] as? [[String: Any]], rows.count <= 200,
+              integer(result["omittedCount"], in: 0...(200 - rows.count)) != nil,
+              result["nextBefore"] is NSNull || identifier(result["nextBefore"]) != nil else { return false }
+        return true
     }
 
     func acceptsMessageSearchPage(_ result: [String: Any]) -> Bool {
@@ -781,6 +807,7 @@ private struct Request: Sendable {
         if let importSource { fields["_source"] = importSource.path }
         if let readDigest { fields["_digest"] = readDigest }
         for (name, value) in replayFields { fields[name] = value }
+        if let replayHeaders { fields["headers"] = replayHeaders }
         if let passphrase { fields["_passphrase"] = passphrase }
         if action == .projectEncryptedCopy, let copyPassphrase { fields["_copyPassphrase"] = copyPassphrase }
         return try JSONSerialization.data(withJSONObject: fields, options: [.withoutEscapingSlashes])
@@ -809,7 +836,9 @@ private final class ProjectCommand: @unchecked Sendable {
     private var passphrase: String?
     private var copyPassphrase: String?
     var publicationUnconfirmed: String? { request.action.publicationUnconfirmed }
-    var shouldFinishBeforeQuit: Bool { request.action.workspaceWriteUnconfirmed != nil || publicationUnconfirmed != nil }
+    var shouldFinishBeforeQuit: Bool {
+        request.action == .caEnsure || request.action.workspaceWriteUnconfirmed != nil || publicationUnconfirmed != nil
+    }
 
     init(runtime: URL, project: URL?, stamp: String?, request: Request, passphrase: String?, destination: URL?,
          copyPassphrase: String?, importSource: URL?, readDigest: String?) {
@@ -831,6 +860,8 @@ private final class ProjectCommand: @unchecked Sendable {
         case .scopeSave: option = "--desktop-project-scope-save"
         case .listenerSettingsSave: option = "--desktop-project-listener-settings-save"
         case .organizerSave: option = "--desktop-project-organizer-save"
+        case .caEnsure: option = "--desktop-project-ca-ensure"
+        case .caExport: option = "--desktop-project-ca-export"
         case .evidenceSave, .reviewReportSave, .resourceReportSave: option = "--desktop-project-evidence-save"
         case .harImport: option = "--desktop-project-har-import"
         case .historyFilterSave, .historyFilterDelete: option = "--desktop-project-history-filter"
@@ -1186,6 +1217,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
     private var capture: DesktopCaptureProcess?
     private var captureBusy = false
     private var captureStatus = DesktopCaptureStatus.idle
+    private var captureCAFingerprint: String?
     private var terminating = false
     private var recoveringRenderer = false
     private var terminateAfterCommand = false
@@ -1752,6 +1784,12 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
         if request.action == .browserOpen, let listenerIndex = request.listenerIndex {
             return (await openBrowser(listenerIndex: listenerIndex), nil)
         }
+        if request.action == .browserCaAcknowledge, let fingerprint = request.browserCAFingerprint {
+            let valid = !terminating && !recoveringRenderer && !captureBusy && captureStatus.state == "running"
+                && capture != nil && project != nil && captureCAFingerprint == fingerprint
+                && browser.acknowledgeCA(fingerprint)
+            return (valid ? ["ok": true] : failure("browser_ca_setup_required"), nil)
+        }
         guard !terminating, !confirmingTemporaryDiscard, !recoveringRenderer,
               command == nil, !picking, !captureBusy else { return (failure("busy"), nil) }
         if request.action == .diagnostics { return (await respond(to: request), nil) }
@@ -1783,6 +1821,9 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
             }
         }
         guard let project else { return (failure("no_project"), nil) }
+        if request.action == .caExport {
+            return (await exportCA(request, project: project), nil)
+        }
         if request.action == .projectEncryptedCopy {
             return (await createEncryptedCopy(request, project: project), nil)
         }
@@ -1827,8 +1868,19 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
               let proxy = DesktopBrowser.proxyAddress(for: captureStatus, listenerIndex: listenerIndex) else {
             return failure("browser_requires_capture")
         }
+        let importPath: String?
+        if let fingerprint = captureCAFingerprint {
+            do { importPath = try browser.caImportPath(fingerprint: fingerprint) }
+            catch let error as POSIXError {
+                return failure(error.code == .EINVAL ? "browser_ca_invalid" : "browser_ca_unavailable")
+            }
+            catch { return failure("browser_ca_unavailable") }
+        } else {
+            importPath = nil
+        }
+        let setupRequired: Bool
         do {
-            try await browser.open(proxy: proxy)
+            setupRequired = try await browser.open(proxy: proxy, caFingerprint: captureCAFingerprint)
         } catch DesktopBrowser.OpenError.listenerInUse {
             return failure("browser_listener_in_use")
         } catch {
@@ -1837,7 +1889,47 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
         }
         guard captureIsCurrent() else { return failure("browser_requires_capture") }
         guard browser.isRunning(on: proxy) else { return failure("browser_launch_failed") }
+        if setupRequired, let fingerprint = captureCAFingerprint, let importPath {
+            return ["ok": true, "caSetupRequired": true, "sha256": fingerprint, "caImportPath": importPath]
+        }
         return ["ok": true]
+    }
+
+    private func prepareBrowserCA(project: SelectedProject) async -> (fingerprint: String?, error: String?) {
+        let settings = await respond(to: Request(action: .listenerSettingsLoad), project: project.url,
+                                     stamp: project.stamp, passphrase: project.passphrase)
+        guard settings["ok"] as? Bool == true, let document = settings["settings"] as? String,
+              let data = document.data(using: .utf8),
+              let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return (nil, settings["error"] as? String ?? "listener_settings_load_failed")
+        }
+        var inspection = false
+        if let rawNetwork = parsed["network"] {
+            guard let network = rawNetwork as? [String: Any] else {
+                return (nil, "listener_settings_load_failed")
+            }
+            if let rawInspection = network["tlsInspection"] {
+                guard let flag = rawInspection as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else {
+                    return (nil, "listener_settings_load_failed")
+                }
+                inspection = flag.boolValue
+            }
+        }
+        guard inspection else { return (nil, nil) }
+        let created = await respond(to: Request(action: .caEnsure), project: project.url,
+                                    stamp: project.stamp, passphrase: project.passphrase)
+        guard created["ok"] as? Bool == true, let fingerprint = Request.digest(created["sha256"]) else {
+            return (nil, created["error"] as? String ?? "browser_ca_invalid")
+        }
+        guard let destination = try? browser.prepareCAExport(fingerprint: fingerprint) else {
+            return (nil, "browser_ca_unavailable")
+        }
+        let copied = await respond(to: Request(action: .caExport), project: project.url,
+                                   stamp: project.stamp, passphrase: project.passphrase, destination: destination)
+        guard copied["ok"] as? Bool == true, copied["sha256"] as? String == fingerprint else {
+            return (nil, copied["error"] as? String ?? "browser_ca_invalid")
+        }
+        return (fingerprint, nil)
     }
 
     private func handleCapture(_ request: Request, action: DesktopCaptureProcess.Action) async -> [String: Any] {
@@ -1850,6 +1942,9 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
         if action == .captureStart {
             guard capture == nil else { return failure(currentProject == nil ? "capture_unconfirmed" : "project_busy") }
             guard let currentProject else { return failure("no_project") }
+            let ca = await prepareBrowserCA(project: currentProject)
+            if let error = ca.error { return failure(error) }
+            captureCAFingerprint = ca.fingerprint
             approvedAPI = nil
             guard let first = request.captureListeners.first else { return failure("invalid_request") }
             let extra = request.captureListeners.dropFirst()
@@ -1887,6 +1982,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
         case let .stopped(status, stamp):
             capture = nil
             captureStatus = status
+            captureCAFingerprint = nil
             project = SelectedProject(url: currentProject.url, stamp: stamp, passphrase: currentProject.passphrase)
             await browser.close()
         case let .projectRead(data):
@@ -1896,6 +1992,9 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
             if action == .history {
                 return request.acceptsHistoryPage(reply) ? reply : failure("project_read_failed")
             }
+            if action == .resources {
+                return Request.acceptsResourcePage(reply) ? reply : failure("project_read_failed")
+            }
             let expected: Set<String> = ["ok", "id", "method", "url", "status", "request", "response", "annotation"]
             let keys = Set(reply.keys)
             let valid = keys == expected || (keys == expected.union(["details"]) && reply["details"] is [String: Any])
@@ -1904,7 +2003,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
             }
             return reply
         case let .failure(error, alive):
-            if !alive { capture = nil }
+            if !alive { capture = nil; captureCAFingerprint = nil }
             if error == "project_changed" || error == "capture_unconfirmed" {
                 project = nil
                 captureStatus = .idle
@@ -2154,6 +2253,38 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
         return nil
     }
 
+    private func exportCA(_ request: Request, project: SelectedProject) async -> [String: Any] {
+        picking = true
+        defer { picking = false }
+        let generation = rendererGeneration
+        let title = localized([
+            "en": "Export CA certificate", "pl": "Eksportuj certyfikat CA",
+            "de": "CA-Zertifikat exportieren", "fr": "Exporter le certificat de l’autorité",
+            "pt": "Exportar certificado da CA",
+        ], preferred: projectDialogLocale)
+        let prompt = localized([
+            "en": "Export", "pl": "Eksportuj", "de": "Exportieren", "fr": "Exporter", "pt": "Exportar",
+        ], preferred: projectDialogLocale)
+        let panel = NSSavePanel()
+        panel.title = title
+        panel.prompt = prompt
+        panel.allowedContentTypes = [UTType(filenameExtension: "pem") ?? .data]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "wiresift-ca.pem"
+        panel.isExtensionHidden = false
+        let answer = await withCheckedContinuation { continuation in
+            panel.beginSheetModal(for: window) { response in
+                continuation.resume(returning: response)
+            }
+        }
+        guard !terminating, generation == rendererGeneration else { return failure("ca_export_unconfirmed") }
+        guard answer == .OK, let url = panel.url else { return ["ok": true, "cancelled": true] }
+        guard url.isFileURL, url.pathExtension.lowercased() == "pem",
+              !isInsideTemporaryProject(url) else { return failure("ca_export_failed") }
+        return await respond(to: request, project: project.url, stamp: project.stamp,
+                             passphrase: project.passphrase, destination: url.standardizedFileURL)
+    }
+
     private func exportReport(_ request: Request, project: SelectedProject) async -> [String: Any] {
         if request.action == .resourceReportSave && !request.matchesResourceReportSave(stamp: project.stamp) {
             return failure("evidence_changed")
@@ -2207,6 +2338,27 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
               !isInsideTemporaryProject(url) else { return failure("evidence_save_failed") }
         return await respond(to: request, project: project.url, stamp: project.stamp, passphrase: project.passphrase,
                              destination: url.standardizedFileURL)
+    }
+
+    private func caReply(_ result: [String: Any], request: Request, error: String) -> [String: Any] {
+        guard let ok = result["ok"] as? NSNumber, CFGetTypeID(ok) == CFBooleanGetTypeID(), ok.boolValue else {
+            return failure(error)
+        }
+        if request.action == .caExport {
+            guard Set(result.keys) == ["ok", "sha256"], let fingerprint = Request.digest(result["sha256"]) else {
+                return failure(error)
+            }
+            return ["ok": true, "sha256": fingerprint]
+        }
+        guard let present = result["present"] as? NSNumber, CFGetTypeID(present) == CFBooleanGetTypeID() else {
+            return failure(error)
+        }
+        if !present.boolValue, request.action == .caStatus, Set(result.keys) == ["ok", "present"] {
+            return ["ok": true, "present": false]
+        }
+        guard present.boolValue, Set(result.keys) == ["ok", "present", "sha256"],
+              let fingerprint = Request.digest(result["sha256"]) else { return failure(error) }
+        return ["ok": true, "present": true, "sha256": fingerprint]
     }
 
     private func evidenceReply(_ result: [String: Any], request: Request, error: String) -> [String: Any] {
@@ -2458,6 +2610,9 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
         case .searchMessages: defaultError = "message_search_failed"
         case .resourceSummary: defaultError = "resource_summary_failed"
         case .resourceReportPreview: defaultError = "resource_report_failed"
+        case .caStatus: defaultError = "ca_unavailable"
+        case .caEnsure: defaultError = "ca_invalid"
+        case .caExport: defaultError = "ca_export_unconfirmed"
         default: defaultError = request.action.workspaceWriteUnconfirmed ?? "project_read_failed"
         }
         if request.action == .replay {
@@ -2493,6 +2648,9 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
             if request.action == .harImport && code == "har_source_changed" { approvedHAR = nil }
             if request.action == .apiCompare && !request.apiChoose && code == "api_source_changed" { approvedAPI = nil }
             return failure(code)
+        }
+        if request.action.managesCA {
+            return caReply(result, request: request, error: defaultError)
         }
         if request.action == .reviewReportPreview || request.action == .reviewReportSave {
             return reviewReportReply(result, request: request, error: defaultError)

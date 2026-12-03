@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -109,7 +110,7 @@ internal sealed class MainForm : Form
 
     private readonly SelfTest? selfTest;
     private readonly bool captureAvailable = DesktopCaptureProcess.IsAvailable();
-    private readonly DesktopBrowser browser = new(() => CreatePrivateTemporaryDirectory("WireSift-Chromium-"));
+    private readonly DesktopBrowser browser = new(CreatePrivateBrowserProfile);
     private readonly WebView2 webView = new() { Dock = DockStyle.Fill };
     private readonly Dictionary<string, (byte[] Bytes, string Mime)> assets = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource lifetime = new();
@@ -123,6 +124,7 @@ internal sealed class MainForm : Form
     private HarApproval? harApproval;
     private ApiApproval? apiApproval;
     private DesktopCaptureProcess? capture;
+    private string? captureCaFingerprint;
     private JsonObject captureStatus = DesktopCaptureProcess.IdleStatus();
     private bool closingCapture;
     private bool ready;
@@ -363,6 +365,11 @@ internal sealed class MainForm : Form
                 Reply(request.Id, await OpenBrowserAsync(request.Fields["listenerIndex"].GetInt32()));
                 return;
             }
+            if (request.Action == "browserCaAcknowledge")
+            {
+                Reply(request.Id, AcknowledgeBrowserCa(request.Fields["sha256"].GetString()!));
+                return;
+            }
             if (request.ControlsCapture || (capture is not null && request.ReadsCapture))
             {
                 Reply(request.Id, await HandleCaptureAsync(request));
@@ -445,6 +452,26 @@ internal sealed class MainForm : Form
                 if (!ValidTransferPath(destination, request.ReportFormat))
                 {
                     Reply(request.Id, ProjectBridge.Failure("evidence_save_failed"));
+                    return;
+                }
+            }
+            else if (request.ExportsCa)
+            {
+                if (context.Stamp is null)
+                {
+                    Reply(request.Id, ProjectBridge.Failure("no_project"));
+                    return;
+                }
+                destination = ChooseCaDestination();
+                if (closed || closeRequested || failed) return;
+                if (destination is null)
+                {
+                    Reply(request.Id, new JsonObject { ["ok"] = true, ["cancelled"] = true });
+                    return;
+                }
+                if (!ValidTransferPath(destination, "pem"))
+                {
+                    Reply(request.Id, ProjectBridge.Failure("ca_export_failed"));
                     return;
                 }
             }
@@ -557,7 +584,8 @@ internal sealed class MainForm : Form
                 }
             }
 
-            writing = operation.WritesProject || request.SavesReport || request.CopiesProject;
+            writing = operation.WritesProject || request.SavesReport || request.CopiesProject ||
+                request.Action == "caEnsure" || request.ExportsCa;
             var token = lifetime.Token;
             var replayOperation = replay;
             var result = await Task.Run(
@@ -611,7 +639,8 @@ internal sealed class MainForm : Form
             {
                 if (!request.SelectsProject && request.WritesProject) SetSelection(null);
                 var errorCode = !writing && request.CopiesProject ? "project_copy_failed"
-                    : !writing && request.SavesReport ? "evidence_save_failed" : ProjectBridge.Fallback(request.Action);
+                    : !writing && request.SavesReport ? "evidence_save_failed"
+                    : !writing && request.ExportsCa ? "ca_export_failed" : ProjectBridge.Fallback(request.Action);
                 Reply(request.Id, ProjectBridge.Failure(errorCode));
             }
         }
@@ -648,6 +677,34 @@ internal sealed class MainForm : Form
         }
     }
 
+    private static DirectoryInfo CreatePrivateBrowserProfile(string? caFingerprint)
+    {
+        if (caFingerprint is not null &&
+            (caFingerprint.Length != 64 || !caFingerprint.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f')))
+            throw new InvalidDataException();
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!Path.IsPathFullyQualified(local) || local.StartsWith(@"\\", StringComparison.Ordinal))
+            throw new UnauthorizedAccessException();
+        var owner = new DirectoryInfo(Path.Combine(local, "WireSift"));
+        var root = new DirectoryInfo(Path.Combine(owner.FullName, "Chromium"));
+        var profile = new DirectoryInfo(Path.Combine(root.FullName, caFingerprint is null ? "plain" : "ca-" + caFingerprint));
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User ?? throw new UnauthorizedAccessException();
+        var access = new DirectorySecurity();
+        access.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        access.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None,
+            AccessControlType.Allow));
+        foreach (var directory in new[] { owner, root, profile })
+        {
+            directory.Create();
+            directory.Refresh();
+            if (directory.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new UnauthorizedAccessException();
+            directory.SetAccessControl(access);
+        }
+        return profile;
+    }
+
     private static bool TryDeleteTemporaryProject(DirectoryInfo directory)
     {
         try
@@ -680,13 +737,68 @@ internal sealed class MainForm : Form
         if (selected?.Stamp is null || ProjectBridge.String(captureStatus["state"]) != "running" ||
             child?.BrowserEndpoint(listenerIndex) is not { } endpoint)
             return ProjectBridge.Failure("browser_requires_capture");
-        var result = await browser.OpenAsync(endpoint, lifetime.Token);
+        string? importPath = null;
+        if (captureCaFingerprint is not null)
+        {
+            try { importPath = browser.CaImportPath(captureCaFingerprint); }
+            catch (InvalidDataException) { return ProjectBridge.Failure("browser_ca_invalid"); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            { return ProjectBridge.Failure("browser_ca_unavailable"); }
+        }
+        var result = await browser.OpenAsync(endpoint, captureCaFingerprint, lifetime.Token);
         if (result is null && (capture != child || !endpoint.Equals(child.BrowserEndpoint(listenerIndex))))
         {
             await browser.CloseAsync();
             return ProjectBridge.Failure("browser_requires_capture");
         }
-        return result is null ? new JsonObject { ["ok"] = true } : ProjectBridge.Failure(result);
+        if (result is not null) return ProjectBridge.Failure(result);
+        return browser.RequiresCaSetup
+            ? new JsonObject { ["ok"] = true, ["caSetupRequired"] = true,
+                ["sha256"] = captureCaFingerprint, ["caImportPath"] = importPath }
+            : new JsonObject { ["ok"] = true };
+    }
+
+    private JsonObject AcknowledgeBrowserCa(string fingerprint)
+    {
+        if (selected?.Stamp is null || capture is null ||
+            ProjectBridge.String(captureStatus["state"]) != "running" ||
+            captureCaFingerprint != fingerprint || !browser.AcknowledgeCa(fingerprint))
+            return ProjectBridge.Failure("browser_ca_setup_required");
+        return new JsonObject { ["ok"] = true };
+    }
+
+    private async Task<(string? Fingerprint, string? Error)> PrepareBrowserCaAsync(Selection project)
+    {
+        var load = new BridgeRequest(0, "listenerSettingsLoad", null, new());
+        var settings = await ProjectBridge.RunAsync(load, project, lifetime.Token);
+        ProjectBridge.Approve(load, project, settings);
+        if (!settings.IsSuccess || ProjectBridge.String(settings.Value["settings"]) is not { } document)
+            return (null, settings.Error ?? "listener_settings_load_failed");
+        bool inspect;
+        try
+        {
+            using var parsed = JsonDocument.Parse(document);
+            inspect = parsed.RootElement.TryGetProperty("network", out var network) &&
+                network.TryGetProperty("tlsInspection", out var value) && value.GetBoolean();
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
+        { return (null, "listener_settings_load_failed"); }
+        if (!inspect) return (null, null);
+        var ensure = new BridgeRequest(0, "caEnsure", null, new());
+        var created = await ProjectBridge.RunAsync(ensure, project, lifetime.Token);
+        ProjectBridge.Approve(ensure, project, created);
+        var fingerprint = ProjectBridge.String(created.Value["sha256"]);
+        if (!created.IsSuccess || fingerprint is null) return (null, created.Error ?? "browser_ca_invalid");
+        string destination;
+        try { destination = browser.PrepareCaExport(fingerprint); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        { return (null, "browser_ca_unavailable"); }
+        var export = new BridgeRequest(0, "caExport", null, new());
+        var copied = await ProjectBridge.RunAsync(export, project, lifetime.Token, destination: destination);
+        ProjectBridge.Approve(export, project, copied);
+        if (!copied.IsSuccess) return (null, copied.Error ?? "browser_ca_invalid");
+        if (ProjectBridge.String(copied.Value["sha256"]) != fingerprint) return (null, "browser_ca_invalid");
+        return (fingerprint, null);
     }
 
     private async Task<JsonObject> HandleCaptureAsync(BridgeRequest request)
@@ -700,6 +812,9 @@ internal sealed class MainForm : Form
         {
             if (child is not null) return ProjectBridge.Failure(project is null ? "capture_unconfirmed" : "project_busy");
             if (project?.Stamp is null) return ProjectBridge.Failure("no_project");
+            var ca = await PrepareBrowserCaAsync(project);
+            if (ca.Error is not null) return ProjectBridge.Failure(ca.Error);
+            captureCaFingerprint = ca.Fingerprint;
             starting = project;
             harApproval = null;
             apiApproval = null;
@@ -724,6 +839,7 @@ internal sealed class MainForm : Form
         {
             await browser.CloseAsync();
             if (!closeRequested) capture = null;
+            captureCaFingerprint = null;
         }
         if (closed || closeRequested || failed) return ProjectBridge.Failure("capture_unconfirmed");
         if (result.SettledStamp is { } stamp) SetSelection(project with { Stamp = stamp });
@@ -790,6 +906,30 @@ internal sealed class MainForm : Form
             DefaultExt = format,
             AddExtension = true,
             FileName = fileName,
+            CheckPathExists = true,
+            OverwritePrompt = false,
+            RestoreDirectory = true,
+        };
+        return picker.ShowDialog(this) == DialogResult.OK ? picker.FileName : null;
+    }
+
+    private string? ChooseCaDestination()
+    {
+        string title = dialogLocale switch
+        {
+            "pl" => "Eksportuj certyfikat CA",
+            "de" => "CA-Zertifikat exportieren",
+            "fr" => "Exporter le certificat de l’autorité",
+            "pt-BR" => "Exportar certificado da CA",
+            _ => "Export CA certificate",
+        };
+        using var picker = new SaveFileDialog
+        {
+            Title = title,
+            Filter = "PEM (*.pem)|*.pem",
+            DefaultExt = "pem",
+            AddExtension = true,
+            FileName = "wiresift-ca.pem",
             CheckPathExists = true,
             OverwritePrompt = false,
             RestoreDirectory = true,

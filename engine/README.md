@@ -1,6 +1,6 @@
 # Rust HTTP capture
 
-WireSift can run its HTTP listener in Rust and Tokio. The current development default is the Python listener. Both use the same local-only route, desktop views, background project writer, and SQLite schema. Choose the Rust listener explicitly after compiling the native extension.
+WireSift can run its HTTP listener in Rust and Tokio. The classic desktop's development default is the Python listener. Both classic engines use the configured-origin route, desktop views, background project writer, and SQLite schema. The HTML desktop also uses the Rust engine for request-selected HTTP and CONNECT destinations. Choose the Rust listener explicitly in the classic desktop after compiling the native extension.
 
 From the repository root with CPython 3.12 or newer, a native C toolchain, and rustup installed. The interpreter and build tools must use the same CPU architecture.
 

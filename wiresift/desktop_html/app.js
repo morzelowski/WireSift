@@ -55,23 +55,27 @@
   const organizerStatusLabels = new Map([
     ["new", "organizerNewStatus"], ["review", "organizerReviewStatus"], ["done", "organizerDoneStatus"],
   ]);
-  const replayEditorLimits = { origin: 32, method: 7, path: 2048, contentType: 128, body: 12288, format: 4 };
-  const replayMethods = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
+  const replayEditorLimits = { origin: 1024, requestText: 65536 };
+  const replayMethod = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$/;
   const replayFields = {
-    origin: "workbench-origin", method: "workbench-method", path: "workbench-path",
-    contentType: "workbench-content-type", body: "workbench-request-body", format: "workbench-request-format",
+    origin: "workbench-origin", requestText: "workbench-request-message",
   };
   const utf8Encoder = new TextEncoder();
   const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const idPattern = /^[1-9]\d{0,18}$/;
   const captureAvailable = window.wiresiftCapabilities?.capture === true;
   const browserAvailable = window.wiresiftBrowserAvailable === true;
-  const browserErrors = new Set(["browser_unavailable", "browser_requires_capture", "browser_listener_in_use", "browser_launch_failed"]);
+  const browserErrors = new Set([
+    "browser_unavailable", "browser_requires_capture", "browser_listener_in_use", "browser_launch_failed",
+    "browser_ca_unavailable", "browser_ca_invalid",
+  ]);
   const captureActions = new Set(["captureStart", "captureStatus", "captureStop"]);
   const captureHostPresets = new Set(["127.0.0.1", "::1", "0.0.0.0"]);
   const captureListenerLimit = 8;
   const listenerDocumentLimit = 2048;
   const defaultListener = Object.freeze({ bindHost: "127.0.0.1", port: 8080 });
+  const defaultNetwork = Object.freeze({ dnsPreference: "system", upstream: null, tlsInspection: false });
+  const networkDnsLabels = new Map([["system", "networkDnsSystem"], ["ipv4", "networkDnsIPv4"], ["ipv6", "networkDnsIPv6"]]);
   const listenerFieldErrors = new Set(["captureInvalidHost", "captureInvalidPort", "captureDuplicatePort"]);
   const captureAddress = /^(\[[0-9a-f:]+\]|[0-9.]+):([1-9]\d{0,4})$/;
   const captureLabels = {
@@ -100,6 +104,7 @@
     "annotation_save_failed", "annotation_save_unconfirmed",
     "capture_unavailable", "capture_start_failed", "capture_stop_failed", "capture_unconfirmed",
     "replay_invalid_destination", "replay_failed", "replay_timeout", "replay_cancelled",
+    "replay_tls_untrusted", "replay_tls_failed", "replay_upstream_failed",
     "workbench_load_failed", "workbench_save_failed", "workbench_save_unconfirmed",
     "invalid_scope", "scope_load_failed", "scope_save_failed", "scope_save_unconfirmed",
     "invalid_organizer", "organizer_load_failed", "organizer_save_failed", "organizer_save_unconfirmed",
@@ -113,13 +118,14 @@
     "project_copy_failed", "project_copy_durability", "project_copy_unconfirmed", "temporary_project_failed",
     "invalid_listener_settings", "listener_settings_load_failed", "listener_settings_save_failed", "listener_settings_save_unconfirmed",
     "message_search_failed", "resource_summary_failed", "resource_report_failed",
+    "ca_unavailable", "ca_invalid", "ca_missing", "ca_export_failed", "ca_exists", "ca_export_unconfirmed",
   ]);
   function workspaceState(display = { request: "pretty", response: "pretty" }) {
     return {
       query: "", pages: [null], nextBefore: null, rows: [], selected: null, message: null,
       version: 0, loaded: false, readingPage: false, readingMessage: false, error: "",
       display, focus: null, scrollTop: 0, failedAnnotation: null,
-      scopeOnly: false, scopePending: null,
+      scopeOnly: false, scopePending: null, shownSaved: 0, heldLive: false,
     };
   }
 
@@ -141,6 +147,7 @@
     projectAction: null, pendingQuery: false, error: "", copySaved: false };
   const settings = { source: null, category: "appearance", editorIndex: 0, listeners: [defaultListener] };
   let listenerSettings = listenerSettingsState();
+  let caState = { loaded: false, pending: "", present: false, sha256: "", exported: false, error: "" };
   let proxy = workspaceState();
   let target = workspaceState();
   let resources = resourceState();
@@ -168,7 +175,7 @@
   const decoder = { open: false, codec: "percent", source: null, result: null, error: "", originControl: null,
     steps: [], activeStep: null, nextStep: 1, historyOpen: false, pending: null };
   const workbench = {
-    open: false, fromVariants: false, drafts: new Map(), active: null, pending: null, originControl: null,
+    open: false, fromVariants: false, drafts: new Map(), active: null, pending: null, approving: false, originControl: null,
     notice: "", storage: newWorkbenchStorage(),
   };
   const activity = { open: false, tab: "recent", events: [], selected: null, loading: false, error: "", lastImport: null };
@@ -180,19 +187,16 @@
   let visibleDraft = null;
   let reopenDraft = null;
   let pendingAnnotation = null;
-  const capture = { pending: "", snapshot: null, requested: [], error: "", uncertain: false, shownSaved: 0,
-    heldHistory: false, searchDeferred: false };
-  const browserLauncher = { version: -1, pending: false, outcome: "" };
+  const capture = { pending: "", snapshot: null, requested: [], error: "", uncertain: false, searchDeferred: false };
+  const browserLauncher = { version: -1, pending: false, outcome: "", caSha256: "", caImportPath: "" };
   const captureActive = () => capture.uncertain || capture.snapshot?.state === "running";
   const captureLocked = () => Boolean(capture.pending) || captureActive();
   const harBusy = () => Boolean(har?.pending);
-  const workspaceLocked = () => state.projectAction !== null || pendingAnnotation !== null
+  const workspaceBusy = () => state.projectAction !== null || pendingAnnotation !== null
     || evidence?.saving === true || harBusy() || api.pending || review.pending || review.report?.saving === true
-    || resourceAnalysis.report?.saving === true || mapCompare.pending || historyDisplay.saving || listenerSettings.saving || captureLocked();
-  const readLocked = space => state.projectAction !== null || pendingAnnotation !== null
-    || evidence?.saving === true || harBusy() || api.pending || review.pending || review.report?.saving === true
-    || mapCompare.pending || historyDisplay.saving || listenerSettings.saving || Boolean(capture.pending)
-    || capture.uncertain || (space !== proxy && captureActive());
+    || resourceAnalysis.report?.saving === true || mapCompare.pending || historyDisplay.saving || listenerSettings.saving;
+  const workspaceLocked = () => workspaceBusy() || captureLocked();
+  const readLocked = () => workspaceBusy() || Boolean(capture.pending) || capture.uncertain;
   const bridgeQueue = new Map();
   let nativeReading = false;
   let messageVersion = 0;
@@ -386,7 +390,7 @@
     for (const [space, id] of [[proxy, "history-scope-only"], [target, "resource-scope-only"]]) {
       const input = $(id);
       input.checked = space.scopePending ?? space.scopeOnly;
-      input.disabled = !state.project || readLocked(space) || space.readingPage || scope.saving
+      input.disabled = !state.project || readLocked() || space.readingPage || scope.saving
         || scope.error === "scope_save_unconfirmed" || (space === proxy && !desiredHistoryCriteria().enabled);
     }
     $("scope-include-resource").disabled = !state.project || workspaceLocked() || scope.saving
@@ -489,13 +493,14 @@
     if (showScope) {
       if (["idle", "failed"].includes(scope.phase)) void loadScope();
       else seedScopeRule();
-    } else if (state.project && !target.loaded && !target.readingPage) {
-      void readPage(target, [null]);
+    } else if (state.project) {
+      if (!target.loaded && !target.readingPage) void readPage(target, [null]);
+      else void refreshLiveWorkspace();
     }
   }
 
   function setScopeFilter(space, control) {
-    if (control.disabled || !state.project || readLocked(space)) return;
+    if (control.disabled || !state.project || readLocked()) return;
     if (space === proxy) {
       clearTimeout(queryTimer);
       state.pendingQuery = false;
@@ -525,7 +530,7 @@
   }
 
   function changeHistoryCriteria(control, updates = {}, query = desiredHistoryQuery(), scopeOnly = undefined) {
-    if (!state.project || readLocked(proxy)) return;
+    if (!state.project || readLocked()) return;
     clearTimeout(queryTimer);
     state.pendingQuery = false;
     capture.searchDeferred = false;
@@ -565,7 +570,7 @@
     const toggle = $("history-filters-toggle");
     const enabled = $("history-filters-enabled");
     const open = state.view === "proxy" && historyDisplay.open;
-    const unavailable = !state.project || readLocked(proxy);
+    const unavailable = !state.project || readLocked();
     panel.hidden = !open;
     $("history-controls").dataset.filtersOpen = String(open);
     toggle.setAttribute("aria-expanded", String(open));
@@ -708,7 +713,7 @@
     const tree = $("resource-tree");
     const restoreFocus = takeFocus || tree.contains(document.activeElement);
     const list = document.createDocumentFragment();
-    const showMarks = resourceBranches.selecting || resourceBranches.selected.size > 0;
+    const showMarks = !captureLocked() && (resourceBranches.selecting || resourceBranches.selected.size > 0);
     if (showMarks) tree.setAttribute("aria-multiselectable", "true");
     else tree.removeAttribute("aria-multiselectable");
     resources.visible = [];
@@ -763,7 +768,7 @@
       : loadError || (target.scopeOnly ? "scopeNoResources" : target.query ? "resourceNoMatches" : "resourceEmpty");
     empty.hidden = resources.visible.length > 0;
     empty.textContent = tr(text);
-    $("retry-resources").hidden = !state.project || !loadError || target.readingPage || workspaceLocked();
+    $("retry-resources").hidden = !state.project || !loadError || target.readingPage || readLocked();
     const omitted = $("resources-omitted");
     omitted.hidden = resources.omittedCount === 0;
     omitted.textContent = tr("resourceOmitted", { count: humanNumber(resources.omittedCount) });
@@ -1182,7 +1187,8 @@
     let bytes = null;
     let comparisonNotice = "";
     try {
-      const decoded = replayDraftBytes({ body, format });
+      const decoded = format === "hex" ? readHex(body) : utf8Encoder.encode(body);
+      if (format === "text" && utf8Decoder.decode(decoded) !== body) throw new TypeError("Invalid UTF-8 text");
       if (decoded.length <= replayBodyLimit) bytes = decoded;
       else comparisonNotice = "workbenchBodyLimit";
     } catch {
@@ -1210,20 +1216,20 @@
   }
 
   function workbenchComparisonExchange(draft) {
-    const method = workbenchComparisonText(draft.method);
-    const url = workbenchComparisonText(draft.origin + draft.path);
-    const contentType = workbenchComparisonText(draft.contentType);
-    // Display the editable metadata without filling in a wire protocol or implicit headers.
-    const head = [[method, url].filter(Boolean).join(" "), contentType && `Content-Type: ${contentType}`]
-      .filter(Boolean).join("\n");
-    const request = comparisonPreviewFromBody(head, draft.body, draft.format, draft.incomplete);
+    const parsed = parseEditableRequest(draft);
+    const parts = editableMessageParts(draft);
+    const method = workbenchComparisonText(parsed.method ?? "");
+    const url = workbenchComparisonText(draft.origin + (parsed.path ?? ""));
+    const head = workbenchComparisonText(parts.head ?? draft.requestText, true);
+    const request = comparisonPreviewFromBody(head, parts.body ? hexText(parts.body) : "", "hex",
+      draft.incomplete || draft.headersIncomplete || Boolean(parsed.error));
     const entry = draft.history[draft.historyIndex];
     const saved = entry?.response;
     const response = saved ? {
       ...comparisonPreviewFromBody(workbenchComparisonText(saved.head, true), saved.body.value, saved.body.format, saved.truncated),
       status: saved.status,
       durationMs: saved.durationMs,
-      requestLabel: workbenchComparisonText(`${entry.request.method} ${entry.request.origin}${entry.request.path}`),
+      requestLabel: workbenchComparisonText(`${parseEditableRequest(entry.request).method ?? ""} ${entry.request.origin}${parseEditableRequest(entry.request).path ?? ""}`),
     } : null;
     return { id: draft.id, method, url, request, response };
   }
@@ -2104,30 +2110,195 @@
   }
 
   function replayOrigin(origin) {
-    const match = /^http:\/\/(?:127\.0\.0\.1|\[::1\]):([1-9]\d{0,4})$/.exec(origin);
-    return Boolean(match && match[0] === origin && Number(match[1]) <= 65535);
+    if (typeof origin !== "string" || origin.length > 1024) return false;
+    const match = /^(https?):\/\/(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?\/?$/i.exec(origin);
+    if (!match || (match[3] && (Number(match[3]) < 1 || Number(match[3]) > 65535))) return false;
+    const authority = match[2].toLowerCase();
+    if (!authority.startsWith("[")) {
+      const name = authority.replace(/\.$/, "");
+      const labels = name.split(".");
+      const ipv4 = labels.length === 4 && labels.every(label => /^\d+$/.test(label));
+      if (ipv4) {
+        if (labels.some(label => (label.length > 1 && label.startsWith("0")) || Number(label) > 255)) return false;
+      } else if (name.length > 253 || !labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+          || !/[a-z]/.test(labels.at(-1)) || labels.every(label => /^(?:\d+|0x[0-9a-f]+)$/.test(label))) return false;
+    }
+    try {
+      const parsed = new URL(origin);
+      return ["http:", "https:"].includes(parsed.protocol) && !parsed.username && !parsed.password
+        && !parsed.search && !parsed.hash && parsed.pathname === "/" && !parsed.hostname.includes("::ffff:");
+    } catch {
+      return false;
+    }
+  }
+
+  function replayHeaderPairs(text, bodyLength) {
+    if (typeof text !== "string" || text.length > 32768) return { error: "workbenchHeaderLimit" };
+    const lines = text.replaceAll("\r\n", "\n").split("\n");
+    if (lines.at(-1) === "") lines.pop();
+    if (lines.length > 64) return { error: "workbenchHeaderLimit" };
+    const headers = [];
+    const unique = new Set();
+    let bytes = 0;
+    for (const line of lines) {
+      if (!line) return { error: "workbenchInvalidHeaders" };
+      const colon = line.indexOf(":");
+      const name = line.slice(0, colon);
+      const field = line.slice(colon + 1);
+      const value = field.startsWith(" ") ? field.slice(1) : field;
+      if (colon < 1 || name.length > 256 || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)
+          || value.length > 8192 || /[^\t\x20-\x7e\x80-\xff]/.test(value)) return { error: "workbenchInvalidHeaders" };
+      const lower = name.toLowerCase();
+      if (lower === "transfer-encoding" || (["host", "content-length"].includes(lower) && unique.has(lower))) {
+        return { error: "workbenchInvalidHeaders" };
+      }
+      if (lower === "content-length" && (!/^\d+$/.test(value) || Number(value) !== bodyLength)) {
+        return { error: "workbenchContentLength" };
+      }
+      bytes += name.length + value.length + 4;
+      if (bytes > 16 * 1024) return { error: "workbenchHeaderLimit" };
+      unique.add(lower);
+      headers.push([name, value]);
+    }
+    return { headers, error: "" };
+  }
+
+  function latin1Bytes(value) {
+    const bytes = new Uint8Array(value.length);
+    for (let index = 0; index < value.length; index++) {
+      const code = value.charCodeAt(index);
+      if (code > 255) throw new TypeError("Header is not Latin-1");
+      bytes[index] = code;
+    }
+    return bytes;
+  }
+
+  function concatBytes(...parts) {
+    const joined = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
+    let offset = 0;
+    for (const part of parts) {
+      joined.set(part, offset);
+      offset += part.length;
+    }
+    return joined;
+  }
+
+  function editableMessageParts(draft) {
+    if (draft.requestView === "hex") {
+      let bytes;
+      try {
+        bytes = readHex(draft.requestText);
+      } catch {
+        return { error: "decoderInvalidHex" };
+      }
+      let separator = -1;
+      let width = 4;
+      for (let index = 0; index + 3 < bytes.length; index++) {
+        if (bytes[index] === 13 && bytes[index + 1] === 10 && bytes[index + 2] === 13 && bytes[index + 3] === 10) {
+          separator = index;
+          break;
+        }
+      }
+      if (separator < 0) {
+        width = 2;
+        for (let index = 0; index + 1 < bytes.length; index++) {
+          if (bytes[index] === 10 && bytes[index + 1] === 10) {
+            separator = index;
+            break;
+          }
+        }
+      }
+      if (separator < 0) return { error: "workbenchInvalidRequest" };
+      const head = byteString(bytes.subarray(0, separator)).replaceAll("\r\n", "\n");
+      return { head, body: bytes.subarray(separator + width) };
+    }
+    const text = draft.requestText.replaceAll("\r\n", "\n");
+    const separator = text.indexOf("\n\n");
+    if (separator < 0) return { error: "workbenchInvalidRequest" };
+    const bodyText = text.slice(separator + 2);
+    const body = utf8Encoder.encode(bodyText);
+    try {
+      if (utf8Decoder.decode(body) !== bodyText) return { error: "decoderInvalidText" };
+    } catch {
+      return { error: "decoderInvalidText" };
+    }
+    return { head: text.slice(0, separator), body };
+  }
+
+  function editableRequestBytes(draft) {
+    if (draft.requestView === "hex") return readHex(draft.requestText);
+    const parts = editableMessageParts(draft);
+    if (parts.error) throw new TypeError(parts.error);
+    return concatBytes(latin1Bytes(parts.head.replaceAll("\n", "\r\n")), new Uint8Array([13, 10, 13, 10]), parts.body);
+  }
+
+  function rawEditableMessage(bytes) {
+    const parts = editableMessageParts({ requestView: "hex", requestText: hexText(bytes) });
+    if (parts.error) return null;
+    const body = showBytes(parts.body);
+    return body.format === "text" ? `${parts.head}\n\n${body.value}` : null;
+  }
+
+  function parseEditableRequest(draft) {
+    const parts = editableMessageParts(draft);
+    if (parts.error) return parts;
+    if (parts.body.length > replayBodyLimit) return { error: "workbenchBodyLimit" };
+    const lines = parts.head.split("\n");
+    const line = /^([^ ]+) ([^ ]+) HTTP\/1\.1$/.exec(lines.shift() ?? "");
+    if (!line || !replayMethod.test(line[1]) || !replayPath(line[2])) return { error: "workbenchInvalidRequest" };
+    const parsed = replayHeaderPairs(lines.join("\n"), parts.body.length);
+    return parsed.error ? parsed : { method: line[1], path: line[2], headers: parsed.headers, body: parts.body, error: "" };
+  }
+
+  function capturedReplayHeaders(request) {
+    const source = Array.isArray(request.headers) ? request.headers : [];
+    let text = "";
+    let incomplete = request.headersOmitted === true || request.headersTruncated === true || !Array.isArray(request.headers);
+    for (const header of source) {
+      if (typeof header?.name !== "string" || typeof header?.value !== "string") {
+        incomplete = true;
+        continue;
+      }
+      const line = `${header.name}: ${header.value}`;
+      if (text.length + line.length + Number(Boolean(text)) > 32768) {
+        incomplete = true;
+        break;
+      }
+      text += (text ? "\n" : "") + line;
+    }
+    if (source.length > 64) incomplete = true;
+    return { text, incomplete };
   }
 
   function newReplayDraft(exchange) {
     const request = exchange.request;
     const bytes = recordedBodyBytes(request);
-    const input = bytes === null ? { value: "", format: "text" } : showBytes(bytes);
-    // Keep the captured spelling of path segments, including percent escapes and dots.
-    const url = exchange.url.endsWith("…") ? null : /^https?:\/\/[^/?#\\\s]+(\/[^?#]*)?(?:[?#].*)?$/i.exec(exchange.url);
-    const candidate = url ? url[1] ?? "/" : "";
+    // Keep the captured spelling of path segments and query parameters.
+    const url = exchange.url.endsWith("…") ? null : /^(https?):\/\/([^/?#\\\s]+)([^#\\\s]*)$/i.exec(exchange.url);
+    const origin = url ? `${url[1].toLowerCase()}://${url[2]}` : "";
+    const suffix = url?.[3] ?? "";
+    const candidate = suffix.startsWith("?") ? "/" + suffix : suffix || "/";
+    const headers = capturedReplayHeaders(request);
+    const head = `${exchange.method} ${replayPath(candidate) ? candidate : "/"} HTTP/1.1\n${headers.text ? headers.text + "\n" : ""}\n`;
+    const body = bytes ?? new Uint8Array();
+    const displayedBody = showBytes(body);
+    let requestText = head + (displayedBody.format === "text" ? displayedBody.value : "");
+    let requestView = "raw";
+    if (displayedBody.format === "hex") {
+      try {
+        requestText = hexText(concatBytes(latin1Bytes(head.replaceAll("\n", "\r\n")), body));
+        requestView = "hex";
+      } catch {
+        requestText = head + displayedBody.value;
+      }
+    }
     return {
-      id: exchange.id, origin: "", method: replayMethods.has(exchange.method) ? exchange.method : "",
-      path: replayPath(candidate) ? candidate : "", contentType: "", body: input.value, format: input.format,
+      id: exchange.id, origin: replayOrigin(origin) ? origin : "", sourceOrigin: replayOrigin(origin) ? origin : "",
+      requestText, requestView,
       incomplete: bytes === null || request.bodyBytes !== bytes.length || request.archive === "partial", name: "", nameEdit: "",
+      headersIncomplete: headers.incomplete,
       error: "", localOutcome: "", history: [], historyIndex: -1,
     };
-  }
-
-  function replayDraftBytes(draft) {
-    if (draft.format === "hex") return readHex(draft.body);
-    const bytes = utf8Encoder.encode(draft.body);
-    if (utf8Decoder.decode(bytes) !== draft.body) throw new TypeError("Invalid UTF-8 text");
-    return bytes;
   }
 
   function newWorkbenchStorage() {
@@ -2166,7 +2337,9 @@
     const id = workbenchVariantPrefix + number;
     const variant = {
       ...workbenchEditor(source), id, sourceId: source.sourceId ?? source.id,
-      incomplete: source.incomplete, name: "", nameEdit: "", error: "", localOutcome: "",
+      incomplete: source.incomplete, headersIncomplete: source.headersIncomplete,
+      sourceOrigin: source.sourceOrigin,
+      name: "", nameEdit: "", error: "", localOutcome: "",
       history: [], historyIndex: -1,
     };
     workbench.drafts.set(id, variant);
@@ -2535,18 +2708,42 @@
   }
 
   function workbenchEditor(value) {
-    const fields = {};
-    for (const [key, limit] of Object.entries(replayEditorLimits)) {
-      if (typeof value?.[key] !== "string" || value[key].length > limit) return null;
-      fields[key] = value[key];
+    if (typeof value?.origin !== "string" || value.origin.length > replayEditorLimits.origin) return null;
+    if (typeof value.requestText === "string") {
+      return value.requestText.length <= replayEditorLimits.requestText && ["raw", "hex"].includes(value.requestView)
+        ? { origin: value.origin, requestText: value.requestText, requestView: value.requestView } : null;
     }
-    if (!["text", "hex"].includes(fields.format) || (fields.method && !replayMethods.has(fields.method))) return null;
-    return fields;
+    // Older version 1 snapshots held separate method, path, headers and body fields.
+    if (typeof value.method !== "string" || value.method.length > 64 || typeof value.path !== "string"
+        || value.path.length > 2048 || typeof value.contentType !== "string" || value.contentType.length > 128
+        || typeof value.body !== "string" || value.body.length > 12288 || !["text", "hex"].includes(value.format)
+        || (value.headers !== undefined && (typeof value.headers !== "string" || value.headers.length > 32768))) return null;
+    let headers = value.headers ?? "";
+    if (value.contentType && !/(^|\n)content-type:/i.test(headers)) {
+      headers += `${headers ? "\n" : ""}Content-Type: ${value.contentType}`;
+    }
+    const head = `${value.method} ${value.path} HTTP/1.1\n${headers ? headers + "\n" : ""}\n`;
+    if (value.format === "text") return { origin: value.origin, requestText: head + value.body, requestView: "raw" };
+    let requestText;
+    let headBytes;
+    try {
+      headBytes = latin1Bytes(head.replaceAll("\n", "\r\n"));
+    } catch {
+      return null;
+    }
+    try {
+      requestText = hexText(concatBytes(headBytes, readHex(value.body)));
+    } catch {
+      requestText = hexText(headBytes) + value.body;
+    }
+    return requestText.length <= replayEditorLimits.requestText
+      ? { origin: value.origin, requestText, requestView: "hex" } : null;
   }
 
   function boundedReplayBody(body, format) {
     try {
-      return replayDraftBytes({ body, format }).length <= replayBodyLimit;
+      const bytes = format === "hex" ? readHex(body) : utf8Encoder.encode(body);
+      return bytes.length <= replayBodyLimit && (format === "hex" || utf8Decoder.decode(bytes) === body);
     } catch {
       return false;
     }
@@ -2554,8 +2751,7 @@
 
   function savedReplayEntry(value) {
     const request = workbenchEditor(value?.request);
-    if (!request || !replayOrigin(request.origin) || !replayMethods.has(request.method) || !replayPath(request.path)
-        || /[^\x20-\x7e]/.test(request.contentType) || !boundedReplayBody(request.body, request.format)) return null;
+    if (!request || !replayOrigin(request.origin) || parseEditableRequest(request).error) return null;
     if (value.response === null) {
       return errorCodes.has(value.error) ? { request, response: null, error: value.error } : null;
     }
@@ -2564,11 +2760,13 @@
     if (value.error !== "" || typeof response?.head !== "string" || response.head.length > 65536
         || !Number.isInteger(response.status) || response.status < 100 || response.status > 599
         || !Number.isFinite(response.durationMs) || response.durationMs < 0 || typeof response.truncated !== "boolean"
+        || (response.bodyBytes !== undefined && (!Number.isSafeInteger(response.bodyBytes) || response.bodyBytes < 0))
         || typeof body?.value !== "string" || body.value.length > 2 * replayBodyLimit
         || !["text", "hex"].includes(body.format) || !boundedReplayBody(body.value, body.format)) return null;
     return {
       request, error: "", response: {
         head: response.head, status: response.status, durationMs: response.durationMs, truncated: response.truncated,
+        ...(response.bodyBytes !== undefined ? { bodyBytes: response.bodyBytes } : {}),
         body: { value: body.value, format: body.format },
       },
     };
@@ -2591,6 +2789,9 @@
       const variant = isWorkbenchVariantId(value?.id);
       if (!fields || drafts.has(value.id) || (!variant && !validProjectId(value.id)) || typeof value.name !== "string"
           || value.name.length > 64 || typeof value.incomplete !== "boolean" || !Array.isArray(value.history)
+          || (value.headersIncomplete !== undefined && typeof value.headersIncomplete !== "boolean")
+          || (value.sourceOrigin !== undefined && (typeof value.sourceOrigin !== "string"
+            || (value.sourceOrigin !== "" && !replayOrigin(value.sourceOrigin))))
           || value.history.length > replayHistoryLimit || !Number.isInteger(value.historyIndex)
           || (value.history.length === 0 ? value.historyIndex !== -1
             : value.historyIndex < 0 || value.historyIndex >= value.history.length)) return null;
@@ -2599,6 +2800,8 @@
       if (history.includes(null)) return null;
       drafts.set(value.id, {
         ...fields, id: value.id, name: value.name, nameEdit: value.name, incomplete: value.incomplete,
+        headersIncomplete: value.headersIncomplete ?? false,
+        sourceOrigin: value.sourceOrigin ?? "",
         ...(variant ? { sourceId: value.sourceId } : {}),
         history, historyIndex: value.historyIndex, error: "", localOutcome: "",
       });
@@ -2610,33 +2813,50 @@
   function workbenchSnapshot() {
     const drafts = Array.from(workbench.drafts.values(), draft => ({
       ...workbenchEditor(draft), id: draft.id, name: draft.name, incomplete: draft.incomplete,
+      headersIncomplete: draft.headersIncomplete,
+      sourceOrigin: draft.sourceOrigin,
       ...(isWorkbenchVariantId(draft.id) ? { sourceId: draft.sourceId } : {}),
       history: draft.history, historyIndex: draft.historyIndex,
     }));
     return JSON.stringify({ version: 1, active: workbench.active, drafts });
   }
 
-  function convertReplayBody(draft, format) {
+  function convertEditableRequestView(draft, view) {
     let bytes;
     try {
-      bytes = replayDraftBytes(draft);
+      bytes = editableRequestBytes(draft);
     } catch {
-      return draft.format === "hex" ? "decoderInvalidHex" : "decoderInvalidText";
+      return draft.requestView === "hex" ? "decoderInvalidHex" : "workbenchInvalidRequest";
     }
-    if (bytes.length > replayBodyLimit) return "workbenchBodyLimit";
-    const input = format === "hex" ? { value: hexText(bytes), format } : showBytes(bytes);
-    if (input.format !== format) return "workbenchBodyRequiresHex";
-    draft.body = input.value;
-    draft.format = format;
+    const text = view === "hex" ? hexText(bytes) : rawEditableMessage(bytes);
+    if (text === null) return "workbenchRawRequiresText";
+    if (text.length > replayEditorLimits.requestText) return "workbenchMessageLimit";
+    draft.requestText = text;
+    draft.requestView = view;
     return "";
   }
 
   function clearWorkbenchFields() {
-    for (const [key, id] of Object.entries(replayFields)) $(id).value = key === "format" ? "text" : "";
+    for (const id of Object.values(replayFields)) $(id).value = "";
     $("workbench-name").value = "";
-    $("workbench-response-body").value = "";
-    for (const id of ["workbench-response-head", "workbench-response-format", "workbench-history-request", "workbench-history-position", "workbench-request-notice",
+    $("workbench-response-message").value = "";
+    for (const id of ["workbench-response-size", "workbench-history-request-message", "workbench-history-position", "workbench-request-notice",
       "workbench-response-notice", "workbench-status"]) $(id).textContent = "";
+  }
+
+  function responseBodyBytes(result) {
+    return result.body.format === "hex" ? readHex(result.body.value) : utf8Encoder.encode(result.body.value);
+  }
+
+  function responseMessage(result, view) {
+    if (view === "raw") return `${result.head}\n\n${result.body.value}`;
+    let head;
+    try {
+      head = latin1Bytes(result.head.replaceAll("\n", "\r\n"));
+    } catch {
+      head = utf8Encoder.encode(result.head.replaceAll("\n", "\r\n"));
+    }
+    return hexText(concatBytes(head, new Uint8Array([13, 10, 13, 10]), responseBodyBytes(result)));
   }
 
   function renderWorkbenchStorage() {
@@ -2709,12 +2929,17 @@
       if (control.value !== draft[key]) control.value = draft[key];
       control.disabled = isSending;
     }
-    $("workbench-close").disabled = $("workbench-replace-body").disabled = isSending;
+    for (const button of $("workbench-request-views").querySelectorAll("button")) {
+      button.setAttribute("aria-pressed", String(button.dataset.workbenchView === draft.requestView));
+      button.disabled = isSending;
+    }
+    $("workbench-close").disabled = $("workbench-replace-body").disabled = $("workbench-clear-headers").disabled = isSending;
     const name = $("workbench-name");
     if (name.value !== draft.nameEdit) name.value = draft.nameEdit;
     $("workbench-rename").disabled = draft.nameEdit.trim() === draft.name;
     $("workbench-send").hidden = variant;
-    $("workbench-send").disabled = variant || Boolean(workbench.pending) || draft.incomplete || workspaceLocked();
+    $("workbench-send").disabled = variant || Boolean(workbench.pending) || workbench.approving
+      || draft.incomplete || draft.headersIncomplete || workspaceLocked();
     const originHint = $("workbench-origin-hint");
     const hint = variant ? "workbenchVariantOffline" : "workbenchOriginHint";
     originHint.dataset.i18n = hint;
@@ -2723,9 +2948,11 @@
     $("workbench-cancel").hidden = !pending;
     $("workbench-cancel").disabled = !pending || pending.cancelState === "requested";
     $("workbench-origin").setAttribute("aria-invalid", String(draft.error === "replay_invalid_destination"));
+    $("workbench-request-message").setAttribute("aria-invalid", String(["workbenchInvalidRequest", "workbenchInvalidHeaders", "workbenchHeaderLimit", "workbenchContentLength", "workbenchBodyLimit", "decoderInvalidHex"].includes(draft.error)));
     const requestNotice = $("workbench-request-notice");
-    requestNotice.hidden = !draft.incomplete;
-    requestNotice.textContent = draft.incomplete ? tr("workbenchIncomplete") : "";
+    requestNotice.hidden = !draft.incomplete && !draft.headersIncomplete;
+    requestNotice.textContent = [draft.headersIncomplete ? tr("workbenchHeadersIncomplete") : "",
+      draft.incomplete ? tr("workbenchIncomplete") : ""].filter(Boolean).join(" ");
 
     const entry = draft.history[draft.historyIndex];
     const result = entry?.response;
@@ -2738,13 +2965,18 @@
       ? tr("workbenchHistoryPosition", { current: humanNumber(draft.historyIndex + 1), total: humanNumber(draft.history.length) }) : "";
     if (position.textContent !== positionText) position.textContent = positionText;
     $("workbench-response-empty").hidden = Boolean(entry);
-    $("workbench-response-head").hidden = $("workbench-response-body").hidden = !result;
+    $("workbench-response-message").hidden = !result;
     $("workbench-response-request").hidden = !entry;
     const request = entry?.request;
-    $("workbench-history-request").textContent = request ? request.method + " " + request.origin + request.path : "";
-    $("workbench-response-head").textContent = result?.head ?? "";
-    $("workbench-response-body").value = result?.body.value ?? "";
-    $("workbench-response-format").textContent = result ? tr(result.body.format === "hex" ? "decoderHexBytes" : "decoderText") : "";
+    $("workbench-history-request-message").textContent = request ? `${request.origin}\n${request.requestText}` : "";
+    if (result?.body.format === "hex") draft.responseView = "hex";
+    const responseView = draft.responseView ?? "raw";
+    for (const button of $("workbench-response-views").querySelectorAll("button")) {
+      button.setAttribute("aria-pressed", String(button.dataset.workbenchResponseView === responseView));
+      button.disabled = !result || (button.dataset.workbenchResponseView === "raw" && result.body.format === "hex");
+    }
+    $("workbench-response-message").value = result ? responseMessage(result, responseView) : "";
+    $("workbench-response-size").textContent = result ? bodySize(result.bodyBytes ?? responseBodyBytes(result).length) : "";
     const responseNotice = $("workbench-response-notice");
     responseNotice.hidden = !result?.truncated;
     responseNotice.textContent = result?.truncated ? tr("workbenchResponseTruncated") : "";
@@ -2905,14 +3137,11 @@
   }
 
   function variantBodySize(draft) {
-    try {
-      const length = replayDraftBytes(draft).length;
-      if (draft.incomplete && !length) return tr("inspectorUnavailableValue");
-      const size = bodySize(length);
-      return draft.incomplete ? tr("variantsPartialBody", { size }) : size;
-    } catch {
-      return tr("variantsInvalidBody");
-    }
+    const parts = editableMessageParts(draft);
+    if (parts.error) return tr("variantsInvalidBody");
+    if (draft.incomplete && !parts.body.length) return tr("inspectorUnavailableValue");
+    const size = bodySize(parts.body.length);
+    return draft.incomplete ? tr("variantsPartialBody", { size }) : size;
   }
 
   function renderVariants() {
@@ -2934,8 +3163,9 @@
         button.title = name;
         cell(row, "").append(button);
         cell(row, `#${draft.sourceId}`);
-        cell(row, draft.method || "—");
-        cell(row, draft.path || "—");
+        const request = parseEditableRequest(draft);
+        cell(row, request.method || "—");
+        cell(row, request.path || "—");
         cell(row, variantBodySize(draft));
         return row;
       });
@@ -3000,41 +3230,47 @@
 
   bindVariantsEvents();
 
+  function approveWorkbenchDestination() {
+    const dialog = $("workbench-credential-dialog");
+    return new Promise(resolve => {
+      dialog.addEventListener("close", () => resolve(dialog.returnValue === "send"), { once: true });
+      dialog.returnValue = "";
+      dialog.showModal();
+      $("workbench-credential-cancel").focus();
+    });
+  }
+
   async function sendReplay() {
     const draft = workbench.drafts.get(workbench.active);
-    if (!draft || !validProjectId(draft.id) || draft.incomplete || workbench.pending || workspaceLocked()) return;
+    if (!draft || !validProjectId(draft.id) || draft.incomplete || draft.headersIncomplete
+        || workbench.pending || workbench.approving || workspaceLocked()) return;
     workbench.notice = "";
     draft.localOutcome = "";
-    const origin = draft.origin.trim();
-    let body;
-    let error = "";
-    if (!replayOrigin(origin)) error = "replay_invalid_destination";
-    else if (!replayMethods.has(draft.method) || !replayPath(draft.path)) error = "workbenchInvalidRequest";
-    else if (draft.contentType.length > 128 || /[^\x20-\x7e]/.test(draft.contentType)) error = "workbenchInvalidType";
-    else {
-      try {
-        body = replayDraftBytes(draft);
-        if (body.length > replayBodyLimit) error = "workbenchBodyLimit";
-      } catch {
-        error = draft.format === "hex" ? "decoderInvalidHex" : "decoderInvalidText";
-      }
-    }
-    draft.error = error;
-    if (error) {
+    const origin = draft.origin;
+    const parsed = parseEditableRequest(draft);
+    draft.error = !replayOrigin(origin) ? "replay_invalid_destination" : parsed.error;
+    if (draft.error) {
       renderWorkbench();
       return;
     }
+    const request = workbenchEditor(draft);
+    if (origin !== draft.sourceOrigin) {
+      workbench.approving = true;
+      syncControls();
+      const approved = await approveWorkbenchDestination();
+      workbench.approving = false;
+      syncControls();
+      if (!approved) return;
+      if (!workbench.open || workspaceLocked() || workbench.drafts.get(workbench.active) !== draft || draft.origin !== origin
+          || draft.requestText !== request.requestText || draft.requestView !== request.requestView) return;
+    }
     const attempt = String(++replayAttempt);
     const pending = { attempt, draft, dispatched: false, cancelState: "" };
-    const request = {
-      origin, method: draft.method, path: draft.path,
-      contentType: draft.contentType.trim(), body: draft.body, format: draft.format,
-    };
     workbench.pending = pending;
     syncControls();
     const result = await send({
-      action: "replay", id: draft.id, attempt, origin, method: request.method, path: request.path,
-      contentType: request.contentType, bodyBase64: btoa(byteString(body)),
+      action: "replay", id: draft.id, attempt, origin, method: parsed.method, path: parsed.path,
+      contentType: "", headers: parsed.headers, bodyBase64: btoa(byteString(parsed.body)),
     }, () => {
       if (workbench.pending !== pending || pending.cancelState === "requested") return false;
       pending.dispatched = true;
@@ -3052,13 +3288,14 @@
     if (bytes === null || !Number.isInteger(result.status) || !Array.isArray(result.headers)) {
       entry.error = reportedError(result, "replay_failed");
     } else {
-      const statusLine = ["HTTP", result.status, literal(result.reason)].join(" ").trimEnd();
+      const statusLine = ["HTTP/1.1", result.status, literal(result.reason)].join(" ").trimEnd();
       const headers = result.headers.slice(0, headerLimit).map(header => literal(header?.name) + ": " + literal(header?.value));
       entry.response = {
         head: [statusLine, ...headers].join("\n"), body: showBytes(bytes),
-        status: result.status, durationMs: result.durationMs,
+        status: result.status, durationMs: result.durationMs, bodyBytes: result.bodyBytes,
         truncated: result.previewTruncated === true || bytes.length < result.bodyBytes,
       };
+      draft.responseView = entry.response.body.format === "hex" ? "hex" : "raw";
     }
     if (draft.history.length === replayHistoryLimit) draft.history.shift();
     draft.history.push(entry);
@@ -5378,20 +5615,59 @@
       ? "captureDuplicatePort" : "";
   }
 
-  const listenerDocument = (listeners, autoStart) => JSON.stringify({ version: 1, listeners, autoStart });
+  function normalizeUpstreamHost(host) {
+    if (typeof host !== "string" || !host.length || host.length > 254) return null;
+    const bracketed = host.startsWith("[");
+    if (bracketed && (!host.endsWith("]") || !host.includes(":"))) return null;
+    const literal = bracketed ? host.slice(1, -1) : host;
+    const address = normalizeListenerHost(literal);
+    if (address) return address === "0.0.0.0" ? null : address;
+    if (/[^a-z0-9.-]/i.test(host)) return null;
+    const labels = host.replace(/\.$/, "").split(".");
+    if (labels.join(".").length > 253 || /^\d+$/.test(labels.at(-1))
+        || labels.every(label => /^(?:\d+|0x[0-9a-f]+)$/i.test(label))
+        || labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) return null;
+    return host.toLowerCase();
+  }
+
+  function parseNetworkSettings(network) {
+    if (!network || !Object.hasOwn(network, "upstream") || Object.keys(network).length !== (Object.hasOwn(network, "tlsInspection") ? 3 : 2)
+        || (Object.hasOwn(network, "tlsInspection") && typeof network.tlsInspection !== "boolean")
+        || !networkDnsLabels.has(network.dnsPreference)) return null;
+    const tlsInspection = network.tlsInspection === true;
+    if (network.upstream === null) return { dnsPreference: network.dnsPreference, upstream: null, tlsInspection };
+    const host = normalizeUpstreamHost(network.upstream?.host);
+    const port = network.upstream?.port;
+    return host && Object.keys(network.upstream).length === 2 && Number.isInteger(port) && port > 0 && port <= 65535
+      ? { dnsPreference: network.dnsPreference, upstream: { host, port }, tlsInspection } : null;
+  }
+
+  function sameNetwork(left, right) {
+    return left.dnsPreference === right.dnsPreference && left.upstream?.host === right.upstream?.host
+      && left.upstream?.port === right.upstream?.port && left.tlsInspection === right.tlsInspection;
+  }
+
+  function listenerDocument(listeners, autoStart, network = listenerSettings.network) {
+    const document = { version: 1, listeners, autoStart };
+    if (!sameNetwork(network, defaultNetwork)) document.network = network;
+    return JSON.stringify(document);
+  }
 
   function listenerSettingsState() {
     return { baseline: "", autoStart: false, autoPending: false, autoScheduled: false,
-      loading: false, saving: false, saved: false, error: "" };
+      loading: false, saving: false, saved: false, error: "", network: defaultNetwork, networkSaved: false };
   }
 
   function parseListenerDocument(document) {
     if (typeof document !== "string" || utf8Encoder.encode(document).length > listenerDocumentLimit) return null;
     let data;
     try { data = JSON.parse(document); } catch { return null; }
-    if (!data || !Object.hasOwn(data, "listeners") || Object.keys(data).length !== 3 || data.version !== 1
+    const hasNetwork = data && Object.hasOwn(data, "network");
+    if (!data || !Object.hasOwn(data, "listeners") || Object.keys(data).length !== (hasNetwork ? 4 : 3) || data.version !== 1
         || typeof data.autoStart !== "boolean" || !Array.isArray(data.listeners)
         || !data.listeners.length || data.listeners.length > captureListenerLimit) return null;
+    const network = hasNetwork ? parseNetworkSettings(data.network) : defaultNetwork;
+    if (!network) return null;
     const fixedPorts = new Set();
     const listeners = [];
     for (const config of data.listeners) {
@@ -5402,7 +5678,7 @@
       if (config.port) fixedPorts.add(config.port);
       listeners.push({ bindHost, port: config.port });
     }
-    return { listeners, autoStart: data.autoStart };
+    return { listeners, autoStart: data.autoStart, network };
   }
 
   async function loadListenerSettings() {
@@ -5420,8 +5696,11 @@
       settings.listeners = result.listeners;
       session.autoStart = result.autoStart;
       session.autoPending = result.autoStart;
-      session.baseline = listenerDocument(result.listeners, result.autoStart);
+      session.network = result.network;
+      session.baseline = listenerDocument(result.listeners, result.autoStart, result.network);
       editListener(0);
+      setNetworkForm(session.network);
+      if (settings.source && settings.category === "network") loadCaStatus();
     } else session.error = reportedError(reply, "listener_settings_load_failed");
     syncControls();
   }
@@ -5446,7 +5725,7 @@
     });
   }
 
-  async function persistListenerSettings(document) {
+  async function persistListenerSettings(document, network = listenerSettings.network) {
     const session = listenerSettings;
     if (!session.baseline || workspaceLocked() || !state.project) return false;
     if (document === session.baseline) return true;
@@ -5464,6 +5743,7 @@
         return false;
       }
       session.baseline = document;
+      session.network = network;
       session.saved = true;
     } else session.error = reportedError(reply, "listener_settings_save_failed");
     syncControls();
@@ -5488,6 +5768,134 @@
       : saving ? tr("listenerSettingsSaving") : saved && !dirty ? tr("listenerSettingsSaved") : "";
     if (notice.textContent !== text) notice.textContent = text;
     notice.dataset.error = String(Boolean(error));
+  }
+
+  function setNetworkForm({ dnsPreference, upstream, tlsInspection }) {
+    $("network-route").value = upstream ? "upstream" : "direct";
+    $("network-upstream-host").value = upstream?.host ?? "";
+    $("network-upstream-port").value = upstream?.port ?? "";
+    $("network-dns-preference").value = dnsPreference;
+    $("network-tls-inspection").checked = tlsInspection === true;
+  }
+
+  function networkDraft() {
+    const dnsPreference = $("network-dns-preference").value;
+    const tlsInspection = $("network-tls-inspection").checked;
+    if ($("network-route").value === "direct") return { dnsPreference, upstream: null, tlsInspection };
+    const host = normalizeUpstreamHost($("network-upstream-host").value.trim());
+    const input = $("network-upstream-port");
+    const port = input.validity.valid && input.valueAsNumber > 0 ? input.valueAsNumber : null;
+    return { dnsPreference, upstream: { host, port }, tlsInspection };
+  }
+
+  function syncNetworkSettings(locked) {
+    const { baseline, network, loading, saving, networkSaved, error } = listenerSettings;
+    const draft = networkDraft();
+    const upstream = draft.upstream;
+    const invalidHost = Boolean(upstream && !upstream.host);
+    const invalidPort = Boolean(upstream && !upstream.port);
+    const dirty = !sameNetwork(draft, network);
+    $("network-upstream-fields").hidden = !upstream;
+    $("network-route").disabled = $("network-dns-preference").disabled = locked;
+    $("network-tls-inspection").disabled = locked;
+    $("network-upstream-host").disabled = $("network-upstream-port").disabled = locked || !upstream;
+    $("network-upstream-host").setAttribute("aria-invalid", String(invalidHost));
+    $("network-upstream-port").setAttribute("aria-invalid", String(invalidPort));
+    $("network-host-error").hidden = !invalidHost;
+    $("network-port-error").hidden = !invalidPort;
+    $("network-save").disabled = locked || !dirty || invalidHost || invalidPort;
+    const retry = $("network-retry");
+    retry.hidden = Boolean(baseline) || !error;
+    retry.disabled = loading || state.projectAction !== null || !state.project;
+    const status = $("network-settings-status");
+    const text = error ? tr(error) : !state.project ? tr("openPrompt") : loading ? tr("networkLoading")
+      : saving ? tr("networkSaving") : captureLocked() ? tr("networkCaptureLocked")
+        : dirty ? tr("networkUnsaved") : networkSaved ? tr("networkSaved") : "";
+    if (status.textContent !== text) status.textContent = text;
+    status.dataset.error = String(Boolean(error));
+
+    const applied = $("network-settings-applied");
+    applied.hidden = !baseline || !dirty;
+    if (!applied.hidden) {
+      const { host, port } = network.upstream ?? {};
+      const route = host ? `${host.includes(":") ? `[${host}]` : host}:${port}` : tr("networkDirect");
+      applied.textContent = tr("networkSavedRoute", { route, dns: tr(networkDnsLabels.get(network.dnsPreference)) });
+    }
+    syncCaControls(locked);
+  }
+
+  function validCaStatus(reply) {
+    return reply?.ok === true && typeof reply.present === "boolean"
+      && (reply.present
+        ? Object.keys(reply).length === 3 && /^[0-9a-f]{64}$/.test(reply.sha256)
+        : Object.keys(reply).length === 2);
+  }
+
+  function syncCaControls(locked = workspaceLocked() || !listenerSettings.baseline) {
+    const ca = caState;
+    const unavailable = locked || !state.project || Boolean(ca.pending);
+    $("network-ca-create").disabled = unavailable || !ca.loaded || ca.present;
+    $("network-ca-export").disabled = unavailable || !ca.loaded || !ca.present;
+    $("network-ca-refresh").disabled = unavailable;
+    const status = $("network-ca-status");
+    const key = ca.error || (ca.pending ? {
+      status: "networkCaChecking", ensure: "networkCaCreating", export: "networkCaExporting",
+    }[ca.pending] : !state.project ? "openPrompt" : captureLocked() ? "networkCaCaptureLocked"
+      : !ca.loaded ? "networkCaNotChecked" : !ca.present ? "networkCaAbsent"
+        : ca.exported ? "networkCaExported" : "networkCaReady");
+    const text = tr(key, { sha256: ca.sha256 });
+    if (status.textContent !== text) status.textContent = text;
+    status.dataset.error = String(Boolean(ca.error));
+  }
+
+  async function manageCa(action) {
+    const ca = caState;
+    if (!state.project || workspaceLocked() || ca.pending) return;
+    if (action === "caEnsure" && (ca.present || !ca.loaded)) return;
+    if (action === "caExport" && !ca.present) return;
+    const isCurrent = () => caState === ca;
+    ca.pending = { caStatus: "status", caEnsure: "ensure", caExport: "export" }[action];
+    ca.error = "";
+    ca.exported = false;
+    syncCaControls();
+    const reply = await send({ action }, isCurrent);
+    if (!isCurrent()) return;
+    ca.pending = "";
+    if (action === "caExport") {
+      if (reply.ok === true && reply.cancelled === true && Object.keys(reply).length === 2) {
+        syncCaControls();
+        return;
+      }
+      if (reply.ok === true && Object.keys(reply).length === 2 && reply.sha256 === ca.sha256) ca.exported = true;
+      else ca.error = reportedError(reply, "ca_export_failed");
+    } else if (validCaStatus(reply) && (action !== "caEnsure" || reply.present)) {
+      Object.assign(ca, { loaded: true, present: reply.present, sha256: reply.sha256 ?? "" });
+    } else ca.error = reportedError(reply, "ca_unavailable");
+    syncCaControls();
+  }
+
+  function loadCaStatus() {
+    if (!caState.loaded && !caState.pending && state.project && !workspaceLocked()) void manageCa("caStatus");
+  }
+
+  async function saveNetworkSettings(event) {
+    event.preventDefault();
+    const control = $("network-save");
+    if (control.disabled) return;
+    const session = listenerSettings;
+    const saved = parseListenerDocument(session.baseline);
+    if (!saved) return;
+    const network = networkDraft();
+    const success = await persistListenerSettings(listenerDocument(saved.listeners, saved.autoStart, network), network);
+    if (listenerSettings !== session) return;
+    if (success) {
+      session.networkSaved = true;
+      setNetworkForm(network);
+    }
+    syncControls();
+    if (document.activeElement === document.body && settings.source && settings.category === "network") {
+      (control.disabled ? $("network-settings-status") : control).focus();
+    }
   }
 
   function saveListenerEditor() {
@@ -5601,7 +6009,7 @@
     $("browser-controls").hidden = !browserAvailable;
     if (!browserAvailable) return;
     const newSession = browserLauncher.version !== captureVersion;
-    if (newSession) Object.assign(browserLauncher, { version: captureVersion, pending: false, outcome: "" });
+    if (newSession) Object.assign(browserLauncher, { version: captureVersion, pending: false, outcome: "", caSha256: "", caImportPath: "" });
     const addresses = browserListenerAddresses();
     const picker = $("browser-listener");
     const labels = addresses.map((address, index) => `${listenerName(index)} · ${address}`);
@@ -5621,14 +6029,20 @@
     picker.disabled = addresses.length < 2 || browserLauncher.pending;
     const button = $("browser-open");
     button.disabled = !addresses.length || browserLauncher.pending;
+    const acknowledge = $("browser-ca-acknowledge");
+    acknowledge.hidden = browserLauncher.outcome !== "browserCaSetupRequired";
+    acknowledge.disabled = !addresses.length || Boolean(browserLauncher.pending) || !/^[0-9a-f]{64}$/.test(browserLauncher.caSha256);
     const waiting = Boolean(capture.pending) || capture.uncertain;
     const outcome = browserLauncher.outcome;
-    const phase = !addresses.length ? (waiting ? "waiting" : "stopped") : browserLauncher.pending ? "opening"
-      : outcome === "browserOpened" ? "opened" : outcome ? "error" : "ready";
-    const label = { opening: "browserOpening", opened: "browserOpened", error: outcome,
+    const phase = !addresses.length ? (waiting ? "waiting" : "stopped")
+      : browserLauncher.pending === "acknowledge" ? "confirming" : browserLauncher.pending ? "opening"
+      : outcome === "browserOpened" ? "opened" : outcome === "browserCaSetupRequired" ? "setup"
+        : outcome ? "error" : "ready";
+    const label = { opening: "browserOpening", confirming: "browserCaAcknowledging", opened: "browserOpened",
+      setup: "browserCaSetupRequired", error: outcome,
       stopped: "browser_requires_capture" }[phase];
     const status = $("browser-status");
-    const text = label ? tr(label) : "";
+    const text = label ? tr(label, { sha256: browserLauncher.caSha256, caImportPath: browserLauncher.caImportPath }) : "";
     if (status.textContent !== text) status.textContent = text;
     status.hidden = !text;
     status.dataset.state = phase;
@@ -5645,20 +6059,49 @@
     const version = captureVersion;
     const restoreFocus = document.activeElement === button;
     const isCurrent = () => version === captureVersion && browserListenerAddresses()[listenerIndex] === address;
-    browserLauncher.pending = true;
+    browserLauncher.pending = "open";
     browserLauncher.outcome = "";
+    browserLauncher.caSha256 = "";
+    browserLauncher.caImportPath = "";
     syncBrowserControls();
     const result = await send({ action: "browserOpen", listenerIndex }, isCurrent);
     if (version !== captureVersion) return;
     browserLauncher.pending = false;
     if (isCurrent()) {
-      browserLauncher.outcome = result.ok === true ? "browserOpened"
-        : browserErrors.has(result.error) ? result.error : "browser_launch_failed";
+      const caPath = result.caImportPath;
+      const validCaPath = typeof caPath === "string" && caPath.length > 1 && caPath.length <= 4096
+        && (/^\//.test(caPath) || /^[A-Za-z]:[\\/]/.test(caPath) || /^\\\\/.test(caPath))
+        && !/[\x00-\x1f\x7f]/.test(caPath);
+      browserLauncher.outcome = result.ok === true && result.caSetupRequired === true
+        && Object.keys(result).length === 4 && /^[0-9a-f]{64}$/.test(result.sha256) && validCaPath ? "browserCaSetupRequired"
+        : result.ok === true && Object.keys(result).length === 1 ? "browserOpened"
+          : browserErrors.has(result.error) ? result.error : "browser_launch_failed";
+      browserLauncher.caSha256 = browserLauncher.outcome === "browserCaSetupRequired" ? result.sha256 : "";
+      browserLauncher.caImportPath = browserLauncher.outcome === "browserCaSetupRequired" ? caPath : "";
     }
     syncBrowserControls();
     if (restoreFocus && document.activeElement === document.body && !button.disabled && !button.closest("[hidden]")) {
       button.focus({ preventScroll: true });
     }
+  }
+
+  async function acknowledgeBrowserCa() {
+    const button = $("browser-ca-acknowledge");
+    if (button.disabled || browserLauncher.outcome !== "browserCaSetupRequired") return;
+    const sha256 = browserLauncher.caSha256;
+    const version = captureVersion;
+    const isCurrent = () => version === captureVersion && browserLauncher.caSha256 === sha256;
+    browserLauncher.pending = "acknowledge";
+    syncBrowserControls();
+    const result = await send({ action: "browserCaAcknowledge", sha256 }, isCurrent);
+    if (!isCurrent()) return;
+    browserLauncher.pending = false;
+    if (result.ok === true && Object.keys(result).length === 1) {
+      browserLauncher.outcome = "browserOpened";
+      browserLauncher.caSha256 = "";
+      browserLauncher.caImportPath = "";
+    } else browserLauncher.outcome = browserErrors.has(result.error) ? result.error : "browser_ca_invalid";
+    syncBrowserControls();
   }
 
   function syncCaptureControls() {
@@ -5719,6 +6162,7 @@
     const message = warning ? tr(warning) : "";
     if (alert.textContent !== message) alert.textContent = message;
     syncListenerSettings(locked, phase, snapshot);
+    syncNetworkSettings(locked);
   }
 
   function syncControls() {
@@ -5726,10 +6170,10 @@
     const error = state.error || active.error || (active === proxy && capture.searchDeferred ? "captureSearchBusy" : "");
     const changingProject = state.projectAction !== null;
     const locked = workspaceLocked();
-    const rowsLocked = readLocked(active);
+    const rowsLocked = readLocked();
     const pagingBlocked = rowsLocked || annotationReadingPage() || (active === proxy && capture.searchDeferred);
     const newest = $("show-latest-history");
-    newest.hidden = active !== proxy || !capture.heldHistory;
+    newest.hidden = !active.heldLive;
     newest.disabled = pagingBlocked;
     const projectBusy = locked || Boolean(workbench.pending) || workbench.storage.saving || scope.saving || organizer.saving;
     $("new-project").disabled = $("open-project").disabled = projectBusy;
@@ -5737,9 +6181,9 @@
     const copy = $("copy-project");
     copy.disabled = !state.project || projectBusy || state.pendingQuery || proxy.readingPage || target.readingPage;
     copy.title = captureLocked() ? tr("projectCopyStopCapture") : "";
-    $("resource-search").disabled = !target.loaded || locked;
+    $("resource-search").disabled = !target.loaded || rowsLocked;
     for (const view of ["proxy", "target"]) {
-      $(`workspace-${view}`).disabled = locked && !((decoder.open || workbench.open || organizer.open || activity.open || trafficStatistics.open
+      $(`workspace-${view}`).disabled = workspaceBusy() && !((decoder.open || workbench.open || organizer.open || activity.open || trafficStatistics.open
         || projectSearch.open || variants.open || comparisonInput.open) && view === state.view);
     }
     $("details-toggle").disabled = $("close-details").disabled = Boolean(pendingAnnotation);
@@ -5867,7 +6311,7 @@
     nativeReading = true;
     // Keep at most one waiting request of each kind; the native bridge admits one active operation.
     const result = job.isCurrent() ? await callNative(job.data) : { ok: false, error: "busy" };
-    const liveReadLost = captureActive() && ["history", "message"].includes(job.data.action)
+    const liveReadLost = captureActive() && ["history", "resources", "message"].includes(job.data.action)
       && ["capture_unconfirmed", "no_project"].includes(result.error);
     if (!captureActions.has(job.data.action) && !Object.hasOwn(projectOpening, job.data.action)
         && job.data.action !== "diagnostics"
@@ -5962,6 +6406,10 @@
 
   async function updateCapture(result, action, control, restoreFocus) {
     const refresh = acceptCaptureReply(result, action);
+    if (action === "captureStart" && capture.snapshot?.state === "running") {
+      caState.loaded = false;
+      caState.exported = false;
+    }
     syncControls();
     const query = desiredHistoryQuery();
     const sameFilter = query === proxy.query && desiredHistoryCriteria() === historyDisplay.criteria
@@ -5970,11 +6418,13 @@
       target.loaded = false;
       invalidateReview(true);
       await readPage(proxy, sameFilter ? proxy.pages : [null], query, { preserveSelection: sameFilter });
+      if (state.view === "target" && siteMapOpen()) await readPage(target, [null], target.query, { preserveSelection: true });
     } else if (action === "captureStop" && !sameFilter && !readLocked(proxy)) {
       await readPage(proxy, [null], query);
     } else {
-      await refreshLiveHistory();
+      await refreshLiveWorkspace();
     }
+    if (refresh && settings.source && settings.category === "network") loadCaStatus();
     if (restoreFocus && (document.activeElement === document.body || document.activeElement === control)) {
       const next = captureControl(captureActive() ? "stop" : "start");
       if (!next.disabled) next.focus({ preventScroll: true });
@@ -5983,22 +6433,23 @@
     scheduleCaptureStatus();
   }
 
-  async function refreshLiveHistory() {
-    if (capture.snapshot?.state !== "running" || readLocked(proxy) || state.view !== "proxy" || settings.source || activity.open
-        || projectSearch.open || proxy.readingPage || proxy.readingMessage || state.pendingQuery || capture.searchDeferred
-        || capture.snapshot.saved <= capture.shownSaved) return;
-    const criteria = historyDisplay.criteria;
-    if (criteria.enabled && criteria.source === "har") {
+  async function refreshLiveWorkspace() {
+    const space = current();
+    if (capture.snapshot?.state !== "running" || readLocked() || settings.source || activity.open
+        || projectSearch.open || space.readingPage || space.readingMessage || state.pendingQuery || capture.searchDeferred
+        || capture.snapshot.saved <= space.shownSaved) return;
+    if (space === target && (scope.open || api.open || review.open || mapCompare.open)) return;
+    if (space === proxy && historyDisplay.criteria.enabled && historyDisplay.criteria.source === "har") {
       // The active writer records proxy exchanges. HAR import requires a closed project.
-      capture.shownSaved = capture.snapshot.saved;
+      space.shownSaved = capture.snapshot.saved;
       return;
     }
-    if (proxy.pages.length > 1 || $("history-scroll").scrollTop > 0) {
-      capture.heldHistory = true;
+    if (space.pages.length > 1 || $("history-scroll").scrollTop > 0) {
+      space.heldLive = true;
       syncControls();
       return;
     }
-    await readPage(proxy, proxy.pages, proxy.query, { incoming: true });
+    await readPage(space, space.pages, space.query, { incoming: true });
   }
 
   function scheduleCaptureStatus() {
@@ -6029,7 +6480,7 @@
     if (action === "captureStart") {
       if (!saveListenerEditor()) return;
       const session = listenerSettings;
-      const document = listenerDocument(settings.listeners, session.autoStart);
+      const document = listenerDocument(settings.listeners, session.autoStart, session.network);
       if (document !== session.baseline) {
         const saved = await persistListenerSettings(document);
         if (listenerSettings !== session) return;
@@ -6047,7 +6498,8 @@
       const [first, ...additional] = settings.listeners;
       Object.assign(data, first);
       if (additional.length) data.additionalListeners = additional;
-      Object.assign(capture, { requested: [...settings.listeners], snapshot: null, shownSaved: 0, heldHistory: false, searchDeferred: false });
+      Object.assign(capture, { requested: [...settings.listeners], snapshot: null, searchDeferred: false });
+      for (const space of [proxy, target]) Object.assign(space, { shownSaved: 0, heldLive: false });
       // Queue the saved drafts before the capture helper takes the project lock.
       void loadWorkbench();
       void loadHistoryPresets();
@@ -6186,8 +6638,10 @@
     renderResourceBranches();
     clearResourceAnalysis();
     listenerSettings = listenerSettingsState();
+    caState = { loaded: false, pending: "", present: false, sha256: "", exported: false, error: "" };
     settings.listeners = [defaultListener];
     editListener(0);
+    setNetworkForm(listenerSettings.network);
     mapCompare.pending = false;
     clearCurrentMapComparison();
     renderMapComparison();
@@ -6242,7 +6696,7 @@
     clearTimeout(captureTimer);
     ++captureVersion;
     Object.assign(capture, {
-      pending: "", snapshot: null, requested: [], error: "", uncertain: false, shownSaved: 0, heldHistory: false, searchDeferred: false,
+      pending: "", snapshot: null, requested: [], error: "", uncertain: false, searchDeferred: false,
     });
     ++messageVersion;
     state.pendingQuery = false;
@@ -6354,7 +6808,7 @@
   async function readPage(space, pages, query = space.query, { control, incoming = false, preserveSelection = false,
     scopeOnly = incoming ? space.scopeOnly : (space.scopePending ?? space.scopeOnly),
     criteria = incoming ? historyDisplay.criteria : desiredHistoryCriteria() } = {}) {
-    if (!state.project || readLocked(space)) return;
+    if (!state.project || readLocked()) return;
     const restoreFocus = document.activeElement === control;
     const version = ++space.version;
     const captureAtRead = captureVersion;
@@ -6362,7 +6816,7 @@
       && (!incoming || captureAtRead === captureVersion);
     const history = space === proxy;
     const before = pages[pages.length - 1];
-    const saved = history && capture.snapshot?.state === "running" ? capture.snapshot.saved : null;
+    const saved = capture.snapshot?.state === "running" ? capture.snapshot.saved : null;
     if (!incoming) {
       space.readingPage = true;
       space.scopePending = scopeOnly;
@@ -6405,18 +6859,21 @@
       || result.rows.some((row, index) => row?.id !== space.rows[index]?.id));
     const losesSelection = space.selected && !result.rows.some(row => row?.id === space.selected);
     if ((updated && $("history-scroll").scrollTop > 0) || ((updated || preserveSelection) && losesSelection)) {
-      capture.heldHistory = true;
+      space.heldLive = true;
       syncControls();
       return;
     }
-    if (history && before === null) {
-      if (saved !== null) capture.shownSaved = saved;
-      capture.heldHistory = false;
+    if (before === null) {
+      if (saved !== null) space.shownSaved = saved;
+      space.heldLive = false;
     }
     if (incoming) {
       if (updated) {
         setPage(space, result);
-        if (space.selected) renderRows();
+        if (space.selected) {
+          if (space === target) renderTree();
+          renderRows();
+        }
         else showPage();
       }
       syncControls();
@@ -6457,19 +6914,24 @@
 
   function focusSettings() {
     const control = settings.category === "appearance" ? $("settings-theme")
+      : settings.category === "network" ? ($("network-route").disabled ? $("settings-network-nav") : $("network-route"))
       : $("capture-host").disabled || settings.editorIndex === null ? $("settings-listeners-nav") : $("capture-host");
     control.focus();
   }
 
   function showSettingsCategory(category) {
     settings.category = captureAvailable ? category : "appearance";
-    for (const name of ["listeners", "appearance"]) {
+    for (const name of ["listeners", "network", "appearance"]) {
       const current = name === settings.category;
       $(`settings-${name}`).hidden = !current;
       const button = $(`settings-${name}-nav`);
-      button.hidden = name === "listeners" && !captureAvailable;
+      button.hidden = name !== "appearance" && !captureAvailable;
       if (current) button.setAttribute("aria-current", "page");
       else button.removeAttribute("aria-current");
+    }
+    if (settings.category === "network") {
+      syncCaControls();
+      loadCaStatus();
     }
   }
 
@@ -6605,7 +7067,7 @@
       closeDecoder();
       return;
     }
-    if (workspaceLocked()) return;
+    if (readLocked()) return;
     closeStandaloneTools();
     closeProjectSearch(false);
     closeActivity(false);
@@ -6643,6 +7105,7 @@
       else if (siteMapOpen() && !target.loaded && !target.readingPage) void readPage(target, [null]);
     }
     focusWorkspace({ preventScroll: true });
+    void refreshLiveWorkspace();
   }
 
   function chooseResource(item) {
@@ -6654,7 +7117,7 @@
   }
 
   function filterResources() {
-    if (!target.loaded || workspaceLocked()) return;
+    if (!target.loaded || readLocked()) return;
     target.query = $("resource-search").value;
     state.error = target.error = "";
     buildResources();
@@ -6962,11 +7425,12 @@
     else openSettings("global");
   });
   $("settings-back").addEventListener("click", () => closeSettings());
-  for (const category of ["listeners", "appearance"]) {
+  for (const category of ["listeners", "network", "appearance"]) {
     $(`settings-${category}-nav`).addEventListener("click", () => showSettingsCategory(category));
   }
   if (captureAvailable) {
     $("browser-open").addEventListener("click", openBrowser);
+    $("browser-ca-acknowledge").addEventListener("click", () => void acknowledgeBrowserCa());
     $("proxy-settings-toggle").addEventListener("click", () => {
       if (settings.source) closeSettings();
       else openSettings("proxy");
@@ -6993,6 +7457,17 @@
       }
     });
     $("listener-retry").addEventListener("click", () => void loadListenerSettings());
+    $("network-settings-form").addEventListener("submit", event => void saveNetworkSettings(event));
+    $("network-settings-form").addEventListener("input", () => {
+      listenerSettings.networkSaved = false;
+      listenerSettings.autoPending = false;
+      if (listenerSettings.baseline) listenerSettings.error = "";
+      syncCaptureControls();
+    });
+    $("network-retry").addEventListener("click", () => void loadListenerSettings());
+    $("network-ca-create").addEventListener("click", () => void manageCa("caEnsure"));
+    $("network-ca-export").addEventListener("click", () => void manageCa("caExport"));
+    $("network-ca-refresh").addEventListener("click", () => void manageCa("caStatus"));
     $("proxy-listener-rows").addEventListener("click", event => {
       const button = event.target.closest("button[data-listener]");
       if (!button || button.disabled) return;
@@ -7527,7 +8002,7 @@
     const draft = workbench.drafts.get(workbench.active);
     const entry = draft?.history[draft.historyIndex];
     if (!entry || workbench.pending?.draft === draft) return;
-    Object.assign(draft, entry.request, { incomplete: false, error: "", localOutcome: "" });
+    Object.assign(draft, entry.request, { incomplete: false, headersIncomplete: false, error: "", localOutcome: "" });
     workbench.notice = "";
     workbenchChanged();
     renderWorkbench();
@@ -7535,31 +8010,93 @@
   });
   for (const [key, id] of Object.entries(replayFields)) {
     const control = $(id);
-    const eventName = control.tagName === "SELECT" ? "change" : "input";
-    control.addEventListener(eventName, () => {
+    control.addEventListener("input", () => {
       const draft = workbench.drafts.get(workbench.active);
       if (!draft || workbench.pending?.draft === draft) return;
       workbench.notice = draft.localOutcome = "";
-      if (key === "format") {
-        draft.error = convertReplayBody(draft, control.value);
-        if (!draft.error) workbenchChanged();
-      } else {
-        if (draft[key] !== control.value || (key === "body" && draft.incomplete)) workbenchChanged();
-        draft[key] = control.value;
-        if (key === "body") draft.incomplete = false;
-        draft.error = "";
+      const previous = key === "requestText" ? editableMessageParts(draft) : null;
+      if (draft[key] !== control.value) workbenchChanged();
+      draft[key] = control.value;
+      if (key === "requestText") {
+        const next = editableMessageParts(draft);
+        if (!next.error && !previous?.error) {
+          if (next.head.split("\n").slice(1).join("\n") !== previous.head.split("\n").slice(1).join("\n")) {
+            draft.headersIncomplete = false;
+          }
+          if (hexText(next.body) !== hexText(previous.body)) draft.incomplete = false;
+        }
       }
+      draft.error = "";
       renderWorkbench();
     });
   }
+  $("workbench-request-views").addEventListener("click", event => {
+    const view = event.target.closest("button[data-workbench-view]")?.dataset.workbenchView;
+    const draft = workbench.drafts.get(workbench.active);
+    if (!view || !draft || view === draft.requestView || workbench.pending?.draft === draft) return;
+    draft.error = convertEditableRequestView(draft, view);
+    if (!draft.error) {
+      workbenchChanged();
+    }
+    renderWorkbench();
+  });
+  $("workbench-response-views").addEventListener("click", event => {
+    const view = event.target.closest("button[data-workbench-response-view]")?.dataset.workbenchResponseView;
+    const draft = workbench.drafts.get(workbench.active);
+    if (!view || !draft || event.target.disabled) return;
+    draft.responseView = view;
+    renderWorkbench();
+  });
   $("workbench-replace-body").addEventListener("click", () => {
     const draft = workbench.drafts.get(workbench.active);
     if (!draft || workbench.pending?.draft === draft) return;
-    Object.assign(draft, { body: "", format: "text", incomplete: false, error: "", localOutcome: "" });
+    const parts = editableMessageParts(draft);
+    if (parts.error) {
+      draft.error = parts.error;
+      renderWorkbench();
+      return;
+    }
+    const head = parts.head.replace(/(^|\n)(Content-Length:[ \t]*)\d+(?=\n|$)/gi,
+      (_, start, prefix) => `${start}${prefix}0`);
+    try {
+      draft.requestText = draft.requestView === "hex"
+        ? hexText(latin1Bytes(head.replaceAll("\n", "\r\n") + "\r\n\r\n"))
+        : `${head}\n\n`;
+    } catch {
+      draft.error = "workbenchInvalidRequest";
+      renderWorkbench();
+      return;
+    }
+    Object.assign(draft, { incomplete: false, error: "", localOutcome: "" });
     workbench.notice = "";
     workbenchChanged();
     renderWorkbench();
-    $("workbench-request-body").focus();
+    $("workbench-request-message").focus();
+  });
+  $("workbench-clear-headers").addEventListener("click", () => {
+    const draft = workbench.drafts.get(workbench.active);
+    if (!draft || workbench.pending?.draft === draft) return;
+    const parts = editableMessageParts(draft);
+    if (parts.error) {
+      draft.error = parts.error;
+      renderWorkbench();
+      return;
+    }
+    const requestLine = parts.head.split("\n")[0];
+    try {
+      draft.requestText = draft.requestView === "hex"
+        ? hexText(concatBytes(latin1Bytes(`${requestLine}\r\n\r\n`), parts.body))
+        : `${requestLine}\n\n${draft.requestText.replaceAll("\r\n", "\n").split("\n\n").slice(1).join("\n\n")}`;
+    } catch {
+      draft.error = "workbenchInvalidRequest";
+      renderWorkbench();
+      return;
+    }
+    Object.assign(draft, { headersIncomplete: false, error: "", localOutcome: "" });
+    workbench.notice = "";
+    workbenchChanged();
+    renderWorkbench();
+    $("workbench-request-message").focus();
   });
   $("workspace-decoder").addEventListener("click", () => openDecoder());
   $("decoder-back").addEventListener("click", () => closeDecoder());
@@ -7686,7 +8223,8 @@
   $("resource-search").addEventListener("input", filterResources);
   $("retry-resources").addEventListener("click", event => void readPage(target, [null], target.query, { control: event.currentTarget }));
   $("show-latest-history").addEventListener("click", event => {
-    void readPage(proxy, [null], proxy.query, { control: event.currentTarget });
+    const space = current();
+    void readPage(space, [null], space.query, { control: event.currentTarget });
   });
   $("newer").addEventListener("click", event => {
     const space = current();
@@ -7699,7 +8237,7 @@
   $("resource-tree").addEventListener("click", event => {
     const button = event.target.closest("[data-resource-key]");
     const item = resources.items.get(button?.dataset.resourceKey);
-    if (!item || workspaceLocked()) return;
+    if (!item || readLocked()) return;
     if (event.target.closest("[data-expand]")) toggleResource(item);
     else if (resourceBranches.selecting || event.target.closest("[data-branch-mark]")) toggleResourceBranch(item);
     else chooseResource(item);
@@ -7707,7 +8245,7 @@
   $("resource-tree").addEventListener("keydown", event => {
     const entries = resources.visible;
     const index = entries.findIndex(entry => entry.button === event.target);
-    if (index < 0 || workspaceLocked()) return;
+    if (index < 0 || readLocked()) return;
     const item = entries[index].item;
     const expanded = resources.expanded.has(item.key);
     if (!event.isComposing && event.key === " " && (resourceBranches.selecting || resourceBranches.selected.size)) {

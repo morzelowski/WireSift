@@ -118,6 +118,16 @@ pub(crate) async fn read_response<R: AsyncBufRead + Unpin>(
             return Err(HttpError::Upgrade);
         }
         let headers = collect_headers(&wire, parsed.headers)?;
+        if request_method == "CONNECT" && (200..=299).contains(&status) {
+            // After a successful CONNECT response, the stream contains tunnel bytes.
+            // Content-Length and Transfer-Encoding do not frame those bytes.
+            return Ok(ResponseHead {
+                status,
+                reason: parsed.reason.unwrap_or_default().to_owned(),
+                headers,
+                framing: Framing::Empty,
+            });
+        }
         let length = content_length(&headers)?;
         let chunked = has_chunked_transfer(&headers, length)?;
         if status < 200 {

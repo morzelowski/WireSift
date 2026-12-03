@@ -128,9 +128,9 @@ extension DesktopCaptureStatus: Decodable {
 // is shared with the main thread, so a pending frame can yield to orderly EOF.
 final class DesktopCaptureProcess: @unchecked Sendable {
     enum Action: String, Sendable {
-        case captureStart, captureStatus, captureStop, history, message
+        case captureStart, captureStatus, captureStop, history, message, resources
 
-        var readsProject: Bool { self == .history || self == .message }
+        var readsProject: Bool { self == .history || self == .message || self == .resources }
     }
 
     struct Bootstrap: Encodable, Sendable {

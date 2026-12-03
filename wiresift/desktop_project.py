@@ -7,12 +7,14 @@ from datetime import datetime, timezone
 from email.message import Message
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
+from ipaddress import IPv4Address, IPv6Address, ip_address
 import json
 import os
 from pathlib import Path
 import re
 import signal
 import socket
+import ssl
 import sqlite3
 import stat
 import sys
@@ -21,10 +23,11 @@ from threading import Timer
 from time import monotonic
 from urllib.parse import unquote_plus, urlsplit
 
+from .ca_store import ca_status, ensure_ca
 from .diagnostics import DiagnosticLog, MAX_EVENTS, diagnostics_path
 from .har_import import HAR_ENTRY_LIMIT, HAR_SOURCE_PATH_BYTES, HarInvalid, HarLimit, HarSourceChanged, read_har
 from .http_evidence import evidence_document, har_evidence_document
-from .listener_settings import InvalidListenerSettings
+from .listener_settings import InvalidListenerSettings, NetworkSettings, _upstream_host, listener_network_settings
 from .message_preview import inline_http_message_text, visible_text
 from .message_search import parse_search_request, search_messages
 from .model import Annotation, HttpExchangePreview, HttpMessagePreview, SavedHistoryFilter
@@ -67,6 +70,8 @@ _EVIDENCE_SAVE_MODE = "--desktop-project-evidence-save"
 _ENCRYPTED_COPY_MODE = "--desktop-project-encrypted-copy"
 _HAR_IMPORT_MODE = "--desktop-project-har-import"
 _HISTORY_FILTER_MODE = "--desktop-project-history-filter"
+_CA_ENSURE_MODE = "--desktop-project-ca-ensure"
+_CA_EXPORT_MODE = "--desktop-project-ca-export"
 _SHA256_DIGEST = re.compile(r"[0-9a-f]{64}")
 _EXPORT_PATH_BYTES = 8192
 _REVIEW_REPORT_FIELDS = {"action", "scopeOnly", "rule", "exchangeId"}
@@ -88,11 +93,11 @@ _BAD_PERCENT_ESCAPE = re.compile(r"%(?![0-9a-fA-F]{2})")
 _DETAIL_CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _HTTP_TOKEN = re.compile(r"[a-zA-Z0-9!#$%&'*+\-.^_`|~]+")
 _FORM_MEDIA_TYPE = "application/x-www-form-urlencoded"
-_REPLAY_TIMEOUT = 3.0
-_REPLAY_ORIGIN = re.compile(r"http://(127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})")
+_REPLAY_TIMEOUT = 15.0
 _REPLAY_PATH = re.compile(r"/[!-~]{0,2047}")
 _REPLAY_TYPE = re.compile(r"[ -~]{0,256}")
-_REPLAY_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+_REPLAY_HEADER_LIMIT = 64
+_REPLAY_HEADER_BYTES = 16 * 1024
 
 
 def _clip(text: object, limit: int) -> str:
@@ -239,7 +244,10 @@ def _message(first_line: str, preview: HttpMessagePreview) -> dict:
         text = visible_text(inline_http_message_text(first_line, display, mode, lambda _key: ""))
         clipped |= len(text) > _RENDERED_TEXT
         result[mode] = _clip(text, _RENDERED_TEXT)
-    headers_truncated = headers != (preview.headers or ())
+    headers_truncated = headers != (preview.headers or ()) or any(
+        visible_text(name, multiline=False) != name or visible_text(value, multiline=False) != value
+        for name, value in headers
+    )
     return {
         **result,
         "headers": _visible_headers(headers),
@@ -587,13 +595,23 @@ def _saved_filter_row(preset: SavedHistoryFilter) -> dict:
             "statusClass": preset.status_class, "bookmarkedOnly": preset.bookmarked_only}
 
 
+def _ca_status_reply() -> dict:
+    try:
+        status = ca_status()
+    except (ImportError, AttributeError):
+        return {"ok": False, "error": "ca_unavailable"}
+    except OSError:
+        return {"ok": False, "error": "ca_invalid"}
+    return {"ok": True, "present": False} if status is None else {"ok": True, "present": True, "sha256": status[1]}
+
+
 def read_project(path: Path, command: object, *, expected_stamp: str | None = None) -> dict:
     if not isinstance(command, dict):
         return {"ok": False, "error": "invalid_request"}
     action = command.get("action")
     if action not in ("open", "history", "resources", "message", "workbenchLoad", "scopeLoad", "listenerSettingsLoad", "organizerLoad",
                       "evidencePreview", "harPreview", "apiCompare", "historyFilters", "passiveReview",
-                      "reviewReportPreview", "searchMessages", "resourceSummary", "resourceReportPreview"):
+                      "reviewReportPreview", "searchMessages", "resourceSummary", "resourceReportPreview", "caStatus"):
         return {"ok": False, "error": "invalid_request"}
     if action == "history" and not command.keys() <= {
         "action", "query", "before", "scopeOnly", "statusClass", "bookmarkedOnly", "source", "_passphrase",
@@ -603,7 +621,7 @@ def read_project(path: Path, command: object, *, expected_stamp: str | None = No
         return {"ok": False, "error": "invalid_request"}
     if action == "resources" and not command.keys() <= {"action", "before", "scopeOnly", "_passphrase"}:
         return {"ok": False, "error": "invalid_request"}
-    if action in ("workbenchLoad", "scopeLoad", "listenerSettingsLoad", "organizerLoad", "historyFilters") and (
+    if action in ("workbenchLoad", "scopeLoad", "listenerSettingsLoad", "organizerLoad", "historyFilters", "caStatus") and (
         expected_stamp is None or not command.keys() <= {"action", "_passphrase"}
     ):
         return {"ok": False, "error": "invalid_request"}
@@ -666,6 +684,8 @@ def read_project(path: Path, command: object, *, expected_stamp: str | None = No
                 result = {"ok": True, "scope": project.scope_document()}
             elif action == "listenerSettingsLoad":
                 result = {"ok": True, "settings": project.listener_settings()}
+            elif action == "caStatus":
+                result = _ca_status_reply()
             elif action == "organizerLoad":
                 document, _ = project.organizer_snapshot()
                 result = {"ok": True, "organizer": document}
@@ -750,6 +770,78 @@ def _export_destination(value: object, export_format: str) -> Path:
     if not destination.is_absolute() or destination.suffix.casefold() != f".{export_format}":
         raise ValueError("Invalid export destination")
     return destination
+
+
+def _public_certificate_text(path: Path) -> str:
+    """Read one bounded public PEM certificate, even if the CA file changed after validation."""
+    if path.is_symlink():
+        raise ValueError("Invalid public CA certificate")
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(descriptor, "rb") as source:
+        details = os.fstat(source.fileno())
+        if not stat.S_ISREG(details.st_mode) or not 1 <= details.st_size <= 16 * 1024:
+            raise ValueError("Invalid public CA certificate")
+        contents = source.read(16 * 1024 + 1)
+    begin = b"-----BEGIN CERTIFICATE-----"
+    end = b"-----END CERTIFICATE-----"
+    if (len(contents) > 16 * 1024 or not contents.startswith(begin) or not contents.rstrip().endswith(end)
+            or contents.count(begin) != 1 or contents.count(end) != 1):
+        raise ValueError("Invalid public CA certificate")
+    return contents.decode("ascii")
+
+
+def ca_action_project(path: Path, command: object, *, expected_stamp: str) -> dict:
+    """Manage only the public CA certificate for an approved, closed project."""
+    if not isinstance(command, dict):
+        return {"ok": False, "error": "invalid_request"}
+    action = command.get("action")
+    fields = {"action"} if action == "caEnsure" else {"action", "_destination"} if action == "caExport" else None
+    if fields is None or not fields <= command.keys() <= fields | {"_passphrase"}:
+        return {"ok": False, "error": "invalid_request"}
+    if action == "caExport":
+        try:
+            destination = _export_destination(command["_destination"], "pem")
+        except ValueError:
+            return {"ok": False, "error": "invalid_request"}
+
+    approval = {"action": "listenerSettingsLoad"}
+    if "_passphrase" in command:
+        approval["_passphrase"] = command["_passphrase"]
+    checked = read_project(path, approval, expected_stamp=expected_stamp)
+    if not checked["ok"]:
+        return checked
+    try:
+        if action == "caEnsure":
+            _, fingerprint = ensure_ca()
+        else:
+            status = ca_status()
+            if status is None:
+                return {"ok": False, "error": "ca_missing"}
+            public_path, fingerprint = status
+            certificate = _public_certificate_text(public_path)
+    except (ImportError, AttributeError):
+        return {"ok": False, "error": "ca_unavailable"}
+    except (OSError, UnicodeError, ValueError):
+        return {"ok": False, "error": "ca_invalid"}
+    try:
+        if ":".join(map(str, closed_project_signature(path.resolve(strict=True)))) != expected_stamp:
+            return {"ok": False, "error": "project_changed"}
+    except (FileNotFoundError, ProjectChangedError):
+        return {"ok": False, "error": "project_changed"}
+    except ProjectBusyError:
+        return {"ok": False, "error": "project_busy"}
+    except PROJECT_ERRORS:
+        return {"ok": False, "error": "project_changed"}
+    if action == "caExport":
+        try:
+            write_report(destination, certificate)
+        except FileExistsError:
+            return {"ok": False, "error": "ca_exists"}
+        except ReportPublicationUnconfirmed:
+            return {"ok": False, "error": "ca_export_unconfirmed"}
+        except (OSError, ValueError):
+            return {"ok": False, "error": "ca_export_failed"}
+    return {"ok": True, "present": True, "sha256": fingerprint} if action == "caEnsure" else {"ok": True, "sha256": fingerprint}
 
 
 def _publish_preview(path: Path, destination: Path, preview: dict, *, digest: str, expected_stamp: str) -> str | None:
@@ -1287,41 +1379,199 @@ def _interrupt_http(sock: socket.socket) -> None:
         pass
 
 
-def _send_replay(host: str, port: int, method: str, path: str, content_type: str, body: bytes) -> dict:
+def _replay_destination(origin: object) -> tuple[str, str, int] | None:
+    if (not isinstance(origin, str) or not 1 <= len(origin) <= 1024 or not origin.isascii()
+            or origin.strip() != origin or any(ord(char) < 33 or char == "\\" for char in origin)):
+        return None
+    try:
+        parsed = urlsplit(origin)
+        if (parsed.scheme not in ("http", "https") or not parsed.netloc
+                or parsed.path not in ("", "/") or parsed.query or parsed.fragment
+                or parsed.username is not None or parsed.password is not None
+                or parsed.netloc.endswith(":") or origin.endswith(("?", "#")) or parsed.hostname is None):
+            return None
+        host = _upstream_host(parsed.hostname)
+        port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+        return (parsed.scheme, host, port) if 1 <= port <= 65535 else None
+    except (ValueError, InvalidListenerSettings):
+        return None
+
+
+def _replay_authority(scheme: str, host: str, port: int) -> str:
+    named_host = f"[{host}]" if ":" in host else host
+    return named_host if port == (443 if scheme == "https" else 80) else f"{named_host}:{port}"
+
+
+def _replay_headers(
+    supplied: object, content_type: str, scheme: str, host: str, port: int, method: str, body: bytes,
+) -> tuple[tuple[str, str], ...] | None:
+    if not isinstance(supplied, list) or len(supplied) > _REPLAY_HEADER_LIMIT:
+        return None
+    headers = []
+    total = 0
+    names = set()
+    content_length = None
+    for pair in supplied:
+        if not isinstance(pair, list) or len(pair) != 2:
+            return None
+        name, value = pair
+        if (not isinstance(name, str) or not 1 <= len(name) <= 256 or not _HTTP_TOKEN.fullmatch(name)
+                or not isinstance(value, str) or len(value) > 8192
+                or any(ord(char) < 32 and char != "\t" or ord(char) == 127 for char in value)):
+            return None
+        try:
+            value.encode("latin1")
+        except UnicodeEncodeError:
+            return None
+        lower = name.lower()
+        if lower in ("host", "content-length") and lower in names or lower == "transfer-encoding":
+            return None
+        if lower == "content-length":
+            if not value.isascii() or not 1 <= len(value) <= 10 or not value.isdecimal() or int(value) != len(body):
+                return None
+            content_length = len(body)
+        total += len(name) + len(value) + 4
+        if total > _REPLAY_HEADER_BYTES:
+            return None
+        names.add(lower)
+        headers.append((name, value))
+    if "host" not in names:
+        headers.insert(0, ("Host", _replay_authority(scheme, host, port)))
+    if content_type and "content-type" not in names:
+        headers.append(("Content-Type", content_type))
+    if content_length is None and (body or method in ("POST", "PUT", "PATCH")):
+        headers.append(("Content-Length", str(len(body))))
+    if "connection" not in names:
+        headers.append(("Connection", "close"))
+    return tuple(headers)
+
+
+def _replay_addresses(host: str, port: int, preference: str) -> list[tuple[int, int, tuple, str]]:
+    """Resolve once on this machine, preserving the selected family preference."""
+    addresses = []
+    seen = set()
+    for family, kind, protocol, _, sockaddr in socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_STREAM):
+        if family not in (socket.AF_INET, socket.AF_INET6) or kind != socket.SOCK_STREAM:
+            continue
+        address = ip_address(sockaddr[0])
+        if (address.is_unspecified or address.is_multicast
+                or isinstance(address, IPv4Address) and not 1 <= address.packed[0] < 240
+                or isinstance(address, IPv6Address) and (address.ipv4_mapped is not None or sockaddr[3] != 0)):
+            raise OSError("Destination resolution returned an invalid address")
+        key = (family, sockaddr)
+        if key not in seen:
+            addresses.append((family, protocol, sockaddr, str(address)))
+            seen.add(key)
+        if len(addresses) > 32:
+            raise OSError("Destination resolution returned too many addresses")
+    if not addresses:
+        raise OSError("Destination resolution returned no usable addresses")
+    preferred = addresses[0][0] if preference == "system" else (
+        socket.AF_INET if preference == "ipv4" else socket.AF_INET6
+    )
+    first = next((index for index, result in enumerate(addresses) if result[0] == preferred), 0)
+    addresses.insert(0, addresses.pop(first))
+    alternate = next((index for index, result in enumerate(addresses) if result[0] != addresses[0][0]), None)
+    if alternate is not None:
+        addresses.insert(1, addresses.pop(alternate))
+    return addresses
+
+
+def _replay_create_connection(addresses: list[tuple[int, int, tuple, str]], deadline: float,
+                              source_address: object) -> socket.socket:
+    last_error = None
+    for family, protocol, sockaddr, _ in addresses:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        sock = socket.socket(family, socket.SOCK_STREAM, protocol)
+        try:
+            sock.settimeout(remaining)
+            if source_address is not None:
+                sock.bind(source_address)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as error:
+            last_error = error
+            sock.close()
+    if last_error is not None:
+        raise last_error
+    raise OSError("No address matched the configured DNS preference")
+
+
+def _send_replay(
+    scheme: str, host: str, port: int, method: str, path: str, headers: tuple[tuple[str, str], ...], body: bytes,
+    network: NetworkSettings,
+) -> dict:
     started = monotonic()
     deadline = started + _REPLAY_TIMEOUT
-    headers = {"Connection": "close"}
-    if content_type:
-        headers["Content-Type"] = content_type
+    use_gateway = False
     try:
-        with closing(HTTPConnection(host, port, timeout=_REPLAY_TIMEOUT)) as connection:
-            connection.connect()
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                raise TimeoutError
-            # A socket timeout applies per read. Keep a handle even if http.client
-            # closes its socket while returning a connection-close response.
-            with connection.sock.dup() as watch:
-                timer = Timer(remaining, _interrupt_http, (watch,))
-                timer.start()
-                try:
-                    connection.request(method, path, body=body if body else None, headers=headers)
-                    with closing(connection.getresponse()) as response:
-                        status = response.status
-                        if not 200 <= status <= 599:
-                            raise HTTPException
-                        response_reason = response.reason
-                        response_headers = tuple(response.getheaders())
-                        length = response.length
-                        data = response.read(_BODY_BYTES + 1)
-                        if length is not None and len(data) < min(length, _BODY_BYTES + 1):
-                            raise HTTPException
-                finally:
-                    timer.cancel()
-                    timer.join()
+        destinations = _replay_addresses(host, port, network.dns_preference)
+        use_gateway = network.upstream is not None
+        if use_gateway:
+            gateways = _replay_addresses(*network.upstream, network.dns_preference)
+            if any(candidate[3] == gateway[3] and candidate[2][1] == gateway[2][1]
+                   for candidate in destinations for gateway in gateways):
+                return {"ok": False, "error": "replay_invalid_destination"}
+        route_addresses = gateways if use_gateway else destinations
+        connect_host, connect_port = route_addresses[0][3], network.upstream[1] if use_gateway else port
+        attempts = destinations if use_gateway else destinations[:1]
+        for index, destination in enumerate(attempts):
+            try:
+                with closing(HTTPConnection(connect_host, connect_port, timeout=_REPLAY_TIMEOUT)) as connection:
+                    if use_gateway:
+                        numeric = destination[3]
+                        authority = f"[{numeric}]:{port}" if ":" in numeric else f"{numeric}:{port}"
+                        connection.set_tunnel(numeric, port, headers={"Host": authority})
+                    connection._create_connection = lambda address, timeout, source: _replay_create_connection(
+                        route_addresses, deadline, source,
+                    )
+                    connection.connect()
+                    if scheme == "https":
+                        connection.sock = ssl.create_default_context().wrap_socket(connection.sock, server_hostname=host)
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError
+                    # A socket timeout applies per read. Keep the socket object even if
+                    # http.client clears its own reference for a Connection: close reply.
+                    watch = connection.sock
+                    timer = Timer(remaining, _interrupt_http, (watch,))
+                    timer.start()
+                    try:
+                        connection.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+                        for name, value in headers:
+                            connection.putheader(name, value)
+                        connection.endheaders(body if body else None)
+                        with closing(connection.getresponse()) as response:
+                            status = response.status
+                            if not 100 <= status <= 599:
+                                raise HTTPException
+                            response_reason = response.reason
+                            response_headers = tuple(response.getheaders())
+                            length = response.length
+                            data = response.read(_BODY_BYTES + 1)
+                            if length is not None and len(data) < min(length, _BODY_BYTES + 1):
+                                raise HTTPException
+                    finally:
+                        timer.cancel()
+                        timer.join()
+                break
+            except OSError as error:
+                retryable = str(error).startswith(("Tunnel connection failed: 502 ", "Tunnel connection failed: 504 "))
+                if not (use_gateway and retryable and index + 1 < len(attempts) and monotonic() < deadline):
+                    raise
     except TimeoutError:
         return {"ok": False, "error": "replay_timeout"}
-    except (OSError, HTTPException, ValueError):
+    except ssl.SSLCertVerificationError:
+        return {"ok": False, "error": "replay_tls_untrusted"}
+    except ssl.SSLError:
+        return {"ok": False, "error": "replay_tls_failed"}
+    except OSError as error:
+        if use_gateway and str(error).startswith("Tunnel connection failed"):
+            return {"ok": False, "error": "replay_upstream_failed"}
+        return {"ok": False, "error": "replay_timeout" if monotonic() >= deadline else "replay_failed"}
+    except (HTTPException, ValueError):
         return {"ok": False, "error": "replay_timeout" if monotonic() >= deadline else "replay_failed"}
 
     finished = monotonic()
@@ -1345,14 +1595,13 @@ def _send_replay(host: str, port: int, method: str, path: str, content_type: str
 def replay_project(path: Path, command: object, *, expected_stamp: str) -> dict:
     fields = {"action", "id", "origin", "method", "path", "contentType", "bodyBase64"}
     if (not isinstance(command, dict) or command.get("action") != "replay"
-            or not fields <= command.keys() <= fields | {"_passphrase"}):
+            or not fields <= command.keys() <= fields | {"_passphrase", "headers"}):
         return {"ok": False, "error": "invalid_request"}
-    origin = command["origin"]
-    destination = _REPLAY_ORIGIN.fullmatch(origin) if isinstance(origin, str) else None
-    if destination is None or int(destination[2]) > 65535:
+    destination = _replay_destination(command["origin"])
+    if destination is None:
         return {"ok": False, "error": "replay_invalid_destination"}
     method, target, content_type, encoded = (command[key] for key in ("method", "path", "contentType", "bodyBase64"))
-    if (not isinstance(method, str) or method not in _REPLAY_METHODS
+    if (not isinstance(method, str) or not 1 <= len(method) <= 64 or not _HTTP_TOKEN.fullmatch(method)
             or not isinstance(target, str) or not _REPLAY_PATH.fullmatch(target)
             or target.startswith("//") or "\\" in target or "#" in target
             or not isinstance(content_type, str) or not _REPLAY_TYPE.fullmatch(content_type)
@@ -1364,6 +1613,9 @@ def replay_project(path: Path, command: object, *, expected_stamp: str) -> dict:
         return {"ok": False, "error": "invalid_request"}
     if len(body) > _BODY_BYTES:
         return {"ok": False, "error": "invalid_request"}
+    headers = _replay_headers(command.get("headers", []), content_type, *destination, method, body)
+    if headers is None:
+        return {"ok": False, "error": "invalid_request"}
 
     # Use the same read-only verification as the selected message inspector. No
     # captured endpoint, headers or body are taken from its result.
@@ -1373,7 +1625,16 @@ def replay_project(path: Path, command: object, *, expected_stamp: str) -> dict:
     source = read_project(path, source_request, expected_stamp=expected_stamp)
     if not source["ok"]:
         return {"ok": False, "error": "replay_failed" if source["error"] == "project_read_failed" else source["error"]}
-    return _send_replay(destination[1].strip("[]"), int(destination[2]), method, target, content_type, body)
+    settings_request = dict(source_request, action="listenerSettingsLoad")
+    settings_request.pop("id")
+    settings = read_project(path, settings_request, expected_stamp=expected_stamp)
+    if not settings["ok"]:
+        return {"ok": False, "error": settings["error"]}
+    try:
+        network = listener_network_settings(settings["settings"])
+    except InvalidListenerSettings:
+        return {"ok": False, "error": "listener_settings_load_failed"}
+    return _send_replay(*destination, method, target, headers, body, network)
 
 
 def _encode_reply(reply: dict) -> bytes:
@@ -1438,7 +1699,8 @@ def main() -> None:
                 _LISTENER_SETTINGS_SAVE_MODE: save_listener_settings_project,
                 _ORGANIZER_SAVE_MODE: save_organizer_project, _EVIDENCE_SAVE_MODE: _save_report_project,
                 _HAR_IMPORT_MODE: import_har_project, _HISTORY_FILTER_MODE: change_history_filter,
-                _ENCRYPTED_COPY_MODE: _run_encrypted_copy}
+                _ENCRYPTED_COPY_MODE: _run_encrypted_copy,
+                _CA_ENSURE_MODE: ca_action_project, _CA_EXPORT_MODE: ca_action_project}
     modes = ("--desktop-project-read", "--desktop-project-create", *extended)
     if len(sys.argv) in (3, 4) and sys.argv[1] in modes:
         mode = sys.argv[1]
@@ -1453,6 +1715,7 @@ def main() -> None:
             try:
                 unique_fields = _unique_json_object if mode in (
                     "--desktop-project-read", _ENCRYPTED_COPY_MODE, _LISTENER_SETTINGS_SAVE_MODE, _EVIDENCE_SAVE_MODE,
+                    _CA_ENSURE_MODE, _CA_EXPORT_MODE,
                 ) else None
                 command = json.loads(input_bytes, object_pairs_hook=unique_fields)
             except (ValueError, RecursionError):
@@ -1463,7 +1726,12 @@ def main() -> None:
                         reply = create_project(Path(sys.argv[2]))
                 elif mode in extended:
                     if len(sys.argv) == 4:
-                        reply = extended[mode](Path(sys.argv[2]), command, expected_stamp=sys.argv[3])
+                        if mode not in (_CA_ENSURE_MODE, _CA_EXPORT_MODE) or (
+                            isinstance(command, dict) and command.get("action") == (
+                                "caEnsure" if mode == _CA_ENSURE_MODE else "caExport"
+                            )
+                        ):
+                            reply = extended[mode](Path(sys.argv[2]), command, expected_stamp=sys.argv[3])
                 else:
                     action = command.get("action") if isinstance(command, dict) else None
                     if (action == "open") == (len(sys.argv) == 3) and (

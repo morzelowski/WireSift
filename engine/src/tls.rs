@@ -7,15 +7,17 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ring::digest::{SHA256, digest};
-use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::client::Resumption;
 use tokio_rustls::rustls::pki_types::pem::PemObject;
-use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
-use tokio_rustls::rustls::{
-    CipherSuite, ClientConfig, NoKeyLog, ProtocolVersion, RootCertStore, crypto,
+use tokio_rustls::rustls::pki_types::{
+    CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName,
 };
+use tokio_rustls::rustls::{
+    CipherSuite, ClientConfig, NoKeyLog, ProtocolVersion, RootCertStore, ServerConfig, crypto,
+};
+use tokio_rustls::{TlsAcceptor, TlsConnector};
 use x509_parser::parse_x509_certificate;
 
 const MAX_CA_FILE_BYTES: u64 = 1024 * 1024;
@@ -55,10 +57,13 @@ pub(crate) struct Client {
     server_name: ServerName<'static>,
 }
 
-impl Client {
-    pub(crate) fn load(host: &str, ca_file: Option<&Path>) -> Result<Self, ConfigError> {
-        let server_name =
-            ServerName::try_from(host.to_owned()).map_err(|_| ConfigError::InvalidName)?;
+#[derive(Clone)]
+pub(crate) struct ClientFactory {
+    connector: TlsConnector,
+}
+
+impl ClientFactory {
+    pub(crate) fn load(ca_file: Option<&Path>) -> Result<Self, ConfigError> {
         let mut roots = RootCertStore::empty();
         if let Some(path) = ca_file {
             add_pem_roots(&mut roots, path)?;
@@ -80,14 +85,28 @@ impl Client {
         config.resumption = Resumption::disabled();
         Ok(Self {
             connector: TlsConnector::from(Arc::new(config)),
-            server_name,
         })
     }
 
-    pub(crate) async fn connect(
-        &self,
-        stream: TcpStream,
-    ) -> io::Result<(TlsStream<TcpStream>, TlsMetadata)> {
+    pub(crate) fn for_host(&self, host: &str) -> Result<Client, ConfigError> {
+        let server_name =
+            ServerName::try_from(host.to_owned()).map_err(|_| ConfigError::InvalidName)?;
+        Ok(Client {
+            connector: self.connector.clone(),
+            server_name,
+        })
+    }
+}
+
+impl Client {
+    pub(crate) fn load(host: &str, ca_file: Option<&Path>) -> Result<Self, ConfigError> {
+        ClientFactory::load(ca_file)?.for_host(host)
+    }
+
+    pub(crate) async fn connect<S>(&self, stream: S) -> io::Result<(TlsStream<S>, TlsMetadata)>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
         let stream = self
             .connector
             .connect(self.server_name.clone(), stream)
@@ -113,6 +132,24 @@ impl Client {
         };
         Ok((stream, metadata))
     }
+}
+
+pub(crate) fn server_acceptor(
+    certificates: Vec<CertificateDer<'static>>,
+    key: Vec<u8>,
+) -> Result<TlsAcceptor, ConfigError> {
+    let provider = Arc::new(crypto::ring::default_provider());
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|_| ConfigError::InvalidProtocolConfig)?
+        .with_no_client_auth()
+        .with_single_cert(
+            certificates,
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)),
+        )
+        .map_err(|_| ConfigError::InvalidProtocolConfig)?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
 fn add_pem_roots(roots: &mut RootCertStore, path: &Path) -> Result<(), ConfigError> {

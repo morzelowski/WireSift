@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -13,6 +14,8 @@ final class DesktopBrowser {
         let process: Process
         let profile: URL
         let proxy: String
+        let caFingerprint: String?
+        let caSetupRequired: Bool
         var ready = false
         var stopping = false
 
@@ -28,6 +31,38 @@ final class DesktopBrowser {
 
     var hasSession: Bool { session != nil }
     var isAvailable: Bool { executable != nil }
+
+    func prepareCAExport(fingerprint: String) throws -> URL {
+        let destination = try Self.makeProfile(caFingerprint: fingerprint).appendingPathComponent("WireSift-CA.pem")
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+        }
+        return destination
+    }
+
+    func caImportPath(fingerprint: String) throws -> String {
+        let path = try Self.makeProfile(caFingerprint: fingerprint).appendingPathComponent("WireSift-CA.pem")
+        var info = stat()
+        let begin = "-----BEGIN CERTIFICATE-----"
+        guard lstat(path.path, &info) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard (info.st_mode & S_IFMT) == S_IFREG, info.st_uid == geteuid(),
+              (1...16_384).contains(info.st_size),
+              let data = try? Data(contentsOf: path), let pem = String(data: data, encoding: .ascii),
+              pem.hasPrefix(begin),
+              let end = pem.range(of: "-----END CERTIFICATE-----"),
+              pem[end.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw POSIXError(.EINVAL)
+        }
+        let start = pem.index(pem.startIndex, offsetBy: begin.count)
+        guard start < end.lowerBound,
+              let der = Data(base64Encoded: String(pem[start..<end.lowerBound].filter { !$0.isWhitespace })),
+              SHA256.hash(data: der).map({ String(format: "%02x", $0) }).joined() == fingerprint else {
+            throw POSIXError(.EINVAL)
+        }
+        return path.path
+    }
 
     func isRunning(on proxy: String) -> Bool {
         guard let session else { return false }
@@ -53,26 +88,29 @@ final class DesktopBrowser {
         return address.hasPrefix(wildcard) ? "127.0.0.1:" + address.dropFirst(wildcard.count) : address
     }
 
-    func open(proxy: String) async throws {
+    func open(proxy: String, caFingerprint: String?) async throws -> Bool {
         if let session {
             guard session.running else { throw POSIXError(.EBUSY) }
-            guard session.proxy == proxy else { throw OpenError.listenerInUse }
+            guard session.proxy == proxy, session.caFingerprint == caFingerprint else {
+                throw OpenError.listenerInUse
+            }
             if let application = NSRunningApplication(processIdentifier: session.process.processIdentifier) {
                 if #available(macOS 14, *) { application.activate() }
                 else { application.activate(options: .activateIgnoringOtherApps) }
             }
-            return
+            return session.caSetupRequired && !Self.caAcknowledged(session.caFingerprint, in: session.profile)
         }
         guard let executable else { throw POSIXError(.ENOENT) }
-        let profile = try Self.makeProfile()
+        let profile = try Self.makeProfile(caFingerprint: caFingerprint)
+        let caSetupRequired = caFingerprint != nil && !Self.caAcknowledged(caFingerprint, in: profile)
         let id = UUID()
         let process = Process()
         process.executableURL = executable
         process.currentDirectoryURL = executable.deletingLastPathComponent()
         process.arguments = [
             "--user-data-dir=\(profile.path)",
-            "--guest",
-            // Guest browsing keeps site data in memory. Skip the browser-wide macOS key provider as well.
+            "--incognito",
+            // The dedicated profile retains certificate settings; browsing runs in an incognito window.
             "--disable-features=UseKeychainKeyProvider",
             "--proxy-server=http://\(proxy)",
             "--proxy-bypass-list=<-loopback>",
@@ -80,7 +118,7 @@ final class DesktopBrowser {
             "--no-first-run",
             "--no-default-browser-check",
             "--new-window",
-            "about:blank",
+            caSetupRequired ? "chrome://certificate-manager" : "about:blank",
         ]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
@@ -88,12 +126,12 @@ final class DesktopBrowser {
         process.terminationHandler = { [weak self] _ in
             Task { @MainActor in await self?.reap(id) }
         }
-        session = Session(id: id, process: process, profile: profile, proxy: proxy)
+        session = Session(id: id, process: process, profile: profile, proxy: proxy,
+                          caFingerprint: caFingerprint, caSetupRequired: caSetupRequired)
         do {
             try process.run()
         } catch {
             session = nil
-            try? FileManager.default.removeItem(at: profile)
             throw error
         }
         do {
@@ -106,6 +144,19 @@ final class DesktopBrowser {
             throw POSIXError(.EIO)
         }
         self.session?.ready = true
+        return caSetupRequired
+    }
+
+    func acknowledgeCA(_ fingerprint: String) -> Bool {
+        guard let session, session.running,
+              session.caFingerprint == fingerprint, session.caSetupRequired else { return false }
+        // This records a user's import confirmation, not a certificate-verification override.
+        let marker = session.profile.appendingPathComponent("wiresift-ca-confirmed.sha256")
+        do {
+            try Data(fingerprint.utf8).write(to: marker, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: marker.path)
+            return true
+        } catch { return false }
     }
 
     func stop() {
@@ -132,33 +183,51 @@ final class DesktopBrowser {
     }
 
     private func reap(_ id: UUID) async {
-        guard let active = session, active.id == id else { return }
-        // Chromium's helper processes can release profile files after the browser exits.
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(4)
-        var absentSince: ContinuousClock.Instant?
-        repeat {
-            try? await Task.sleep(for: .milliseconds(250))
-            do {
-                try FileManager.default.removeItem(at: active.profile)
-                absentSince = clock.now
-            } catch let error as CocoaError where error.code == .fileNoSuchFile {
-                if let absentSince, absentSince.duration(to: clock.now) >= .seconds(1) { break }
-                absentSince = absentSince ?? clock.now
-            } catch {
-                absentSince = nil
-            }
-        } while clock.now < deadline
+        guard session?.id == id else { return }
         session = nil
     }
 
-    private static func makeProfile() throws -> URL {
-        let location = FileManager.default.temporaryDirectory.appendingPathComponent("wiresift-browser.XXXXXXXX")
-        var path = location.path.utf8CString
-        let created = path.withUnsafeMutableBufferPointer { buffer in
-            buffer.baseAddress.flatMap { mkdtemp($0) }.map { String(cString: $0) }
+    private static func makeProfile(caFingerprint: String?) throws -> URL {
+        if let caFingerprint, caFingerprint.count != 64 || !caFingerprint.utf8.allSatisfy({
+            (0x30...0x39).contains($0) || (0x61...0x66).contains($0)
+        }) { throw POSIXError(.EINVAL) }
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            throw POSIXError(.ENOENT)
         }
-        guard let created else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        return URL(fileURLWithPath: created, isDirectory: true)
+        var supportInfo = stat()
+        if lstat(support.path, &supportInfo) != 0 {
+            guard errno == ENOENT else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+        }
+        guard lstat(support.path, &supportInfo) == 0, (supportInfo.st_mode & S_IFMT) == S_IFDIR,
+              supportInfo.st_uid == geteuid(), (supportInfo.st_mode & 0o022) == 0 else {
+            throw POSIXError(.EACCES)
+        }
+        let owner = support.appendingPathComponent("WireSift", isDirectory: true)
+        let root = owner.appendingPathComponent("Chromium", isDirectory: true)
+        let profile = root.appendingPathComponent(caFingerprint.map { "ca-" + $0 } ?? "plain", isDirectory: true)
+        for directory in [owner, root, profile] {
+            var info = stat()
+            if lstat(directory.path, &info) != 0 {
+                guard errno == ENOENT else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                        attributes: [.posixPermissions: 0o700])
+            }
+            guard lstat(directory.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR,
+                  info.st_uid == geteuid(),
+                  (info.st_mode & (directory == owner ? 0o022 : 0o077)) == 0 else {
+                throw POSIXError(.EACCES)
+            }
+        }
+        return profile
+    }
+
+    private static func caAcknowledged(_ fingerprint: String?, in profile: URL) -> Bool {
+        guard let fingerprint else { return false }
+        let marker = profile.appendingPathComponent("wiresift-ca-confirmed.sha256")
+        guard let data = try? Data(contentsOf: marker), data.count == 64,
+              let saved = String(data: data, encoding: .ascii) else { return false }
+        return saved == fingerprint
     }
 }

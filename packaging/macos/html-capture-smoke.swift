@@ -71,9 +71,9 @@ enum CaptureSmoke {
                 search.value === 'inventory' && rows().length === 1 && selected() === '1')) return null;
             start.click();
             if (!await wait(() => state() === 'running' || state() === 'error') || state() !== 'running') return null;
-            if (!['#open-project', '#new-project', '#workspace-target'].every(
+            if (!['#open-project', '#new-project'].every(
                 (selector) => find(selector)?.disabled
-            ) || search.disabled || rows().length !== 1) return null;
+            ) || find('#workspace-target').disabled || find('#workspace-proxy').disabled || search.disabled || rows().length !== 1) return null;
             return find('#capture-address')?.textContent;
             """, arguments: [:], in: nil, in: .page) { result in
             guard let address = (try? result.get()) as? String,
@@ -129,8 +129,15 @@ enum CaptureSmoke {
                 markers.add(marker);
             }
             if (state() !== 'running' || markers.size !== expectedMarkers.length) return false;
-            if (closeAfterCapture) return true;
             const selectionBeforeStop = selected();
+            find('#workspace-target').click();
+            if (!await wait(() => find('#workspace-target').getAttribute('aria-current') === 'page' &&
+                [...document.querySelectorAll('#resource-tree button[data-resource-kind="origin"]')]
+                    .some(button => button.dataset.resourceLabel.includes('127.0.0.1:')))) return false;
+            find('#workspace-proxy').click();
+            if (!await wait(() => state() === 'running' && historyReady() && selected() === selectionBeforeStop &&
+                search.value === 'inventory' && find('#workspace-proxy').getAttribute('aria-current') === 'page')) return false;
+            if (closeAfterCapture) return true;
             const stop = find('#capture-stop');
             if (!stop || stop.disabled) return false;
             const projectStatus = window.wiresiftLocales[locale].selectedProject.replace(

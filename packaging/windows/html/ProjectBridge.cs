@@ -34,7 +34,7 @@ internal sealed record BridgeRequest(
 {
     internal bool SelectsProject => Action is "open" or "create" or "createTemporary";
     internal bool ControlsCapture => Action is "captureStart" or "captureStatus" or "captureStop";
-    internal bool ReadsCapture => Action is "history" or "message";
+    internal bool ReadsCapture => Action is "history" or "message" or "resources";
     internal bool UsesLargeWorkspaceFrame => Action is "workbenchLoad" or "workbenchSave" or "organizerLoad" or "organizerSave";
     internal bool UsesScope => Action is "scopeLoad" or "scopeSave";
     internal bool UsesListenerSettings => Action is "listenerSettingsLoad" or "listenerSettingsSave";
@@ -43,6 +43,8 @@ internal sealed record BridgeRequest(
     internal bool UsesResourceReport => Action is "resourceReportPreview" or "resourceReportSave";
     internal bool SavesReport => Action is "evidenceSave" or "reviewReportSave" or "resourceReportSave";
     internal bool CopiesProject => Action == "projectEncryptedCopy";
+    internal bool ManagesCa => Action is "caStatus" or "caEnsure" or "caExport";
+    internal bool ExportsCa => Action == "caExport";
     internal string ReportFormat => Action == "reviewReportSave" ? "json" : Fields["format"].GetString()!;
     internal bool UsesHar => Action is "harPreview" or "harImport";
     internal bool UsesApi => Action == "apiCompare";
@@ -167,7 +169,7 @@ internal static class ProjectBridge
         ["resourceReportSave"] = ["action", "kind", "origin", "path", "scopeOnly", "additionalBranches", "format", "digest", "receipt", "locale"],
         ["message"] = ["action", "id"],
         ["annotate"] = ["action", "id", "note", "bookmarked"],
-        ["replay"] = ["action", "id", "origin", "method", "path", "contentType", "bodyBase64", "attempt"],
+        ["replay"] = ["action", "id", "origin", "method", "path", "contentType", "bodyBase64", "attempt", "headers"],
         ["cancelReplay"] = ["action", "attempt"],
         ["workbenchLoad"] = ["action"],
         ["workbenchSave"] = ["action", "snapshot"],
@@ -190,6 +192,10 @@ internal static class ProjectBridge
         ["captureStatus"] = ["action"],
         ["captureStop"] = ["action"],
         ["browserOpen"] = ["action", "listenerIndex"],
+        ["browserCaAcknowledge"] = ["action", "sha256"],
+        ["caStatus"] = ["action"],
+        ["caEnsure"] = ["action"],
+        ["caExport"] = ["action"],
     };
     private static readonly HashSet<string> Errors = new(StringComparer.Ordinal) {
         "unsupported_project", "invalid_request", "project_read_failed", "not_found", "project_busy", "project_changed",
@@ -197,6 +203,7 @@ internal static class ProjectBridge
         "project_copy_failed", "project_copy_durability", "project_copy_unconfirmed",
         "annotation_save_failed", "annotation_save_unconfirmed",
         "replay_invalid_destination", "replay_failed", "replay_timeout", "replay_cancelled",
+        "replay_tls_untrusted", "replay_tls_failed", "replay_upstream_failed",
         "workbench_load_failed", "workbench_save_failed", "workbench_save_unconfirmed",
         "scope_load_failed", "scope_save_failed", "scope_save_unconfirmed", "invalid_scope",
         "listener_settings_load_failed", "listener_settings_save_failed", "listener_settings_save_unconfirmed", "invalid_listener_settings",
@@ -210,6 +217,7 @@ internal static class ProjectBridge
         "resource_report_failed",
         "history_filters_failed", "history_filter_name_conflict", "history_filter_limit",
         "history_filter_save_failed", "history_filter_save_unconfirmed",
+        "ca_unavailable", "ca_invalid", "ca_missing", "ca_export_failed", "ca_exists", "ca_export_unconfirmed",
     };
 
     internal static BridgeRequest? Parse(string raw, out int id)
@@ -333,10 +341,14 @@ internal static class ProjectBridge
                         break;
                     case "digest":
                     case "receipt":
+                    case "sha256":
                         if (field.ValueKind != JsonValueKind.String || !IsDigest(field.GetString())) return null;
                         break;
                     case "entries":
                         if (!ValidHarEntries(field)) return null;
+                        break;
+                    case "headers":
+                        if (action != "replay" || !ValidReplayHeaders(field)) return null;
                         break;
                     case "bookmarked":
                     case "bookmarkedOnly":
@@ -372,14 +384,16 @@ internal static class ProjectBridge
             if (action == "captureStart" && (listeners = ParseCaptureListeners(validated)) is null) return null;
             if ((action == "message" && validated.Count != 2) || (action == "annotate" && validated.Count != 4) ||
                 (action == "searchMessages" && validated.Count != allowed.Length - (validated.ContainsKey("before") ? 0 : 1)) ||
-                (action == "replay" && validated.Count != allowed.Length - (validated.ContainsKey("attempt") ? 0 : 1)) ||
+                (action == "replay" && validated.Count != allowed.Length - (validated.ContainsKey("attempt") ? 0 : 1)
+                    - (validated.ContainsKey("headers") ? 0 : 1)) ||
                 (action is ("evidencePreview" or "reviewReportPreview") && validated.Count != allowed.Length) ||
                 (action is ("evidenceSave" or "reviewReportSave") && validated.Count != allowed.Length - (locale is null ? 1 : 0)) ||
                 (action == "harImport" && validated.Count != allowed.Length) ||
                 (action is ("historyFilterSave" or "historyFilterDelete" or "passiveReview") && validated.Count != allowed.Length) ||
                 (action == "apiCompare" && validated.Count != allowed.Length - (locale is null ? 1 : 0)) ||
-                ((usesLargeWorkspaceFrame || action is ("browserOpen" or "cancelReplay" or "scopeLoad" or "scopeSave" or
-                  "listenerSettingsLoad" or "listenerSettingsSave")) && validated.Count != allowed.Length))
+                ((usesLargeWorkspaceFrame || action is ("browserOpen" or "browserCaAcknowledge" or "cancelReplay" or "scopeLoad" or "scopeSave" or
+                  "listenerSettingsLoad" or "listenerSettingsSave" or "caStatus" or "caEnsure" or "caExport")) &&
+                 validated.Count != allowed.Length))
                 return null;
             if (action is ("reviewReportPreview" or "reviewReportSave") &&
                 validated["exchangeId"].ValueKind != JsonValueKind.Null && validated["rule"].ValueKind == JsonValueKind.Null)
@@ -432,6 +446,21 @@ internal static class ProjectBridge
         foreach (var item in field.EnumerateArray())
             if (item.ValueKind != JsonValueKind.Number || !item.TryGetInt32(out int index) ||
                 index is < 1 or > HarEntryLimit || !seen.Add(index)) return false;
+        return true;
+    }
+
+    private static bool ValidReplayHeaders(JsonElement field)
+    {
+        if (field.ValueKind != JsonValueKind.Array || field.GetArrayLength() > 64) return false;
+        foreach (var entry in field.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Array || entry.GetArrayLength() != 2) return false;
+            using var parts = entry.EnumerateArray();
+            if (!parts.MoveNext() || parts.Current.ValueKind != JsonValueKind.String ||
+                parts.Current.GetString() is not { Length: > 0 and <= 256 }) return false;
+            if (!parts.MoveNext() || parts.Current.ValueKind != JsonValueKind.String ||
+                parts.Current.GetString() is not { Length: <= 8192 }) return false;
+        }
         return true;
     }
 
@@ -523,6 +552,9 @@ internal static class ProjectBridge
         "browserOpen" => "browser_launch_failed",
         "create" or "createTemporary" => "project_create_failed",
         "projectEncryptedCopy" => "project_copy_unconfirmed",
+        "caStatus" => "ca_unavailable",
+        "caEnsure" => "ca_invalid",
+        "caExport" => "ca_export_unconfirmed",
         "annotate" => "annotation_save_unconfirmed",
         "replay" => "replay_failed",
         "workbenchLoad" => "workbench_load_failed",
@@ -673,7 +705,7 @@ internal static class ProjectBridge
             writer.WritePropertyName("_passphrase");
             writer.WriteRawValue(QuoteUtf8(passphrase));
         }
-        if (destination is not null && (request.SavesReport || request.CopiesProject))
+        if (destination is not null && (request.SavesReport || request.CopiesProject || request.ExportsCa))
         {
             writer.WritePropertyName("_destination");
             writer.WriteRawValue(QuoteUtf8(destination));
@@ -727,6 +759,7 @@ internal static class ProjectBridge
         {
             "evidenceSave" or "reviewReportSave" or "resourceReportSave" => "evidence_save_failed",
             "projectEncryptedCopy" => "project_copy_failed",
+            "caExport" => "ca_export_failed",
             "harImport" => "har_import_failed",
             "historyFilterSave" or "historyFilterDelete" => "history_filter_save_failed",
             "listenerSettingsSave" => "listener_settings_save_failed",
@@ -737,10 +770,12 @@ internal static class ProjectBridge
             (request.Action is "replay" or "passiveReview" or "searchMessages" or "resourceSummary" ||
              request.UsesLargeWorkspaceFrame || request.UsesScope ||
              request.UsesEvidence || request.UsesReviewReport || request.UsesResourceReport || request.UsesHar || request.UsesApi ||
-             request.UsesHistoryFilters || request.CopiesProject || request.UsesListenerSettings))
+             request.UsesHistoryFilters || request.CopiesProject || request.UsesListenerSettings || request.ManagesCa))
             return Complete(new BridgeResult(Failure("no_project")));
         if (request.SavesReport && destination is null)
             return Complete(new BridgeResult(Failure("evidence_save_failed")));
+        if (request.ExportsCa && destination is null)
+            return Complete(new BridgeResult(Failure("ca_export_failed")));
         if (request.Action == "resourceReportSave" &&
             (selection?.Stamp is not { } reportStamp || !ResourceReportReceiptMatches(request, reportStamp)))
             return Complete(new BridgeResult(Failure("evidence_changed")));
@@ -775,6 +810,8 @@ internal static class ProjectBridge
             "listenerSettingsSave" => "listener-settings-save",
             "organizerSave" => "organizer-save",
             "evidenceSave" or "reviewReportSave" or "resourceReportSave" => "evidence-save",
+            "caEnsure" => "ca-ensure",
+            "caExport" => "ca-export",
             "projectEncryptedCopy" => "encrypted-copy",
             "harImport" => "har-import",
             "historyFilterSave" or "historyFilterDelete" => "history-filter",
@@ -910,6 +947,11 @@ internal static class ProjectBridge
             result.Value = result.Value.Count == 1 ? new JsonObject { ["ok"] = true } : Failure(Fallback(request.Action));
             return null;
         }
+        if (request.ManagesCa)
+        {
+            result.Value = VerifyCaReply(request, result.Value);
+            return null;
+        }
         if (request.UsesReviewReport)
         {
             result.Value = VerifyReviewReport(request, result.Value);
@@ -1022,6 +1064,27 @@ internal static class ProjectBridge
         }
         if (request.Action == "workbenchSave") result.Value = new JsonObject { ["ok"] = true };
         return selection with { Stamp = stamp };
+    }
+
+    private static JsonObject VerifyCaReply(BridgeRequest request, JsonObject reply)
+    {
+        var failed = Failure(Fallback(request.Action));
+        if (reply["ok"] is not JsonValue success || !success.TryGetValue<bool>(out bool ok) || !ok)
+            return failed;
+        if (request.ExportsCa)
+        {
+            var digest = String(reply["sha256"]);
+            return reply.Count == 2 && IsDigest(digest)
+                ? new JsonObject { ["ok"] = true, ["sha256"] = digest } : failed;
+        }
+        if (reply["present"] is not JsonValue presence || !presence.TryGetValue<bool>(out bool present))
+            return failed;
+        if (!present)
+            return request.Action == "caStatus" && reply.Count == 2
+                ? new JsonObject { ["ok"] = true, ["present"] = false } : failed;
+        var fingerprint = String(reply["sha256"]);
+        return reply.Count == 3 && IsDigest(fingerprint)
+            ? new JsonObject { ["ok"] = true, ["present"] = true, ["sha256"] = fingerprint } : failed;
     }
 
     private static JsonObject VerifyPassiveReview(JsonObject reply)
@@ -1153,6 +1216,12 @@ internal static class ProjectBridge
         }
         return true;
     }
+
+    internal static bool ValidResourcePage(JsonObject reply) =>
+        reply.Count == 5 && String(reply["project"]) is { Length: > 0 } &&
+        reply["rows"] is JsonArray rows && rows.Count <= 200 && ReadInt(reply["omittedCount"], 0, 200 - rows.Count, out _) &&
+        reply.ContainsKey("nextBefore") && (reply["nextBefore"] is null || IsIdentifier(String(reply["nextBefore"]))) &&
+        rows.All(row => row is JsonObject);
 
     private static bool ValidMessageSearchPage(BridgeRequest request, JsonObject reply)
     {

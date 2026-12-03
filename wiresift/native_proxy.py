@@ -7,6 +7,7 @@ from collections.abc import Callable
 from ipaddress import ip_address
 from os import PathLike
 
+from .listener_settings import NetworkSettings
 from .model import Exchange, HttpClientSocket, TlsMetadata
 from .proxy import DEFAULT_HTTP_BIND_HOST, TrustAnchorError, _parse_listener_origin, normalize_bind_host
 
@@ -20,6 +21,8 @@ class NativeProxy:
         self, origin: str | None, on_exchange: Callable[[Exchange], None], *, port: int = 0,
         ca_file: str | PathLike[str] | None = None, bind_host: str = DEFAULT_HTTP_BIND_HOST,
         desktop_proxy: bool = False,
+        network: NetworkSettings = NetworkSettings(),
+        ca_directory: str | PathLike[str] | None = None,
     ):
         self._bind_host = normalize_bind_host(bind_host, allow_ipv4_wildcard=origin is None)
         self._origin = None if origin is None else _parse_listener_origin(origin, self._bind_host)
@@ -32,8 +35,17 @@ class NativeProxy:
         except ImportError:
             raise NativeProxyUnavailable("The Rust HTTP capture engine is unavailable.") from None
         self._request_listener = None
+        if network.configured and (not desktop_proxy or self._origin is not None):
+            raise ValueError("Network settings require native desktop proxy routing.")
+        if network.tls_inspection and ca_directory is None:
+            raise ValueError("TLS inspection requires a local CA directory.")
         if self._origin is None:
             desktop_listener = getattr(Listener, "from_desktop_proxy", None) if desktop_proxy else None
+            if network.configured and (not callable(desktop_listener)
+                                       or not getattr(Listener, "SUPPORTS_NETWORK_SETTINGS", False)):
+                raise NativeProxyUnavailable("The installed Rust engine does not support desktop network settings.")
+            if network.tls_inspection and not getattr(Listener, "SUPPORTS_TLS_INSPECTION", False):
+                raise NativeProxyUnavailable("The installed Rust engine does not support TLS inspection.")
             if callable(desktop_listener):
                 self._request_listener = desktop_listener
             elif ip_address(self._bind_host).is_loopback:
@@ -51,6 +63,8 @@ class NativeProxy:
         self._record = on_exchange
         self._port = port
         self._ca_file = ca_file
+        self._network = network
+        self._ca_directory = ca_directory
         self._lock = threading.Lock()
         self._listener = None
         self._reader = None
@@ -78,6 +92,12 @@ class NativeProxy:
     def _start_listener(self):
         origin = self._origin
         if self._request_listener is not None:
+            if self._network.configured:
+                host, port = self._network.upstream or (None, None)
+                options = {"upstream_host": host, "upstream_port": port, "dns_preference": self._network.dns_preference}
+                if self._network.tls_inspection:
+                    options.update(inspect_tls=True, ca_directory=self._ca_directory)
+                return self._request_listener(self._port, self._bind_host, **options)
             return self._request_listener(self._port, self._bind_host)
         options = {} if self._bind_host == DEFAULT_HTTP_BIND_HOST else {"bind_host": self._bind_host}
         try:

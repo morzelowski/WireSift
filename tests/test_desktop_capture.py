@@ -18,9 +18,15 @@ from uuid import UUID
 
 from tests.http_fixture import REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
 from tests.test_project import EXCHANGE
+from wiresift import desktop_capture
 from wiresift.capture import HTTP_LISTENER_LIMIT, CaptureSession, HttpListenerConfig
 from wiresift.diagnostics import DiagnosticLog, Event
-from wiresift.project import PROJECT_ERRORS, Project, ProjectBusyError, ProjectChangedError, closed_project_signature
+from wiresift.listener_settings import NetworkSettings
+from wiresift.native_proxy import NativeProxyUnavailable
+from wiresift.project import (
+    PROJECT_ERRORS, Project, ProjectBusyError, ProjectChangedError, closed_project_signature,
+    save_closed_listener_settings, save_closed_scope,
+)
 from wiresift.project_cipher import ProjectEncryptionUnavailable, require_sqlcipher
 
 try:
@@ -112,6 +118,80 @@ class DesktopCaptureTest(TestCase):
                              port=8080, additionalListeners=additional)
         self.assertFalse(self.diagnostic_path.exists())
 
+    def test_network_route_comes_from_the_approved_project(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "approved.wiresift"
+            with closing(Project(path)):
+                pass
+            settings = json.dumps({
+                "version": 1, "listeners": [{"bindHost": "127.0.0.1", "port": 0}], "autoStart": False,
+                "network": {"dnsPreference": "ipv6", "upstream": {"host": "[::1]", "port": 3128}},
+            })
+            previous = _stamp(path)
+            save_closed_listener_settings(path, settings, expected_stamp=previous)
+            start = {"action": "captureStart", "bindHost": "127.0.0.1", "port": 0,
+                     "_projectPath": str(path), "_projectStamp": _stamp(path)}
+
+            with (patch.object(sys, "argv", ["desktop_capture"]),
+                  patch.object(desktop_capture, "_read_frame", return_value=start),
+                  patch.object(desktop_capture, "CaptureSession", side_effect=NativeProxyUnavailable) as session,
+                  patch.object(desktop_capture, "_error") as error):
+                desktop_capture.main()
+            self.assertEqual(session.call_args.kwargs["network"], NetworkSettings("ipv6", ("::1", 3128)))
+            error.assert_called_once_with("capture_unavailable")
+            self._reject(path, previous, "127.0.0.1", "project_changed")
+            self._reject(path, _stamp(path), "127.0.0.1", "invalid_request", network={})
+
+    def test_tls_inspection_is_enabled_by_saved_project_and_ensures_ca_on_start(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "approved.wiresift"
+            with closing(Project(path)):
+                pass
+            settings = json.dumps({
+                "version": 1, "listeners": [{"bindHost": "127.0.0.1", "port": 0}], "autoStart": False,
+                "network": {"dnsPreference": "system", "upstream": None, "tlsInspection": True},
+            })
+            save_closed_listener_settings(path, settings, expected_stamp=_stamp(path))
+            start = {"action": "captureStart", "bindHost": "127.0.0.1", "port": 0,
+                     "_projectPath": str(path), "_projectStamp": _stamp(path)}
+            ca_dir = Path(folder) / "private-ca"
+            with (patch.object(sys, "argv", ["desktop_capture"]),
+                  patch.object(desktop_capture, "_read_frame", return_value=start),
+                  patch.object(desktop_capture, "ensure_ca") as ensure,
+                  patch.object(desktop_capture, "ca_directory", return_value=ca_dir),
+                  patch.object(desktop_capture, "CaptureSession", side_effect=NativeProxyUnavailable) as session,
+                  patch.object(desktop_capture, "_error") as error):
+                desktop_capture.main()
+            ensure.assert_called_once_with()
+            self.assertEqual(session.call_args.kwargs["network"], NetworkSettings(tls_inspection=True))
+            self.assertEqual(session.call_args.kwargs["ca_directory"], ca_dir)
+            error.assert_called_once_with("capture_unavailable")
+
+    def test_network_route_read_rechecks_the_project_before_binding(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "approved.wiresift"
+            with closing(Project(path)):
+                pass
+            replacement = path.with_name("replacement.wiresift")
+            with closing(Project(replacement)):
+                pass
+            start = {"action": "captureStart", "bindHost": "127.0.0.1", "port": 0,
+                     "_projectPath": str(path), "_projectStamp": _stamp(path)}
+            close = Project.close
+
+            def replace_after_close(project):
+                close(project)
+                replacement.replace(path)
+
+            with (patch.object(sys, "argv", ["desktop_capture"]),
+                  patch.object(desktop_capture, "_read_frame", return_value=start),
+                  patch.object(Project, "close", replace_after_close),
+                  patch.object(desktop_capture, "CaptureSession") as session,
+                  patch.object(desktop_capture, "_error") as error):
+                desktop_capture.main()
+            session.assert_not_called()
+            error.assert_called_once_with("project_changed")
+
     def test_failed_listener_group_discards_exchanges_received_during_bind(self):
         with TemporaryDirectory() as folder:
             path = Path(folder).resolve() / "approved.wiresift"
@@ -200,7 +280,8 @@ class DesktopCaptureTest(TestCase):
                         self.assertEqual(request_through_proxy(int(port), origin), (201, RESPONSE_BODY))
                         if callable(getattr(Listener, "from_desktop_proxy", None)):
                             with closing(HTTPConnection("127.0.0.1", int(port), timeout=5)) as client:
-                                client.request("CONNECT", "127.0.0.1:443", headers={"Host": "127.0.0.1:443"})
+                                authority = f"127.0.0.1:{port}"
+                                client.request("CONNECT", authority, headers={"Host": authority})
                                 with client.getresponse() as response:
                                     self.assertEqual(response.status, 403)
                     status = _exchange(child, {"action": "captureStatus"})
@@ -295,6 +376,10 @@ class DesktopCaptureTest(TestCase):
                     EXCHANGE, url=f"http://fixture.invalid/saved/{index}",
                     response_preview=preview, response_bytes=len(preview),
                 ) for index in range(52)])
+            scope = json.dumps({"version": 1, "rules": [
+                {"kind": "include", "prefix": origin, "subdomains": False, "enabled": True},
+            ]})
+            save_closed_scope(path, scope, expected_stamp=_stamp(path), password=password)
             stamp = _stamp(path)
             if password is not None:
                 self._reject(path, stamp, "127.0.0.1", "unlock_failed", _passphrase=password.strip())
@@ -325,6 +410,7 @@ class DesktopCaptureTest(TestCase):
                         self.assertLess(monotonic(), deadline, "The acknowledged exchange was not saved")
                         sleep(0.02)
                     self._check_running_history(child, preview)
+                    self._check_running_resources(child, origin)
                     output, error = child.communicate(b'{"action":"captureStop"}\n', timeout=10)
                     self.assertEqual(child.returncode, 0)
                     self.assertEqual(error, b"")
@@ -374,4 +460,25 @@ class DesktopCaptureTest(TestCase):
         self.assertTrue(large["ok"], large)
         self.assertEqual(large["response"]["bodyPreviewBytes"], len(preview))
         self.assertGreater(len(json.dumps(large)), 8192)
+        self.assertEqual(_exchange(child, {"action": "captureStatus"})["capture"]["state"], "running")
+
+    def _check_running_resources(self, child, origin: str):
+        for invalid in ({"scopeOnly": 1}, {"before": "0053"}, {"query": "saved"}):
+            self.assertEqual(_exchange(child, {"action": "resources", **invalid}),
+                             {"ok": False, "error": "invalid_request"})
+
+        latest = _exchange(child, {"action": "resources", "before": None})
+        self.assertTrue(latest["ok"], latest)
+        self.assertEqual(len(latest["rows"]), 53)
+        self.assertEqual(latest["rows"][0]["origin"], origin)
+        self.assertEqual(latest["rows"][0]["path"], REQUEST_PATH)
+        self.assertEqual(latest["omittedCount"], 0)
+        self.assertIsNone(latest["nextBefore"])
+
+        earlier = _exchange(child, {"action": "resources", "before": "53"})
+        self.assertEqual(len(earlier["rows"]), 52)
+        self.assertEqual(earlier["rows"][0]["id"], "52")
+
+        scoped = _exchange(child, {"action": "resources", "scopeOnly": True})
+        self.assertEqual([row["id"] for row in scoped["rows"]], ["53"])
         self.assertEqual(_exchange(child, {"action": "captureStatus"})["capture"]["state"], "running")
