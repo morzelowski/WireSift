@@ -788,8 +788,10 @@ class WorkspaceSmoke:
                     window.wiresiftLocales[document.querySelector('#locale').value].captureSearchBusy""",
                     "live history search is deferred",
                 )
-            assert self.history_selection() == [REQUEST_PATH, "52"]
-            self.wait_project(path, 50)
+            selection = self.history_selection()
+            assert selection == [REQUEST_PATH, "1"], f"Deferred search changed the selected row: {selection!r}"
+            visible_rows = self.js("document.querySelectorAll('#history-rows tr').length")
+            assert visible_rows == 52, f"Deferred search changed the visible history window: {visible_rows}"
             self.click('#history-rows tr[data-row-id="51"] .row-button')
             self.wait_js(
                 """document.querySelector('#history-rows tr[data-selected=true]').dataset.rowId === '51' &&
