@@ -128,9 +128,11 @@ extension DesktopCaptureStatus: Decodable {
 // is shared with the main thread, so a pending frame can yield to orderly EOF.
 final class DesktopCaptureProcess: @unchecked Sendable {
     enum Action: String, Sendable {
-        case captureStart, captureStatus, captureStop, history, message, resources
+        case captureStart, captureStatus, captureStop, history, message, resources, workbenchLoad, replayPrepare
 
-        var readsProject: Bool { self == .history || self == .message || self == .resources }
+        var readsProject: Bool {
+            self == .history || self == .message || self == .resources || self == .workbenchLoad || self == .replayPrepare
+        }
     }
 
     struct Bootstrap: Encodable, Sendable {
@@ -165,8 +167,10 @@ final class DesktopCaptureProcess: @unchecked Sendable {
     private static let frameLimit = 8192
     private static let historyCommandLimit = 32 * 1024
     private static let projectReplyLimit = 512 * 1024
+    private static let workspaceReplyLimit = 9 * 1024 * 1024
     private static let readErrors: Set<String> = [
         "busy", "invalid_request", "not_found", "project_read_failed", "invalid_scope", "scope_load_failed",
+        "workbench_load_failed", "listener_settings_load_failed",
     ]
     private static let startupErrors: Set<String> = [
         "capture_unavailable", "capture_start_failed", "project_busy", "project_changed",
@@ -257,7 +261,8 @@ final class DesktopCaptureProcess: @unchecked Sendable {
                 guard bootstrap != nil, process == nil else { return uncertain() }
                 try start()
             }
-            let replyLimit = action.readsProject ? Self.projectReplyLimit : Self.frameLimit
+            let replyLimit = action == .workbenchLoad ? Self.workspaceReplyLimit
+                : action.readsProject ? Self.projectReplyLimit : Self.frameLimit
             guard process?.isRunning == true, let writer, let reader,
                   writeFrame(frame, fd: writer.fileDescriptor, deadline: deadline),
                   let data = readFrame(fd: reader.fileDescriptor, limit: replyLimit, deadline: deadline),

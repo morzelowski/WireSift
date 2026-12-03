@@ -341,7 +341,7 @@ internal sealed class MainForm : Form
         inFlight = request.Action;
         writing = request.WritesProject && !request.SelectsProject && selected is { Stamp: not null } && capture is null;
         if (request.Action == "replay" && request.ReplayAttempt is { } attempt &&
-            selected?.Stamp is not null && capture is null)
+            selected?.Stamp is not null)
             replay = new ReplayOperation(attempt);
         // The native file and unlock dialogs must run after WebView2 returns from this event.
         BeginInvoke((Action)(() => _ = HandleAsync(request)));
@@ -368,6 +368,11 @@ internal sealed class MainForm : Form
             if (request.Action == "browserCaAcknowledge")
             {
                 Reply(request.Id, AcknowledgeBrowserCa(request.Fields["sha256"].GetString()!));
+                return;
+            }
+            if (request.Action == "replay" && capture is { } activeCapture)
+            {
+                Reply(request.Id, await ReplayDuringCaptureAsync(request, activeCapture));
                 return;
             }
             if (request.ControlsCapture || (capture is not null && request.ReadsCapture))
@@ -799,6 +804,34 @@ internal sealed class MainForm : Form
         if (!copied.IsSuccess) return (null, copied.Error ?? "browser_ca_invalid");
         if (ProjectBridge.String(copied.Value["sha256"]) != fingerprint) return (null, "browser_ca_invalid");
         return (fingerprint, null);
+    }
+
+    private async Task<JsonObject> ReplayDuringCaptureAsync(BridgeRequest request, DesktopCaptureProcess child)
+    {
+        var project = selected;
+        if (project?.Stamp is null || !child.Alive || ProjectBridge.String(captureStatus["state"]) != "running")
+            return ProjectBridge.Failure("capture_unconfirmed");
+        var sourceId = request.Fields["id"].GetString()!;
+        var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+        {
+            ["id"] = JsonSerializer.SerializeToElement(sourceId),
+        };
+        var prepare = new BridgeRequest(0, "replayPrepare", null, fields);
+        var prepared = await HandleCaptureAsync(prepare);
+        if (prepared["ok"] is not JsonValue success || !success.TryGetValue<bool>(out var ok) || !ok)
+            return ProjectBridge.Failure(ProjectBridge.String(prepared["error"]) ?? "replay_failed");
+        if (closed || closeRequested || failed || !ReferenceEquals(capture, child) || !ReferenceEquals(selected, project) ||
+            !child.Alive || ProjectBridge.String(captureStatus["state"]) != "running" ||
+            prepared.Count != 3 || ProjectBridge.String(prepared["id"]) != sourceId ||
+            !ProjectBridge.ValidListenerSettingsFrame(ProjectBridge.String(prepared["settings"])))
+            return ProjectBridge.Failure("capture_unconfirmed");
+
+        var settings = ProjectBridge.String(prepared["settings"])!;
+        var result = await Task.Run(() => ProjectBridge.RunAsync(request, project, lifetime.Token, replay,
+                                                                 liveSettings: settings));
+        if (closed || closeRequested || failed || !ReferenceEquals(capture, child) || !ReferenceEquals(selected, project))
+            return ProjectBridge.Failure("capture_unconfirmed");
+        return result.Value;
     }
 
     private async Task<JsonObject> HandleCaptureAsync(BridgeRequest request)

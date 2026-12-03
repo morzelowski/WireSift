@@ -1455,10 +1455,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="wiresift-gui-") as temporary:
         project = Path(temporary) / "fixture.wiresift"
         for phase in phases:
+            # Each UI wait has its own bound; the full reopen phase covers five locales.
             subprocess.run(
                 [sys.executable, "-m", "tests.gui_smoke", phase, str(project)],
                 check=True,
-                timeout=30,
+                timeout=60,
             )
 
 

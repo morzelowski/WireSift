@@ -80,7 +80,8 @@ internal sealed class DesktopCaptureProcess(IReadOnlyList<CaptureListener> liste
                 if (input is null || output is null || !Alive) return await UnconfirmedAsync().ConfigureAwait(false);
                 var reader = output;
                 var writer = input;
-                int replyLimit = request.ReadsCapture ? ProjectBridge.ResponseLimit : ProjectBridge.ControlLimit;
+                int replyLimit = request.Action == "workbenchLoad" ? ProjectBridge.WorkspaceFrameLimit :
+                    request.ReadsCapture ? ProjectBridge.ResponseLimit : ProjectBridge.ControlLimit;
                 var read = Task.Run(() => ReadFrameAsync(reader, replyLimit));
                 pendingRead = read;
                 pendingExchange = Task.WhenAll(Task.Run(() => WriteFrameAsync(writer, command)), read);
@@ -135,7 +136,7 @@ internal sealed class DesktopCaptureProcess(IReadOnlyList<CaptureListener> liste
             if (action == "captureStop" && code == "capture_stop_failed" && Alive)
                 return Failure(code);
             if (request.ReadsCapture && code is ("busy" or "invalid_request" or "not_found" or "project_read_failed" or
-                                                "invalid_scope" or "scope_load_failed") && Alive)
+                                                "invalid_scope" or "scope_load_failed" or "workbench_load_failed" or "replay_failed") && Alive)
                 return Failure(code);
             if ((request.ReadsCapture && code == "project_changed") ||
                 (action == "captureStart" && code is ("capture_unavailable" or "capture_start_failed" or "project_busy" or
@@ -169,6 +170,11 @@ internal sealed class DesktopCaptureProcess(IReadOnlyList<CaptureListener> liste
 
     private static bool ValidRead(BridgeRequest request, JsonObject reply)
     {
+        if (request.Action == "workbenchLoad")
+            return reply.Count == 2 && ProjectBridge.ValidWorkbenchSnapshotFrame(ProjectBridge.String(reply["snapshot"]));
+        if (request.Action == "replayPrepare")
+            return reply.Count == 3 && ProjectBridge.String(reply["id"]) == request.Fields["id"].GetString() &&
+                ProjectBridge.ValidListenerSettingsFrame(ProjectBridge.String(reply["settings"]));
         if (request.Action == "history")
             return ProjectBridge.ValidHistoryPage(request, reply);
         if (request.Action == "resources")

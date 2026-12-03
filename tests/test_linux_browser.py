@@ -25,6 +25,7 @@ class LinuxBrowserTest(unittest.TestCase):
             sleep(0.05)
         self.fail("The browser process did not reach the expected state.")
 
+    @unittest.skipUnless(sys.platform == "linux", "NSS certutil fixture requires Linux")
     def test_public_ca_is_staged_in_a_disposable_nss_home(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

@@ -13,11 +13,12 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .capture import HttpListenerConfig
 
-LIVE_READ_ACTIONS = frozenset({"history", "message", "resources"})
+LIVE_READ_ACTIONS = frozenset({"history", "message", "resources", "workbenchLoad", "replayPrepare"})
 HISTORY_COMMAND_LIMIT = 32 * 1024
 
 _FRAME_LIMIT = 8192
 _LIVE_READ_REPLY_LIMIT = 512 * 1024
+_WORKSPACE_REPLY_LIMIT = 9 * 1024 * 1024
 _GRACEFUL_CLOSE_SECONDS = 5
 
 
@@ -58,7 +59,8 @@ class CaptureClient:
         if not self.alive or self._process.stdin.closed or self._process.stdout.closed:
             raise OSError("Capture helper is unavailable")
         self._write(self._process.stdin.fileno(), frame, deadline)
-        reply_limit = _LIVE_READ_REPLY_LIMIT if action in LIVE_READ_ACTIONS else _FRAME_LIMIT
+        reply_limit = (_WORKSPACE_REPLY_LIMIT if action == "workbenchLoad" else
+                       _LIVE_READ_REPLY_LIMIT if action in LIVE_READ_ACTIONS else _FRAME_LIMIT)
         return self._read(self._process.stdout.fileno(), deadline, reply_limit)
 
     @staticmethod

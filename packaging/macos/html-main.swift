@@ -10,6 +10,7 @@ private let responseLimit = 512 * 1024
 private let commandLimit = 8192
 private let annotationCommandLimit = 32 * 1024
 private let replayCommandLimit = 32 * 1024
+private let replayLiveCommandLimit = 40 * 1024
 private let workspaceDocumentLimit = 4 * 1024 * 1024
 private let workspaceFrameLimit = 9 * 1024 * 1024
 private let scopeSnapshotLimit = 96 * 1024
@@ -767,7 +768,7 @@ private struct Request: Sendable {
     }
 
     func commandData(passphrase: String?, destination: URL? = nil, copyPassphrase: String? = nil, importSource: URL? = nil,
-                     readDigest: String? = nil) throws -> Data {
+                     readDigest: String? = nil, liveSettings: String? = nil) throws -> Data {
         var fields: [String: Any] = ["action": action.rawValue]
         if let query { fields["query"] = query }
         if let before { fields["before"] = before }
@@ -808,6 +809,7 @@ private struct Request: Sendable {
         if let readDigest { fields["_digest"] = readDigest }
         for (name, value) in replayFields { fields[name] = value }
         if let replayHeaders { fields["headers"] = replayHeaders }
+        if action == .replay, let liveSettings { fields["_liveSettings"] = liveSettings }
         if let passphrase { fields["_passphrase"] = passphrase }
         if action == .projectEncryptedCopy, let copyPassphrase { fields["_copyPassphrase"] = copyPassphrase }
         return try JSONSerialization.data(withJSONObject: fields, options: [.withoutEscapingSlashes])
@@ -833,6 +835,7 @@ private final class ProjectCommand: @unchecked Sendable {
     private let destination: URL?
     private let importSource: URL?
     private let readDigest: String?
+    private let liveSettings: String?
     private var passphrase: String?
     private var copyPassphrase: String?
     var publicationUnconfirmed: String? { request.action.publicationUnconfirmed }
@@ -841,13 +844,14 @@ private final class ProjectCommand: @unchecked Sendable {
     }
 
     init(runtime: URL, project: URL?, stamp: String?, request: Request, passphrase: String?, destination: URL?,
-         copyPassphrase: String?, importSource: URL?, readDigest: String?) {
+         copyPassphrase: String?, importSource: URL?, readDigest: String?, liveSettings: String?) {
         self.request = request
         self.passphrase = passphrase
         self.destination = destination
         self.copyPassphrase = copyPassphrase
         self.importSource = importSource
         self.readDigest = readDigest
+        self.liveSettings = liveSettings
         process.executableURL = runtime
         let option: String
         switch request.action {
@@ -855,7 +859,7 @@ private final class ProjectCommand: @unchecked Sendable {
         case .create: option = "--desktop-project-create"
         case .projectEncryptedCopy: option = "--desktop-project-encrypted-copy"
         case .annotate: option = "--desktop-project-annotate"
-        case .replay: option = "--desktop-project-replay"
+        case .replay: option = liveSettings == nil ? "--desktop-project-replay" : "--desktop-project-replay-live"
         case .workbenchSave: option = "--desktop-project-workbench-save"
         case .scopeSave: option = "--desktop-project-scope-save"
         case .listenerSettingsSave: option = "--desktop-project-listener-settings-save"
@@ -967,7 +971,7 @@ private final class ProjectCommand: @unchecked Sendable {
 
     private func writeCommand(to writer: FileHandle, deadline: DispatchTime) throws -> Bool {
         var command = try request.commandData(passphrase: passphrase, destination: destination, copyPassphrase: copyPassphrase,
-                                              importSource: importSource, readDigest: readDigest)
+                                              importSource: importSource, readDigest: readDigest, liveSettings: liveSettings)
         passphrase = nil
         copyPassphrase = nil
         defer { command.resetBytes(in: command.startIndex..<command.endIndex) }
@@ -976,7 +980,7 @@ private final class ProjectCommand: @unchecked Sendable {
         let limit: Int
         switch request.action {
         case .annotate, .listenerSettingsSave: limit = annotationCommandLimit
-        case .replay: limit = replayCommandLimit
+        case .replay: limit = liveSettings == nil ? replayCommandLimit : replayLiveCommandLimit
         case .workbenchSave, .organizerSave: limit = workspaceFrameLimit
         case .scopeSave: limit = scopeFrameLimit
         case .evidenceSave, .reviewReportSave, .resourceReportSave, .harPreview, .harImport, .apiCompare, .projectEncryptedCopy:
@@ -1216,6 +1220,12 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
     private var picking = false
     private var capture: DesktopCaptureProcess?
     private var captureBusy = false
+    private enum LiveReplayPreparation {
+        case success(String)
+        case failure(String)
+    }
+    private var replayPreparingAttempt: String?
+    private var replayPreparationCancelled = false
     private var captureStatus = DesktopCaptureStatus.idle
     private var captureCAFingerprint: String?
     private var terminating = false
@@ -1777,8 +1787,13 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
             return (["ok": true], nil)
         }
         if request.action == .cancelReplay {
-            guard !terminating, !confirmingTemporaryDiscard, !recoveringRenderer, let attempt = request.attempt,
-                  command?.cancelReplay(attempt) == true else { return (failure("not_found"), nil) }
+            guard !terminating, !confirmingTemporaryDiscard, !recoveringRenderer,
+                  let attempt = request.attempt else { return (failure("not_found"), nil) }
+            if replayPreparingAttempt == attempt {
+                replayPreparationCancelled = true
+                return (["ok": true], nil)
+            }
+            guard command?.cancelReplay(attempt) == true else { return (failure("not_found"), nil) }
             return (["ok": true], nil)
         }
         if request.action == .browserOpen, let listenerIndex = request.listenerIndex {
@@ -1795,6 +1810,9 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
         if request.action == .diagnostics { return (await respond(to: request), nil) }
         if let action = request.action.captureAction, !action.readsProject || capture != nil {
             return (await handleCapture(request, action: action), nil)
+        }
+        if request.action == .replay, capture != nil {
+            return (await replayWhileCapturing(request), nil)
         }
         if let owned = capture, project == nil, request.action.selectsProject {
             captureBusy = true
@@ -1995,6 +2013,12 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
             if action == .resources {
                 return Request.acceptsResourcePage(reply) ? reply : failure("project_read_failed")
             }
+            if action == .workbenchLoad {
+                guard Set(reply.keys) == ["ok", "snapshot"], reply["ok"] as? Bool == true,
+                      let snapshot = reply["snapshot"] as? String,
+                      snapshot.utf8.count <= workspaceDocumentLimit else { return failure("workbench_load_failed") }
+                return ["ok": true, "snapshot": snapshot]
+            }
             let expected: Set<String> = ["ok", "id", "method", "url", "status", "request", "response", "annotation"]
             let keys = Set(reply.keys)
             let valid = keys == expected || (keys == expected.union(["details"]) && reply["details"] is [String: Any])
@@ -2012,6 +2036,66 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
             return failure(error)
         }
         return ["ok": true, "capture": captureStatus.bridgeFields]
+    }
+
+    private func replayWhileCapturing(_ request: Request) async -> [String: Any] {
+        guard let currentProject = project, let child = capture, captureStatus.state == "running",
+              let id = request.id else { return failure("capture_unconfirmed") }
+        captureBusy = true
+        replayPreparingAttempt = request.attempt
+        replayPreparationCancelled = false
+        let generation = rendererGeneration
+        let prepared = await prepareLiveReplay(id: id, project: currentProject, child: child, generation: generation)
+        replayPreparingAttempt = nil
+        captureBusy = false
+        if replayPreparationCancelled {
+            replayPreparationCancelled = false
+            return failure("replay_cancelled")
+        }
+        guard case let .success(settings) = prepared else {
+            if case let .failure(error) = prepared { return failure(error) }
+            return failure("capture_unconfirmed")
+        }
+        return await respond(to: request, project: currentProject.url, stamp: currentProject.stamp,
+                             liveSettings: settings)
+    }
+
+    private func prepareLiveReplay(id: String, project currentProject: SelectedProject,
+                                   child: DesktopCaptureProcess, generation: Int) async -> LiveReplayPreparation {
+        let input: [String: Any] = ["action": "replayPrepare", "id": id]
+        guard let data = try? JSONSerialization.data(withJSONObject: input) else {
+            return .failure("invalid_request")
+        }
+        let result = await child.exchange(.replayPrepare, read: data)
+        guard !terminating, generation == rendererGeneration, capture === child,
+              let selected = project, selected.url == currentProject.url,
+              selected.stamp == currentProject.stamp else { return .failure("capture_unconfirmed") }
+        switch result {
+        case let .projectRead(data):
+            guard let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                return .failure("capture_unconfirmed")
+            }
+            if reply["ok"] as? Bool == false {
+                guard Set(reply.keys) == ["ok", "error"], let error = reply["error"] as? String,
+                      ["busy", "invalid_request", "not_found", "project_read_failed", "listener_settings_load_failed"].contains(error) else {
+                    return .failure("capture_unconfirmed")
+                }
+                return .failure(error)
+            }
+            guard Set(reply.keys) == ["ok", "id", "settings"], reply["ok"] as? Bool == true,
+                  reply["id"] as? String == id, let settings = reply["settings"] as? String,
+                  settings.utf8.count <= listenerSettingsLimit else { return .failure("capture_unconfirmed") }
+            return .success(settings)
+        case let .failure(error, alive):
+            if !alive { capture = nil; captureCAFingerprint = nil; browser.stop() }
+            if error == "project_changed" || error == "capture_unconfirmed" {
+                project = nil
+                captureStatus = .idle
+            }
+            return .failure(error)
+        default:
+            return .failure("capture_unconfirmed")
+        }
     }
 
     private func open(_ request: Request) async -> [String: Any] {
@@ -2552,11 +2636,11 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
 
     private func respond(to request: Request, project url: URL? = nil, stamp: String? = nil, passphrase: String? = nil,
                          destination: URL? = nil, copyPassphrase: String? = nil, importSource: URL? = nil,
-                         readDigest: String? = nil) async -> [String: Any] {
+                         readDigest: String? = nil, liveSettings: String? = nil) async -> [String: Any] {
         let generation = rendererGeneration
         let job = ProjectCommand(runtime: runtime, project: url, stamp: stamp, request: request, passphrase: passphrase,
                                  destination: destination, copyPassphrase: copyPassphrase, importSource: importSource,
-                                 readDigest: readDigest)
+                                 readDigest: readDigest, liveSettings: liveSettings)
         command = job
         let outcome = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {

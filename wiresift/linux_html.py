@@ -29,7 +29,7 @@ from .listener_settings import (
 from .message_search import SEARCH_REQUEST_FIELDS, parse_search_request, valid_search_reply
 from .project import (
     ENCRYPTED_PROJECT_SUFFIX, HISTORY_FILTER_LIMIT, HISTORY_FILTER_NAME_LIMIT, HISTORY_FILTER_QUERY_LIMIT,
-    Project, valid_annotation_note,
+    Project, WORKBENCH_SNAPSHOT_LIMIT, valid_annotation_note,
 )
 from .resource_report import (
     RESOURCE_REPORT_DOCUMENT_BYTES, RESOURCE_REPORT_PREVIEW_FIELDS, RESOURCE_REPORT_SAVE_FIELDS,
@@ -71,6 +71,7 @@ _CAPTURE_ERRORS = {
 }
 _CAPTURE_READ_ERRORS = {
     "busy", "invalid_request", "not_found", "project_read_failed", "project_changed", "invalid_scope", "scope_load_failed",
+    "workbench_load_failed", "listener_settings_load_failed",
 }
 _REPLAY_FIELDS = {"origin", "method", "path", "contentType", "bodyBase64"}
 _LARGE_WORKSPACE_ACTIONS = {"workbenchLoad", "workbenchSave", "organizerLoad", "organizerSave"}
@@ -153,6 +154,7 @@ _ERRORS = {
 _COMMAND_LIMIT = 8192
 _ANNOTATION_LIMIT = 32768
 _REPLAY_LIMIT = 32768
+_REPLAY_LIVE_LIMIT = 40 * 1024
 _REPLY_LIMIT = 512 * 1024
 _COPY_TIMEOUT = 300
 _REVIEW_DOCUMENT_LIMIT = 256 * 1024
@@ -330,9 +332,18 @@ class _ReplayJob:
             raise subprocess.CalledProcessError(process.returncode, arguments)
         return stdout
 
-    def run(self, selection: _Selection, fields: dict) -> dict:
+    def run(self, selection: _Selection, fields: dict, capture: CaptureClient | None = None) -> dict:
         try:
-            result = _run_project(selection, fields, self)
+            if capture is None:
+                result = _run_project(selection, fields, self)
+            else:
+                prepared, keep = _run_capture(capture, selection, {"action": "replayPrepare", "id": fields["id"]})
+                if not keep:
+                    result = _failure("capture_unconfirmed")
+                elif not prepared["ok"]:
+                    result = prepared
+                else:
+                    result = _run_project(selection, fields, self, live_settings=prepared["settings"])
         finally:
             with self._lock:
                 self._finished = True
@@ -649,6 +660,7 @@ def _run_diagnostics() -> dict:
 def _run_project(
     selection: _Selection, fields: dict, replay: _ReplayJob | None = None, *, destination: Path | None = None,
     source: Path | None = None, source_digest: str | None = None, copy_passphrase: str | None = None,
+    live_settings: str | None = None,
 ) -> dict:
     """Use the shared project backend with a bounded process deadline and private stdin."""
     action = fields["action"]
@@ -693,7 +705,12 @@ def _run_project(
             if not _is_digest(source_digest):
                 return _failure("api_source_changed")
             payload["_digest"] = source_digest
-    if selection.passphrase is not None:
+    if live_settings is not None:
+        if action != "replay" or not _fits_utf8(live_settings, LISTENER_SETTINGS_BYTES):
+            return _failure("invalid_request")
+        payload["_liveSettings"] = live_settings
+        mode = "replay-live"
+    elif selection.passphrase is not None:
         payload["_passphrase"] = selection.passphrase
     stamp = (selection.stamp,) if selection.stamp is not None else ()
     arguments = _helper_arguments("wiresift.desktop_project", f"--desktop-project-{mode}", str(selection.path), *stamp)
@@ -701,7 +718,7 @@ def _run_project(
     try:
         data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         limit = _WORKSPACE_FRAME_LIMIT if large_workspace else {
-            "annotate": _ANNOTATION_LIMIT, "replay": _REPLAY_LIMIT,
+            "annotate": _ANNOTATION_LIMIT, "replay": _REPLAY_LIVE_LIMIT if live_settings is not None else _REPLAY_LIMIT,
             "scopeSave": _SCOPE_FRAME_LIMIT, "evidenceSave": _ANNOTATION_LIMIT, "reviewReportSave": _ANNOTATION_LIMIT,
             "listenerSettingsSave": _ANNOTATION_LIMIT,
             _ENCRYPTED_COPY: _ANNOTATION_LIMIT,
@@ -817,6 +834,20 @@ def _verify_capture_read(result: dict, fields: dict) -> dict:
     if fields["action"] == "history":
         if not _valid_history_reply(result, fields.get("source")):
             return _failure("capture_unconfirmed")
+    elif fields["action"] == "workbenchLoad":
+        snapshot = result.get("snapshot")
+        if (result.keys() != {"ok", "snapshot"} or not isinstance(snapshot, str)
+                or len(snapshot.encode("utf-8")) > WORKBENCH_SNAPSHOT_LIMIT):
+            return _failure("capture_unconfirmed")
+    elif fields["action"] == "replayPrepare":
+        settings = result.get("settings")
+        if (result.keys() != {"ok", "id", "settings"} or result.get("id") != fields.get("id")
+                or not isinstance(settings, str)):
+            return _failure("capture_unconfirmed")
+        try:
+            listener_network_settings(settings)
+        except InvalidListenerSettings:
+            return _failure("listener_settings_load_failed")
     elif fields["action"] == "resources":
         rows, omitted = result.get("rows"), result.get("omittedCount")
         if (result.keys() != {"ok", "project", "rows", "nextBefore", "omittedCount"}
@@ -1401,6 +1432,12 @@ class DesktopWindow:
         elif fields["action"] == "diagnostics":
             self._pending = _Request(fields, context, reply.ref())
             self._start_worker(None)
+        elif fields["action"] == "replay" and self._capture is not None:
+            if self._selected is None or self._selected.stamp is None:
+                self._send_reply(context, reply, _failure("capture_unconfirmed"))
+            else:
+                self._pending = _Request(fields, context, reply.ref())
+                self._start_live_replay_worker(self._selected, self._capture)
         elif (self._capture is not None and fields["action"] not in _RUNNING_CAPTURE_CONTROLS
               and (self._selected is None or fields["action"] not in LIVE_READ_ACTIONS)):
             self._send_reply(context, reply, _failure("capture_unconfirmed" if self._selected is None else "project_busy"))
@@ -1817,6 +1854,28 @@ class DesktopWindow:
         else:
             future = self._executor.submit(_run_capture, client, selection, request.fields)
         future.add_done_callback(queue_reply)
+
+    def _start_live_replay_worker(self, selection: _Selection, client: CaptureClient) -> None:
+        request = self._pending
+        self._replay = _ReplayJob(request.fields.get("attempt", ""))
+
+        def queue_reply(finished):
+            if not self._closed:
+                self.GLib.idle_add(self._live_replay_ready, request, selection, client, finished)
+
+        future = self._executor.submit(self._replay.run, selection, request.fields, client)
+        future.add_done_callback(queue_reply)
+
+    def _live_replay_ready(self, request: _Request, selection: _Selection, client: CaptureClient, future) -> bool:
+        if self._closed or self._pending is not request or self._capture is not client:
+            return False
+        if not client.alive:
+            self._capture = None
+            self._browser.stop()
+            self._set_selection(None)
+            self._complete(_failure("capture_unconfirmed"))
+            return False
+        return self._operation_ready(request, selection, future)
 
     def _open_browser(self, client: CaptureClient, selection: _Selection, listener_index: int) -> tuple[dict, bool]:
         result, keep = _run_capture(client, selection, {"action": "captureStatus"})

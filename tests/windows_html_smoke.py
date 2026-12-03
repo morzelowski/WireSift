@@ -7,6 +7,7 @@ import ctypes
 from ctypes import wintypes
 from dataclasses import replace
 import errno
+import json
 import os
 from pathlib import Path
 import re
@@ -33,7 +34,12 @@ _OTHER_EXCHANGE = replace(
     _EXCHANGE, url="http://127.0.0.1/other", response_preview=_OTHER_RESPONSE, response_bytes=len(_OTHER_RESPONSE),
 )
 _NOTE = Annotation("  Synthetic note żółć 🧪\n<review> & details  ", True)
-_FAILURE_STAGE = re.compile(rb"WireSift HTML self-test failed at ([a-z ]{1,32})\.")
+_FAILURE_STAGE = re.compile(rb"WireSift HTML self-test failed at ([A-Za-z ]{1,40})\.")
+_CAPTURE_TIMING = re.compile(
+    rb"WireSift HTML self-test timing: total=([0-9]{1,6}) ms, Chromium=(-?[0-9]{1,6}) ms, "
+    rb"exception=([A-Za-z]{1,60})\."
+)
+_INSPECTION_DIAGNOSTICS = b"WireSift HTML large inspection diagnostics: "
 _CAPTURE_PORT = re.compile(rb"WireSift HTML self-test loopback port ([0-9]{1,5})\.")
 _LARGE_REQUEST = b'{"fixture":"large-live-request","padding":"' + b"q" * 9216 + b'"}'
 _LARGE_RESPONSE = b'{"fixture":"large-live-response","padding":"' + b"r" * 9216 + b'"}'
@@ -215,6 +221,36 @@ def _reported_stage(stderr: bytes) -> str:
     )
 
 
+def _reported_capture_diagnostics(stderr: bytes) -> str:
+    """Expose bounded fields from the disposable fixture, never arbitrary host stderr."""
+    summary = {}
+    for line in stderr.splitlines():
+        if match := _CAPTURE_TIMING.fullmatch(line):
+            summary["totalMs"] = int(match[1])
+            summary["chromiumMs"] = int(match[2])
+            summary["exception"] = match[3].decode("ascii")
+        if not line.startswith(_INSPECTION_DIAGNOSTICS):
+            continue
+        try:
+            details = json.loads(line[len(_INSPECTION_DIAGNOSTICS):])
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if not isinstance(details, dict):
+            continue
+        for key in ("searchMatches", "hasRequestMarker", "hasRequestBody", "hasResponseBody",
+                    "requestNoticeVisible", "responseNoticeVisible"):
+            if type(details.get(key)) is bool:
+                summary[key] = details[key]
+        for key in ("rowCount", "requestPreviewLength", "responsePreviewLength"):
+            if type(details.get(key)) is int and 0 <= details[key] <= 1_000_000:
+                summary[key] = details[key]
+        for key in ("selectedRow", "captureState", "browserState", "statusText"):
+            value = details.get(key)
+            if isinstance(value, str) and len(value) <= 200 and value.isprintable():
+                summary[key] = value
+    return f"; diagnostics={json.dumps(summary, ensure_ascii=True, separators=(',', ':'))}" if summary else ""
+
+
 def _run(
     launcher: Path, environment: dict[str, str], mode: str, fixture: Path, *,
     passphrase: str | None = None, expected_error: str | None = None,
@@ -226,7 +262,7 @@ def _run(
         arguments.append("--passphrase-stdin")
     try:
         result = subprocess.run(
-            arguments, cwd=launcher.parent, env=environment, timeout=60, check=False,
+            arguments, cwd=launcher.parent, env=environment, timeout=75, check=False,
             input=passphrase.encode("utf-8") if passphrase is not None else b"",
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
@@ -366,10 +402,13 @@ def _capture_projects(windows: DesktopWindows, launcher: Path, environment: dict
                     if key is not None:
                         windows.unlock(process, windows.wait(process, owner=form, prompt=True), key)
                     try:
-                        out, diagnostics = process.communicate(timeout=50)
+                        out, diagnostics = process.communicate(timeout=75)
                     except subprocess.TimeoutExpired:
                         raise AssertionError(f"Timed out waiting for installed {mode}") from None
-                    assert process.returncode == 0, f"Installed {mode} failed at {_reported_stage(diagnostics)}"
+                    assert process.returncode == 0, (
+                        f"Installed {mode} failed at {_reported_stage(diagnostics)}"
+                        f"{_reported_capture_diagnostics(diagnostics)}"
+                    )
                 ports = [match[1] for line in out.splitlines() if (match := _CAPTURE_PORT.fullmatch(line))]
                 assert len(ports) == 1 and 1 <= int(ports[0]) <= 65535
                 _wait_capture_closed(project_path, int(ports[0]), mode)

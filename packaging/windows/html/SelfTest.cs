@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
@@ -106,7 +107,10 @@ internal sealed class SelfTest(
 
     internal async Task<bool> RunAsync(MainForm form)
     {
-        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(35));
+        // Installed capture now exercises live Workbench replay before Chromium and the large exchange.
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var clock = Stopwatch.StartNew();
+        long chromiumLaunchMs = -1;
         string stage = "workspace";
 
         Task<string> Script(string js) => form.View.ExecuteScriptAsync(js).WaitAsync(limit.Token);
@@ -205,11 +209,38 @@ internal sealed class SelfTest(
                 document.querySelector('#request-message').textContent.includes('capture-one') &&
                 document.querySelector('#response-message').textContent.includes('wire-check-response')
                 """);
+            await Script("document.querySelector('#request-workbench').click()");
+            await Wait("live Workbench draft", """
+                document.querySelector('#workspace-workbench').getAttribute('aria-current') === 'page' &&
+                document.querySelector('#workbench-request-message').value.includes('capture-one') &&
+                !document.querySelector('#workbench-send').disabled &&
+                !document.querySelector('#workbench-duplicate').disabled &&
+                document.querySelector('#workbench-save').disabled
+                """);
+            await Script("document.querySelector('#workbench-duplicate').click()");
+            await Wait("live Workbench variant", """
+                document.querySelector('#workbench-tabs button[aria-pressed="true"]')?.dataset.draft.startsWith('variant-') &&
+                !document.querySelector('#workbench-send').disabled
+                """);
+            await Script("document.querySelector('#workbench-send').click()");
+            await Wait("live Workbench response", """
+                document.querySelector('#workbench-response-message').value.includes('wire-check-response') &&
+                document.querySelector('#workbench-storage-status').textContent.includes(
+                    window.wiresiftLocales[document.querySelector('#locale').value].workbenchSaveAfterCapture) &&
+                document.querySelector('#workbench-save').disabled
+                """);
+            await Script("document.querySelector('#workbench-back').click()");
+            await Wait("return from live Workbench", """
+                document.querySelector('#workspace-proxy').getAttribute('aria-current') === 'page' &&
+                document.querySelector('#history-rows tr[data-selected="true"]')?.dataset.rowId === '3'
+                """);
             if (await Script("window.wiresiftBrowserAvailable") == "true")
             {
                 await Wait("Chromium action", "document.querySelector('#browser-open').matches(':enabled')");
+                long browserStartMs = clock.ElapsedMilliseconds;
                 await Script("document.querySelector('#browser-open').click()");
                 await Wait("Chromium launch", "document.querySelector('#browser-status').dataset.state === 'opened'");
+                chromiumLaunchMs = clock.ElapsedMilliseconds - browserStartMs;
             }
             if (mode == "capture-close") return;
 
@@ -245,6 +276,15 @@ internal sealed class SelfTest(
                 document.querySelector('#capture-status').dataset.state === 'stopped' && ({{newestSelected}}) &&
                 ['#new-project', '#open-project', '#workspace-target', '#annotation-bookmarked'].every(
                     id => !document.querySelector(id).disabled) && !document.querySelector('#annotation-note').readOnly
+                """);
+            await Script("document.querySelector('#workspace-workbench').click()");
+            await Wait("Workbench save after capture", """
+                !document.querySelector('#workbench-save').disabled &&
+                document.querySelector('#workbench-response-message').value.includes('wire-check-response')
+                """);
+            await Script("document.querySelector('#workbench-save').click()");
+            await Wait("saved Workbench variant response", """
+                document.querySelector('#workbench-storage-status').dataset.state === 'saved'
                 """);
             stage = "stopped listener released";
             using var listenerProbe = new TcpClient();
@@ -429,8 +469,43 @@ internal sealed class SelfTest(
             }
             return true;
         }
-        catch (Exception)
+        catch (Exception error)
         {
+            if (stage == "large live inspection")
+            {
+                try
+                {
+                    string details = await form.View.ExecuteScriptAsync("""
+                        (() => {
+                            const q = selector => document.querySelector(selector);
+                            const request = q('#request-message')?.textContent ?? '';
+                            const response = q('#response-message')?.textContent ?? '';
+                            return {
+                                searchMatches: q('#search')?.value === 'inventory',
+                                selectedRow: q('#history-rows tr[data-selected="true"]')?.dataset.rowId ?? null,
+                                rowCount: document.querySelectorAll('#history-rows tr').length,
+                                hasRequestMarker: request.includes('capture-two'),
+                                hasRequestBody: request.includes('large-live-request'),
+                                hasResponseBody: response.includes('large-live-response'),
+                                requestNoticeVisible: q('#request-notice')?.hidden === false,
+                                responseNoticeVisible: q('#response-notice')?.hidden === false,
+                                requestPreviewLength: request.length,
+                                responsePreviewLength: response.length,
+                                captureState: q('#capture-status')?.dataset.state ?? null,
+                                browserState: q('#browser-status')?.dataset.state ?? null,
+                                statusText: (q('#status-text')?.textContent ?? '').slice(0, 200),
+                            };
+                        })()
+                        """).WaitAsync(TimeSpan.FromSeconds(2));
+                    Console.Error.WriteLine($"WireSift HTML large inspection diagnostics: {details}");
+                }
+                catch (Exception probeError)
+                {
+                    Console.Error.WriteLine($"WireSift HTML large inspection diagnostics unavailable: {probeError.GetType().Name}.");
+                }
+            }
+            Console.Error.WriteLine($"WireSift HTML self-test timing: total={clock.ElapsedMilliseconds} ms, " +
+                                    $"Chromium={chromiumLaunchMs} ms, exception={error.GetType().Name}.");
             Console.Error.WriteLine($"WireSift HTML self-test failed at {stage}.");
             return false;
         }

@@ -57,6 +57,7 @@ from .resource_summary import parse_resource_summary_request, summarize_resource
 _PAGE_SIZE = 50
 _COMMAND_BYTES = 8192
 _EXTENDED_COMMAND_BYTES = 32768
+_REPLAY_LIVE_COMMAND_BYTES = 40 * 1024
 _PASSPHRASE_BYTES = 1024
 _REPLY_BYTES = 512 * 1024
 _LARGE_DOCUMENT_FRAME_BYTES = 9 * 1024 * 1024
@@ -1592,10 +1593,11 @@ def _send_replay(
     }
 
 
-def replay_project(path: Path, command: object, *, expected_stamp: str) -> dict:
+def _replay_parameters(command: object, *, live: bool) -> tuple | dict:
     fields = {"action", "id", "origin", "method", "path", "contentType", "bodyBase64"}
+    optional = {"headers", "_liveSettings"} if live else {"headers", "_passphrase"}
     if (not isinstance(command, dict) or command.get("action") != "replay"
-            or not fields <= command.keys() <= fields | {"_passphrase", "headers"}):
+            or not fields <= command.keys() <= fields | optional):
         return {"ok": False, "error": "invalid_request"}
     destination = _replay_destination(command["origin"])
     if destination is None:
@@ -1616,6 +1618,13 @@ def replay_project(path: Path, command: object, *, expected_stamp: str) -> dict:
     headers = _replay_headers(command.get("headers", []), content_type, *destination, method, body)
     if headers is None:
         return {"ok": False, "error": "invalid_request"}
+    return (*destination, method, target, headers, body)
+
+
+def replay_project(path: Path, command: object, *, expected_stamp: str) -> dict:
+    prepared = _replay_parameters(command, live=False)
+    if isinstance(prepared, dict):
+        return prepared
 
     # Use the same read-only verification as the selected message inspector. No
     # captured endpoint, headers or body are taken from its result.
@@ -1634,7 +1643,23 @@ def replay_project(path: Path, command: object, *, expected_stamp: str) -> dict:
         network = listener_network_settings(settings["settings"])
     except InvalidListenerSettings:
         return {"ok": False, "error": "listener_settings_load_failed"}
-    return _send_replay(*destination, method, target, headers, body, network)
+    return _send_replay(*prepared, network)
+
+
+def replay_live_project(path: Path, command: object, *, expected_stamp: str) -> dict:
+    """Send after the native host verified the source in its active capture writer."""
+    if (not path.is_absolute() or path.suffix.casefold() not in (".wiresift", ENCRYPTED_PROJECT_SUFFIX)
+            or not 1 <= len(expected_stamp) <= 160):
+        return {"ok": False, "error": "invalid_request"}
+    prepared = _replay_parameters(command, live=True)
+    if isinstance(prepared, dict):
+        return prepared
+    try:
+        _id(command["id"])
+        network = listener_network_settings(command["_liveSettings"])
+    except (KeyError, ValueError, InvalidListenerSettings):
+        return {"ok": False, "error": "invalid_request"}
+    return _send_replay(*prepared, network)
 
 
 def _encode_reply(reply: dict) -> bytes:
@@ -1695,6 +1720,7 @@ def main() -> None:
         return
     reply = {"ok": False, "error": "invalid_request"}
     extended = {"--desktop-project-annotate": annotate_project, "--desktop-project-replay": replay_project,
+                "--desktop-project-replay-live": replay_live_project,
                 _WORKBENCH_SAVE_MODE: save_workbench_project, _SCOPE_SAVE_MODE: save_scope_project,
                 _LISTENER_SETTINGS_SAVE_MODE: save_listener_settings_project,
                 _ORGANIZER_SAVE_MODE: save_organizer_project, _EVIDENCE_SAVE_MODE: _save_report_project,
@@ -1708,6 +1734,8 @@ def main() -> None:
             limit = _LARGE_DOCUMENT_FRAME_BYTES
         elif mode == _SCOPE_SAVE_MODE:
             limit = _SCOPE_FRAME_BYTES
+        elif mode == "--desktop-project-replay-live":
+            limit = _REPLAY_LIVE_COMMAND_BYTES
         else:
             limit = _EXTENDED_COMMAND_BYTES if mode in extended or mode == "--desktop-project-read" else _COMMAND_BYTES
         input_bytes = sys.stdin.buffer.read(limit + 1)
@@ -1715,7 +1743,7 @@ def main() -> None:
             try:
                 unique_fields = _unique_json_object if mode in (
                     "--desktop-project-read", _ENCRYPTED_COPY_MODE, _LISTENER_SETTINGS_SAVE_MODE, _EVIDENCE_SAVE_MODE,
-                    _CA_ENSURE_MODE, _CA_EXPORT_MODE,
+                    _CA_ENSURE_MODE, _CA_EXPORT_MODE, "--desktop-project-replay-live",
                 ) else None
                 command = json.loads(input_bytes, object_pairs_hook=unique_fields)
             except (ValueError, RecursionError):

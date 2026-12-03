@@ -1,5 +1,6 @@
 """Verify native desktop capture owns and settles the approved local project."""
 
+from base64 import b64decode, b64encode
 from contextlib import closing
 from dataclasses import replace
 from http.client import HTTPConnection
@@ -16,9 +17,10 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 from uuid import UUID
 
-from tests.http_fixture import REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
+from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
 from tests.test_project import EXCHANGE
 from wiresift import desktop_capture
+from wiresift.desktop_project import read_project, save_workbench_project
 from wiresift.capture import HTTP_LISTENER_LIMIT, CaptureSession, HttpListenerConfig
 from wiresift.diagnostics import DiagnosticLog, Event
 from wiresift.listener_settings import NetworkSettings
@@ -365,6 +367,59 @@ class DesktopCaptureTest(TestCase):
         except ProjectEncryptionUnavailable:
             self.skipTest("Requires the approved SQLCipher runtime")
         self._round_trip(password="  Synthetic project phrase Ω  ")
+
+    @skipUnless(Listener is not None, "Requires the native Rust capture runtime")
+    def test_replay_uses_active_capture_snapshot_then_project_reopens(self):
+        with TemporaryDirectory() as folder, serve_origin() as origin:
+            path = Path(folder).resolve() / "approved.wiresift"
+            with closing(Project(path)):
+                pass
+            stamp = _stamp(path)
+            with subprocess.Popen(self.helper, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as child:
+                try:
+                    ready = _exchange(child, {"action": "captureStart", "bindHost": "127.0.0.1", "port": 0,
+                                              "_projectPath": str(path), "_projectStamp": stamp})
+                    self.assertTrue(ready["ok"], ready)
+                    port = int(ready["capture"]["address"].rsplit(":", 1)[1])
+                    self.assertEqual(request_through_proxy(port, origin), (201, RESPONSE_BODY))
+                    deadline = monotonic() + 4
+                    while _exchange(child, {"action": "captureStatus"})["capture"]["saved"] < 1:
+                        self.assertLess(monotonic(), deadline)
+                        sleep(0.02)
+                    self.assertEqual(_exchange(child, {"action": "workbenchLoad"}), {"ok": True, "snapshot": ""})
+                    prepared = _exchange(child, {"action": "replayPrepare", "id": "1"})
+                    self.assertEqual(prepared["id"], "1")
+                    self.assertTrue(prepared["ok"], prepared)
+                    command = {"action": "replay", "id": "1", "origin": origin, "method": "POST",
+                               "path": REQUEST_PATH, "contentType": "application/json",
+                               "bodyBase64": b64encode(REQUEST_BODY).decode("ascii"),
+                               "headers": [["X-Fixture", "replay"]], "_liveSettings": prepared["settings"]}
+                    sent = subprocess.run(
+                        [sys.executable, "-m", "wiresift.desktop_project", "--desktop-project-replay-live",
+                         str(path), stamp], input=json.dumps(command).encode(), capture_output=True,
+                        timeout=12, check=True,
+                    )
+                    reply = json.loads(sent.stdout)
+                    self.assertEqual(reply["status"], 201)
+                    self.assertEqual(b64decode(reply["bodyBase64"]), RESPONSE_BODY)
+                    self.assertEqual(_exchange(child, {"action": "captureStatus"})["capture"]["state"], "running")
+                    self.assertEqual(request_through_proxy(port, origin), (201, RESPONSE_BODY))
+                    stopped = _exchange(child, {"action": "captureStop"})
+                    self.assertTrue(stopped["ok"], stopped)
+                    self.assertEqual(stopped["capture"]["saved"], 2)
+                    self.assertEqual(child.wait(timeout=10), 0)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+            with closing(Project(path, create=False, read_only=True)) as reopened:
+                self.assertEqual(len(reopened.history()), 2)
+            snapshot = json.dumps({"version": 1, "active": "replay", "drafts": [{"id": "replay", "response": reply}]})
+            saved = save_workbench_project(path, {"action": "workbenchSave", "snapshot": snapshot},
+                                           expected_stamp=stopped["_projectStamp"])
+            self.assertTrue(saved["ok"], saved)
+            self.assertEqual(read_project(path, {"action": "workbenchLoad"},
+                                          expected_stamp=saved["_projectStamp"]), {"ok": True, "snapshot": snapshot})
 
     def _round_trip(self, password: str | None = None):
         suffix = ".wiresiftx" if password is not None else ".wiresift"

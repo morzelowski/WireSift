@@ -233,6 +233,15 @@ def _read_capture_project(session: CaptureSession, path: Path, command: dict) ->
         elif command["action"] == "resources" and command.keys() <= {"action", "before", "scopeOnly"}:
             _, before = _history_request(command)
             operation = partial(_resources, path=path, before=before, scope_only=_scope_only(command))
+        elif command == {"action": "workbenchLoad"}:
+            operation = lambda project: {"ok": True, "snapshot": project.workbench_snapshot()}
+        elif command.get("action") == "replayPrepare" and command.keys() == {"action", "id"}:
+            exchange_id = _id(command["id"])
+
+            def operation(project: Project) -> dict:
+                if project.get_exchange_preview(exchange_id) is None:
+                    return {"ok": False, "error": "not_found"}
+                return {"ok": True, "id": str(exchange_id), "settings": project.listener_settings()}
         else:
             raise ValueError("Invalid capture read request")
     except ValueError:
@@ -261,7 +270,7 @@ def _serve_running(session: CaptureSession, addresses: tuple[str, ...], path: Pa
             status = session.status
             diagnostics.observe(status)
             _reply(ok=True, capture=_status(status, addresses))
-        elif command.get("action") in ("history", "message", "resources"):
+        elif command.get("action") in ("history", "message", "resources", "workbenchLoad", "replayPrepare"):
             reply = _read_capture_project(session, path, command)
             _reply(**reply)
             if reply.get("error") == "project_changed":

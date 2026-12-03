@@ -196,6 +196,8 @@
     || evidence?.saving === true || harBusy() || api.pending || review.pending || review.report?.saving === true
     || resourceAnalysis.report?.saving === true || mapCompare.pending || historyDisplay.saving || listenerSettings.saving;
   const workspaceLocked = () => workspaceBusy() || captureLocked();
+  const replayLocked = () => workspaceBusy() || Boolean(capture.pending) || capture.uncertain
+    || workbench.storage.saving;
   const readLocked = () => workspaceBusy() || Boolean(capture.pending) || capture.uncertain;
   const bridgeQueue = new Map();
   let nativeReading = false;
@@ -2326,7 +2328,7 @@
 
   function canDuplicateWorkbenchDraft(draft) {
     return workbench.open && Boolean(draft) && !comparison && workbench.drafts.size < replayDraftLimit
-      && workbench.storage.phase === "ready" && !workbench.storage.saving && !workbench.pending && !workspaceLocked();
+      && workbench.storage.phase === "ready" && !workbench.storage.saving && !workbench.pending && !replayLocked();
   }
 
   function duplicateWorkbenchDraft() {
@@ -2353,6 +2355,11 @@
   function validProjectId(value) {
     return typeof value === "string" && idPattern.test(value) && !/[^0-9]/.test(value)
       && (value.length < 19 || value <= "9223372036854775807");
+  }
+
+  function replaySourceId(draft) {
+    const source = draft?.sourceId ?? draft?.id;
+    return validProjectId(source) ? source : null;
   }
 
 
@@ -2795,7 +2802,7 @@
           || value.history.length > replayHistoryLimit || !Number.isInteger(value.historyIndex)
           || (value.history.length === 0 ? value.historyIndex !== -1
             : value.historyIndex < 0 || value.historyIndex >= value.history.length)) return null;
-      if (variant ? !validProjectId(value.sourceId) || value.history.length !== 0 : Object.hasOwn(value, "sourceId")) return null;
+      if (variant ? !validProjectId(value.sourceId) : Object.hasOwn(value, "sourceId")) return null;
       const history = value.history.map(savedReplayEntry);
       if (history.includes(null)) return null;
       drafts.set(value.id, {
@@ -2882,7 +2889,8 @@
       label = "workbenchStorageSaved";
     }
     status.dataset.state = phase;
-    const message = tr(label);
+    const message = tr(label) + (capture.snapshot?.state === "running" && storage.phase === "ready" && dirty
+      ? " " + tr("workbenchSaveAfterCapture") : "");
     if (status.textContent !== message) status.textContent = message;
     $("workbench-retry-load").hidden = storage.phase !== "failed";
     $("workbench-retry-load").disabled = state.projectAction !== null;
@@ -2923,7 +2931,6 @@
 
     const pending = workbench.pending?.draft === draft ? workbench.pending : null;
     const isSending = Boolean(pending);
-    const variant = isWorkbenchVariantId(draft.id);
     for (const [key, id] of Object.entries(replayFields)) {
       const control = $(id);
       if (control.value !== draft[key]) control.value = draft[key];
@@ -2937,13 +2944,12 @@
     const name = $("workbench-name");
     if (name.value !== draft.nameEdit) name.value = draft.nameEdit;
     $("workbench-rename").disabled = draft.nameEdit.trim() === draft.name;
-    $("workbench-send").hidden = variant;
-    $("workbench-send").disabled = variant || Boolean(workbench.pending) || workbench.approving
-      || draft.incomplete || draft.headersIncomplete || workspaceLocked();
+    $("workbench-send").hidden = false;
+    $("workbench-send").disabled = Boolean(workbench.pending) || workbench.approving
+      || draft.incomplete || draft.headersIncomplete || replayLocked();
     const originHint = $("workbench-origin-hint");
-    const hint = variant ? "workbenchVariantOffline" : "workbenchOriginHint";
-    originHint.dataset.i18n = hint;
-    const hintText = tr(hint);
+    originHint.dataset.i18n = "workbenchOriginHint";
+    const hintText = tr("workbenchOriginHint");
     if (originHint.textContent !== hintText) originHint.textContent = hintText;
     $("workbench-cancel").hidden = !pending;
     $("workbench-cancel").disabled = !pending || pending.cancelState === "requested";
@@ -2986,7 +2992,7 @@
       : pending?.cancelState === "missed" ? "workbenchCancelMissed" : pending ? "workbenchSending" : "";
     status.dataset.error = String(Boolean(error) && error !== "replay_cancelled");
     const statusText = error ? tr(error) : progress ? tr(progress) : draft.localOutcome ? tr(draft.localOutcome)
-      : captureLocked() ? tr("workbenchCaptureBusy")
+      : capture.pending || capture.uncertain ? tr("workbenchCaptureBusy")
       : result ? tr("workbenchResult", { status: result.status, ms: humanNumber(result.durationMs, 1) }) : "";
     if (status.textContent !== statusText) status.textContent = statusText;
   }
@@ -3183,9 +3189,9 @@
     const showingDrafts = phase === "ready" && list.childElementCount > 0;
     $("variants-table-scroll").hidden = $("variants-actions").hidden = !showingDrafts;
     retry.hidden = phase !== "failed";
-    retry.disabled = workspaceLocked();
-    const locked = !showingDrafts || workspaceLocked() || Boolean(workbench.pending);
-    $("variants-open-workbench").disabled = $("variants-compare").disabled = locked;
+    retry.disabled = replayLocked();
+    $("variants-open-workbench").disabled = !showingDrafts || replayLocked() || Boolean(workbench.pending);
+    $("variants-compare").disabled = !showingDrafts || workspaceLocked() || Boolean(workbench.pending);
     status.dataset.error = String(phase === "failed");
     const key = !state.project ? "variantsProjectRequired" : phase === "failed" ? error
       : phase !== "ready" ? "workbenchStorageLoading" : showingDrafts ? "variantsOffline" : "variantsEmpty";
@@ -3242,8 +3248,9 @@
 
   async function sendReplay() {
     const draft = workbench.drafts.get(workbench.active);
-    if (!draft || !validProjectId(draft.id) || draft.incomplete || draft.headersIncomplete
-        || workbench.pending || workbench.approving || workspaceLocked()) return;
+    const sourceId = replaySourceId(draft);
+    if (!draft || !sourceId || draft.incomplete || draft.headersIncomplete
+        || workbench.pending || workbench.approving || replayLocked()) return;
     workbench.notice = "";
     draft.localOutcome = "";
     const origin = draft.origin;
@@ -3261,7 +3268,7 @@
       workbench.approving = false;
       syncControls();
       if (!approved) return;
-      if (!workbench.open || workspaceLocked() || workbench.drafts.get(workbench.active) !== draft || draft.origin !== origin
+      if (!workbench.open || replayLocked() || workbench.drafts.get(workbench.active) !== draft || draft.origin !== origin
           || draft.requestText !== request.requestText || draft.requestView !== request.requestView) return;
     }
     const attempt = String(++replayAttempt);
@@ -3269,10 +3276,10 @@
     workbench.pending = pending;
     syncControls();
     const result = await send({
-      action: "replay", id: draft.id, attempt, origin, method: parsed.method, path: parsed.path,
+      action: "replay", id: sourceId, attempt, origin, method: parsed.method, path: parsed.path,
       contentType: "", headers: parsed.headers, bodyBase64: btoa(byteString(parsed.body)),
     }, () => {
-      if (workbench.pending !== pending || pending.cancelState === "requested") return false;
+      if (workbench.pending !== pending || pending.cancelState === "requested" || replayLocked()) return false;
       pending.dispatched = true;
       return true;
     });

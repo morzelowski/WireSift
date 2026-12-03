@@ -34,7 +34,7 @@ internal sealed record BridgeRequest(
 {
     internal bool SelectsProject => Action is "open" or "create" or "createTemporary";
     internal bool ControlsCapture => Action is "captureStart" or "captureStatus" or "captureStop";
-    internal bool ReadsCapture => Action is "history" or "message" or "resources";
+    internal bool ReadsCapture => Action is "history" or "message" or "resources" or "workbenchLoad" or "replayPrepare";
     internal bool UsesLargeWorkspaceFrame => Action is "workbenchLoad" or "workbenchSave" or "organizerLoad" or "organizerSave";
     internal bool UsesScope => Action is "scopeLoad" or "scopeSave";
     internal bool UsesListenerSettings => Action is "listenerSettingsLoad" or "listenerSettingsSave";
@@ -126,8 +126,9 @@ internal static class ProjectBridge
     internal const int ExtendedReadCommandLimit = 32 * 1024;
     private const int MutationLimit = 32768;
     private const int ReplayLimit = 32768;
+    private const int LiveReplayLimit = 40 * 1024;
     private const int WorkspaceSnapshotLimit = 4 * 1024 * 1024;
-    private const int WorkspaceFrameLimit = 9 * 1024 * 1024;
+    internal const int WorkspaceFrameLimit = 9 * 1024 * 1024;
     private const int ScopeSnapshotLimit = 96 * 1024;
     private const int ScopeFrameLimit = 256 * 1024;
     private const int ListenerSettingsLimit = 2048;
@@ -524,8 +525,11 @@ internal static class ProjectBridge
         return branches;
     }
 
-    private static bool ValidListenerSettingsFrame(string? value) =>
+    internal static bool ValidListenerSettingsFrame(string? value) =>
         value is { Length: > 0 } && FitsUtf8(value, ListenerSettingsLimit);
+
+    internal static bool ValidWorkbenchSnapshotFrame(string? value) =>
+        value is not null && FitsUtf8(value, WorkspaceSnapshotLimit);
 
     private static bool FitsUtf8(string? value, int limit)
     {
@@ -665,7 +669,8 @@ internal static class ProjectBridge
 
     internal static ArrayBufferWriter<byte> BuildCommand(
         BridgeRequest request, string? passphrase, Selection? captureProject = null, string? destination = null,
-        string? source = null, string? sourceDigest = null, string? copyPassphrase = null)
+        string? source = null, string? sourceDigest = null, string? copyPassphrase = null,
+        string? liveSettings = null)
     {
         var buffer = new ArrayBufferWriter<byte>();
         using var writer = new Utf8JsonWriter(buffer);
@@ -722,6 +727,11 @@ internal static class ProjectBridge
         }
         if (sourceDigest is not null && request.UsesApi && !request.Fields["choose"].GetBoolean())
             writer.WriteString("_digest", sourceDigest);
+        if (liveSettings is not null && request.Action == "replay")
+        {
+            writer.WritePropertyName("_liveSettings");
+            writer.WriteRawValue(QuoteUtf8(liveSettings));
+        }
         writer.WriteEndObject();
         writer.Flush();
         return buffer;
@@ -749,7 +759,8 @@ internal static class ProjectBridge
 
     internal static async Task<BridgeResult> RunAsync(
         BridgeRequest request, Selection? selection, CancellationToken lifetime, ReplayOperation? replay = null,
-        string? destination = null, string? source = null, string? sourceDigest = null, string? copyPassphrase = null)
+        string? destination = null, string? source = null, string? sourceDigest = null, string? copyPassphrase = null,
+        string? liveSettings = null)
     {
         BridgeResult Complete(BridgeResult result) => replay?.Complete(result) ?? result;
 
@@ -785,12 +796,16 @@ internal static class ProjectBridge
             return Complete(new BridgeResult(Failure("har_source_changed")));
         if (request.UsesApi && (source is null || (!request.Fields["choose"].GetBoolean() && !IsDigest(sourceDigest))))
             return Complete(new BridgeResult(Failure("api_source_changed")));
-        var command = BuildCommand(request, diagnostics ? null : selection?.Passphrase, destination: destination, source: source,
-                                   sourceDigest: sourceDigest, copyPassphrase: copyPassphrase);
+        if (liveSettings is not null && (request.Action != "replay" || !ValidListenerSettingsFrame(liveSettings)))
+            return Complete(new BridgeResult(Failure("replay_failed")));
+        var command = BuildCommand(request, diagnostics || liveSettings is not null ? null : selection?.Passphrase,
+                                   destination: destination, source: source, sourceDigest: sourceDigest,
+                                   copyPassphrase: copyPassphrase, liveSettings: liveSettings);
         int limit = request.UsesLargeWorkspaceFrame ? WorkspaceFrameLimit : request.Action switch
         {
             "annotate" or "evidenceSave" or "reviewReportSave" or "projectEncryptedCopy" or "harPreview" or "harImport" or
                 "apiCompare" or "historyFilterSave" or "listenerSettingsSave" => MutationLimit,
+            "replay" when liveSettings is not null => LiveReplayLimit,
             "replay" => ReplayLimit,
             "history" or "resourceSummary" or "resourceReportPreview" or "resourceReportSave" => ExtendedReadCommandLimit,
             "scopeSave" => ScopeFrameLimit,
@@ -804,6 +819,7 @@ internal static class ProjectBridge
 
         string mode = request.Action switch
         {
+            "replay" when liveSettings is not null => "replay-live",
             "create" or "annotate" or "replay" => request.Action,
             "workbenchSave" => "workbench-save",
             "scopeSave" => "scope-save",
