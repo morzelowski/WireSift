@@ -93,6 +93,26 @@ class DesktopCaptureTest(TestCase):
         self.assertEqual(records[1].count, 2)
         self.assertEqual(records[2].count, 1)
 
+    def test_final_diagnostic_flush_is_bounded_and_reports_omitted_details(self):
+        capture = Mock()
+        capture.drain_failure_details.return_value = ([{
+            "code": "proxy_network_failed", "stage": "client_response_body_write",
+            "host": f"host-{number}.test", "reason": "broken_pipe",
+        } for number in range(120)], 3)
+        diagnostics = desktop_capture._CaptureDiagnostics(capture)
+        records = diagnostics.collect(CaptureStatus(queue_drops=2), stopped=True)
+        self.assertEqual(len(records), desktop_capture._FINAL_DIAGNOSTIC_LIMIT)
+        self.assertEqual(records[0].detail.host, "host-59.test")
+        self.assertEqual(records[-4].detail.host, "host-119.test")
+        self.assertEqual(records[-3].event, Event.DIAGNOSTIC_DETAILS_DROPPED)
+        self.assertEqual(records[-3].count, 62)
+        self.assertEqual(records[-2].event, Event.QUEUE_DROPPED)
+        self.assertEqual(records[-1].event, Event.CAPTURE_STOPPED)
+
+    def test_capture_status_exposes_writer_diagnostic_losses(self):
+        status = CaptureStatus(saved=2, diagnostic_drops=4)
+        self.assertEqual(desktop_capture._status(status, ("127.0.0.1:8080",))["diagnosticDrops"], 4)
+
     def test_live_diagnostics_read_uses_capture_writer_project(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "approved.wiresift"
@@ -134,6 +154,10 @@ class DesktopCaptureTest(TestCase):
                                       detail=DiagnosticDetail(reason="bind_failed"))
             with self.assertRaises(ProjectChangedError):
                 save_closed_diagnostic(path, record, approved_signature=original)
+            with self.assertRaises(ProjectChangedError):
+                desktop_capture._CaptureDiagnostics(Mock()).record_bind_failure(
+                    path, None, OSError(errno.EADDRINUSE, "synthetic bind failure"), original,
+                )
             with closing(Project(path, create=False, read_only=True)) as project:
                 self.assertEqual(project.recent_diagnostics(), [])
 
@@ -713,7 +737,7 @@ class DesktopCaptureTest(TestCase):
             self.assertTrue(stopped["ok"], stopped)
             self.assertEqual(stopped["capture"], {
                 "state": "stopped", "address": ready["capture"]["address"], "saved": 1,
-                "skipped": 0, "failed": 0, "writerFailed": False,
+                "skipped": 0, "failed": 0, "writerFailed": False, "diagnosticDrops": 0,
             })
             self.assertNotEqual(stamp, stopped["_projectStamp"])
             self.assertEqual(_stamp(path), stopped["_projectStamp"])

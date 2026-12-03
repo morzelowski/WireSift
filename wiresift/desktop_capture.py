@@ -27,6 +27,7 @@ from .project import (
 _FRAME_LIMIT = 8192
 _HISTORY_FRAME_LIMIT = 32 * 1024
 _STOP_TIMEOUT = 4
+_FINAL_DIAGNOSTIC_LIMIT = 64
 
 
 class _CaptureDiagnostics:
@@ -67,11 +68,13 @@ class _CaptureDiagnostics:
                 ), approved_signature=approved_signature, password=password,
             )
             return ":".join(map(str, settled))
+        except ProjectChangedError:
+            raise
         except PROJECT_ERRORS:
             return None
 
     def collect(self, status: CaptureStatus, *, stopped: bool = False) -> list[DiagnosticRecord]:
-        records: list[DiagnosticRecord] = []
+        details_records: list[DiagnosticRecord] = []
         details, dropped = self._capture.drain_failure_details()
         for item in details:
             try:
@@ -79,18 +82,28 @@ class _CaptureDiagnostics:
                 if event not in (Event.PROXY_NETWORK_FAILED, Event.TLS_VERIFICATION_FAILED):
                     continue
                 detail = DiagnosticDetail(item["code"], item["stage"], item["host"], item["reason"])
-                records.append(self._new_record(event, detail=detail))
+                details_records.append(self._new_record(event, detail=detail))
             except (KeyError, TypeError, ValueError):
-                continue
-        if dropped:
-            records.append(self._new_record(Event.DIAGNOSTIC_DETAILS_DROPPED, count=dropped))
+                dropped += 1
+        counters: list[DiagnosticRecord] = []
         for event, total in capture_event_counts(status):
             if event in (Event.PROXY_NETWORK_FAILED, Event.TLS_VERIFICATION_FAILED):
                 continue
             recorded = self._counts.get(event, 0)
             if total > recorded:
-                records.append(self._new_record(event, total - recorded))
+                counters.append(self._new_record(event, total - recorded))
                 self._counts[event] = total
+        if stopped:
+            without_summary = _FINAL_DIAGNOSTIC_LIMIT - len(counters) - 1
+            if dropped or len(details_records) > without_summary:
+                detail_limit = without_summary - 1
+                omitted = max(0, len(details_records) - detail_limit)
+                dropped += omitted
+                details_records = details_records[-detail_limit:] if detail_limit else []
+        records = details_records
+        if dropped:
+            records.append(self._new_record(Event.DIAGNOSTIC_DETAILS_DROPPED, count=dropped))
+        records.extend(counters)
         if stopped:
             records.append(self._new_record(Event.CAPTURE_STOPPED))
         return records
@@ -128,7 +141,7 @@ def _status(state: CaptureStatus, addresses: tuple[str, ...], *, stopped: bool =
     status = {
         "state": "stopped" if stopped else "running", "address": addresses[0],
         "saved": state.saved, "skipped": state.skipped, "failed": state.failed,
-        "writerFailed": state.writer_failed,
+        "writerFailed": state.writer_failed, "diagnosticDrops": state.diagnostic_drops,
     }
     if len(addresses) > 1:
         status["addresses"] = addresses

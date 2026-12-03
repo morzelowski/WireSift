@@ -141,7 +141,8 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
         client.listeners = (HttpListenerConfig(bind_host="0.0.0.0", same_device_bind=True),)
         client.bound_addresses = ("0.0.0.0:43124",)
         client.exchange.return_value = {"ok": True, "capture": {
-            "state": "running", "address": "0.0.0.0:43124", "saved": 0, "skipped": 0, "failed": 0, "writerFailed": False,
+            "state": "running", "address": "0.0.0.0:43124", "saved": 0, "skipped": 0, "failed": 0,
+            "writerFailed": False, "diagnosticDrops": 0,
         }}
         active._browser.open.return_value = None
         self.assertEqual(active._open_browser(client, _SELECTION, 0), ({"ok": True}, True))
@@ -158,7 +159,8 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
         client.listeners = (HttpListenerConfig(bind_host="0.0.0.0", same_device_bind=True),)
         client.bound_addresses = ("0.0.0.0:43124",)
         client.exchange.return_value = {"ok": True, "capture": {
-            "state": "running", "address": "0.0.0.0:43124", "saved": 0, "skipped": 0, "failed": 0, "writerFailed": False,
+            "state": "running", "address": "0.0.0.0:43124", "saved": 0, "skipped": 0, "failed": 0,
+            "writerFailed": False, "diagnosticDrops": 0,
         }}
         active._browser.open.return_value = None
         self.assertEqual(active._open_browser(client, _SELECTION, 0), ({"ok": True}, True))
@@ -439,7 +441,7 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
         window = self._dispatch({"action": "captureStop"})
         window._complete = Mock()
         capture = {"state": "stopped", "address": "127.0.0.1:8080", "saved": 1, "skipped": 0, "failed": 0,
-                   "writerFailed": False}
+                   "writerFailed": False, "diagnosticDrops": 0}
         reply = {"ok": True, "capture": capture, "_projectStamp": "settled-stamp"}
         self.assertFalse(window._capture_ready(window._pending, _SELECTION, window._capture, Mock(result=lambda: (reply, False))))
         self.assertIsNone(window._capture)
@@ -481,7 +483,8 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
     def test_capture_reads_the_saved_inspection_switch_before_opening_a_browser(self):
         client = Mock(spec=CaptureClient, alive=True, listeners=(HttpListenerConfig(),), bound_addresses=())
         reply = {"ok": True, "capture": {"state": "running", "address": "127.0.0.1:49152",
-                                         "saved": 0, "skipped": 0, "failed": 0, "writerFailed": False}}
+                                         "saved": 0, "skipped": 0, "failed": 0, "writerFailed": False,
+                                         "diagnosticDrops": 0}}
         client.exchange.return_value = reply
         saved = json.dumps({"version": 1, "listeners": [{"bindHost": "127.0.0.1", "port": 0}],
                             "autoStart": False, "network": {"dnsPreference": "system", "upstream": None,
@@ -498,7 +501,7 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
         configs = (HttpListenerConfig(), HttpListenerConfig(port=8081, bind_host="::1"))
         addresses = ["127.0.0.1:49152", "[::1]:8081"]
         capture = {"state": "running", "address": addresses[0], "addresses": addresses, "saved": 1,
-                   "skipped": 0, "failed": 0, "writerFailed": False}
+                   "skipped": 0, "failed": 0, "writerFailed": False, "diagnosticDrops": 0}
         reply = {"ok": True, "capture": capture}
         client = Mock(spec=CaptureClient, alive=True, listeners=configs, bound_addresses=())
         client.exchange.return_value = reply
@@ -515,6 +518,10 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
 
         for malformed in (
             {key: value for key, value in capture.items() if key != "addresses"},
+            {key: value for key, value in capture.items() if key != "diagnosticDrops"},
+            {**capture, "diagnosticDrops": -1},
+            {**capture, "diagnosticDrops": True},
+            {**capture, "diagnosticDrops": 2**53},
             {**capture, "addresses": addresses[::-1], "address": addresses[1]},
             {**capture, "addresses": [addresses[0], "[::1]:8082"]},
             {**capture, "addresses": [addresses[0], addresses[0]]},

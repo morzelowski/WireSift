@@ -84,12 +84,14 @@ struct DesktopCaptureStatus: Sendable {
     let skipped: Int
     let failed: Int
     let writerFailed: Bool
+    let diagnosticDrops: Int
 
-    static let idle = Self(state: "stopped", address: "", addresses: nil, saved: 0, skipped: 0, failed: 0, writerFailed: false)
+    static let idle = Self(state: "stopped", address: "", addresses: nil, saved: 0, skipped: 0, failed: 0,
+                           writerFailed: false, diagnosticDrops: 0)
 
     var bridgeFields: [String: Any] {
         var fields: [String: Any] = ["state": state, "address": address, "saved": saved, "skipped": skipped,
-                                     "failed": failed, "writerFailed": writerFailed]
+                                     "failed": failed, "writerFailed": writerFailed, "diagnosticDrops": diagnosticDrops]
         if let addresses { fields["addresses"] = addresses }
         return fields
     }
@@ -97,6 +99,7 @@ struct DesktopCaptureStatus: Sendable {
     func isValid(for listeners: [DesktopCaptureListener], running: Bool) -> Bool {
         let safeCount = 0...9_007_199_254_740_991
         guard safeCount.contains(saved), safeCount.contains(skipped), safeCount.contains(failed),
+              safeCount.contains(diagnosticDrops),
               let first = listeners.first else { return false }
         if listeners.count == 1 {
             return addresses == nil && ((!running && address.isEmpty) || first.endpoint(address) != nil)
@@ -109,7 +112,7 @@ struct DesktopCaptureStatus: Sendable {
 
 extension DesktopCaptureStatus: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case state, address, addresses, saved, skipped, failed, writerFailed
+        case state, address, addresses, saved, skipped, failed, writerFailed, diagnosticDrops
     }
 
     init(from decoder: Decoder) throws {
@@ -121,6 +124,7 @@ extension DesktopCaptureStatus: Decodable {
         skipped = try fields.decode(Int.self, forKey: .skipped)
         failed = try fields.decode(Int.self, forKey: .failed)
         writerFailed = try fields.decode(Bool.self, forKey: .writerFailed)
+        diagnosticDrops = try fields.decode(Int.self, forKey: .diagnosticDrops)
     }
 }
 

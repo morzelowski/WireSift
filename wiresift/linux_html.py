@@ -781,7 +781,8 @@ def _run_project(
 
 
 def _stopped_capture() -> dict:
-    return {"state": "stopped", "address": "", "saved": 0, "skipped": 0, "failed": 0, "writerFailed": False}
+    return {"state": "stopped", "address": "", "saved": 0, "skipped": 0, "failed": 0,
+            "writerFailed": False, "diagnosticDrops": 0}
 
 
 def _matches_listener(address: object, listener: HttpListenerConfig) -> bool:
@@ -810,7 +811,7 @@ def _verify_capture(
             return _failure("capture_unconfirmed")
         return _failure(code if isinstance(code, str) and code in allowed else "capture_unconfirmed")
     capture = result.get("capture")
-    keys = {"state", "address", "saved", "skipped", "failed", "writerFailed"}
+    keys = {"state", "address", "saved", "skipped", "failed", "writerFailed", "diagnosticDrops"}
     if len(listeners) > 1:
         keys.add("addresses")
     if not listeners or not isinstance(capture, dict) or capture.keys() != keys:
@@ -823,7 +824,8 @@ def _verify_capture(
             or not all(_matches_listener(endpoint, listener) for endpoint, listener in zip(addresses, listeners, strict=True))
             or len(set(addresses)) != len(listeners) or (bound_addresses and tuple(addresses) != bound_addresses)):
         return _failure("capture_unconfirmed")
-    if any(type(capture[key]) is not int or not 0 <= capture[key] <= 2**53 - 1 for key in ("saved", "skipped", "failed")):
+    if any(type(capture[key]) is not int or not 0 <= capture[key] <= 2**53 - 1
+           for key in ("saved", "skipped", "failed", "diagnosticDrops")):
         return _failure("capture_unconfirmed")
     if (action == "captureStart" and state != "running") or (action == "captureStop" and state != "stopped"):
         return _failure("capture_unconfirmed")

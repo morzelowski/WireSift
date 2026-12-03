@@ -51,7 +51,8 @@ internal sealed class DesktopCaptureProcess(IReadOnlyList<CaptureListener> liste
 
     internal static JsonObject IdleStatus() => new()
     {
-        ["state"] = "stopped", ["address"] = "", ["saved"] = 0, ["skipped"] = 0, ["failed"] = 0, ["writerFailed"] = false,
+        ["state"] = "stopped", ["address"] = "", ["saved"] = 0, ["skipped"] = 0, ["failed"] = 0,
+        ["writerFailed"] = false, ["diagnosticDrops"] = 0,
     };
 
     internal static JsonObject StatusResponse(JsonObject status) => new()
@@ -211,9 +212,10 @@ internal sealed class DesktopCaptureProcess(IReadOnlyList<CaptureListener> liste
     private string[]? ValidatedAddresses(JsonObject status, bool stopped)
     {
         bool multiple = listeners.Count > 1;
-        if (status.Count != (multiple ? 7 : 6) ||
+        if (status.Count != (multiple ? 8 : 7) ||
             ProjectBridge.String(status["state"]) != (stopped ? "stopped" : "running") ||
             !ValidCount(status["saved"]) || !ValidCount(status["skipped"]) || !ValidCount(status["failed"]) ||
+            !ValidCount(status["diagnosticDrops"]) ||
             status["writerFailed"] is not JsonValue failure || !failure.TryGetValue<bool>(out _) ||
             ProjectBridge.String(status["address"]) is not { Length: <= MaximumAddressLength } address)
             return null;
