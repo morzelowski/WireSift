@@ -2109,6 +2109,13 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
                 return failure("project_read_failed")
             }
             return reply
+        case let .startFailed(error, stamp):
+            capture = nil
+            captureStatus = .idle
+            captureCAFingerprint = nil
+            project = SelectedProject(url: currentProject.url, stamp: stamp, passphrase: currentProject.passphrase)
+            browser.stop()
+            return failure(error)
         case let .failure(error, alive):
             if !alive { capture = nil; captureCAFingerprint = nil }
             if error == "project_changed" || error == "capture_unconfirmed" {

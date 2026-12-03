@@ -17,7 +17,7 @@ from wiresift.capture import HttpListenerConfig
 from wiresift.html_preferences import load_preferences
 from wiresift.linux_browser import DesktopBrowser
 from wiresift.linux_capture import CaptureClient
-from wiresift.linux_html import DesktopWindow, _PAGE_URI, _Selection, _parse_request, _run_capture, _run_project, _valid_diagnostics_reply
+from wiresift.linux_html import DesktopWindow, _PAGE_URI, _Selection, _parse_request, _run_capture, _run_project, _valid_diagnostics_reply, _verify_capture
 from wiresift.listener_settings import DEFAULT_LISTENER_SETTINGS, LISTENER_SETTINGS_BYTES
 from wiresift.project import Project, closed_project_signature
 from wiresift.resource_report import resource_report_receipt
@@ -445,6 +445,19 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
         self.assertIsNone(window._capture)
         self.assertEqual(window._selected, _Selection(_SELECTION.path, "settled-stamp", _SELECTION.passphrase))
         window._complete.assert_called_once_with({"ok": True, "capture": capture})
+
+    def test_failed_listener_refreshes_selected_project_for_retry(self):
+        reply = {"ok": False, "error": "capture_start_failed", "_projectStamp": "after-bind-failure"}
+        self.assertEqual(_verify_capture(reply, "captureStart", (), ()), reply)
+        self.assertEqual(_verify_capture({**reply, "path": "/other.wiresift"}, "captureStart", (), ()),
+                         {"ok": False, "error": "capture_unconfirmed"})
+        window = self._dispatch(_GROUP_START, running=False)
+        window._capture = Mock(spec=CaptureClient)
+        window._complete = Mock()
+        self.assertFalse(window._capture_ready(window._pending, _SELECTION, window._capture,
+                                               Mock(result=lambda: (reply, False))))
+        self.assertEqual(window._selected.stamp, "after-bind-failure")
+        window._complete.assert_called_once_with({"ok": False, "error": "capture_start_failed"})
 
     def test_listener_group_starts_only_from_a_bounded_numeric_request(self):
         accepted = self._dispatch(_GROUP_START, running=False)

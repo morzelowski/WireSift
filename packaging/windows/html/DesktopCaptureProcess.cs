@@ -142,7 +142,12 @@ internal sealed class DesktopCaptureProcess(IReadOnlyList<CaptureListener> liste
                 (action == "captureStart" && code is ("capture_unavailable" or "capture_start_failed" or "project_busy" or
                     "project_changed" or "unlock_failed" or "encryption_unavailable" or "invalid_request")))
             {
-                return Failure((await CloseAsync().ConfigureAwait(false)).Orderly ? code! : "capture_unconfirmed");
+                var settled = await CloseAsync().ConfigureAwait(false);
+                if (!settled.Orderly) return Failure("capture_unconfirmed");
+                if (action == "captureStart" && code == "capture_start_failed" &&
+                    reply.Count == 3 && ProjectBridge.String(reply["_projectStamp"]) is { Length: > 0 and <= 160 } stamp)
+                    return new CaptureResult(ProjectBridge.Failure(code), stamp);
+                return Failure(code!);
             }
             return await UnconfirmedAsync().ConfigureAwait(false);
         }

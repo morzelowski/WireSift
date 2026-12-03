@@ -23,12 +23,12 @@ from tests.test_project import EXCHANGE
 from wiresift import desktop_capture
 from wiresift.desktop_project import read_project, save_workbench_project
 from wiresift.capture import HTTP_LISTENER_LIMIT, CaptureSession, CaptureStatus, HttpListenerConfig
-from wiresift.diagnostics import Event
+from wiresift.diagnostics import DiagnosticDetail, DiagnosticRecord, Event
 from wiresift.listener_settings import NetworkSettings, UpstreamRule
 from wiresift.native_proxy import NativeProxyUnavailable
 from wiresift.project import (
-    PROJECT_ERRORS, Project, ProjectBusyError, ProjectChangedError, closed_project_signature,
-    save_closed_listener_settings, save_closed_scope,
+    PROJECT_ERRORS, Project, ProjectBusyError, ProjectChangedError, ProjectFormatError, closed_project_signature,
+    save_closed_diagnostic, save_closed_listener_settings, save_closed_scope,
 )
 from wiresift.project_cipher import ProjectEncryptionUnavailable, require_sqlcipher
 
@@ -112,12 +112,63 @@ class DesktopCaptureTest(TestCase):
             with closing(Project(path)):
                 pass
             diagnostics = desktop_capture._CaptureDiagnostics(Mock())
-            diagnostics.record_bind_failure(path, None, OSError(errno.EADDRINUSE, "synthetic bind failure"))
+            stamp = diagnostics.record_bind_failure(path, None, OSError(errno.EADDRINUSE, "synthetic bind failure"),
+                                                    closed_project_signature(path))
             with closing(Project(path, create=False, read_only=True)) as project:
                 [record] = project.recent_diagnostics()
             self.assertEqual(record.event, Event.PROXY_BIND_FAILED)
             self.assertEqual(record.detail.reason, "address_in_use")
+            self.assertEqual(stamp, _stamp(path))
             self.assertFalse(self.diagnostic_path.exists())
+
+    def test_closed_diagnostic_rejects_replaced_project_without_writing(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "approved.wiresift"
+            replacement = path.with_name("replacement.wiresift")
+            for candidate in (path, replacement):
+                with closing(Project(candidate)):
+                    pass
+            original = closed_project_signature(path)
+            replacement.replace(path)
+            record = DiagnosticRecord("2026-12-03T08:15:00.000Z", Event.PROXY_BIND_FAILED,
+                                      detail=DiagnosticDetail(reason="bind_failed"))
+            with self.assertRaises(ProjectChangedError):
+                save_closed_diagnostic(path, record, approved_signature=original)
+            with closing(Project(path, create=False, read_only=True)) as project:
+                self.assertEqual(project.recent_diagnostics(), [])
+
+    def test_capture_diagnostic_rechecks_project_identity_before_commit(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "approved.wiresift"
+            with closing(Project(path)):
+                pass
+            original = closed_project_signature(path)
+            record = DiagnosticRecord("2026-12-03T08:15:00.000Z", Event.PROXY_NETWORK_FAILED,
+                                      detail=DiagnosticDetail(reason="client_disconnected"))
+            with closing(Project(path, create=False, capture_signature=original)) as writer:
+                changed = (original[0], original[1] + 1, *original[2:])
+                with patch("wiresift.project._project_signature", side_effect=[original, changed]):
+                    with self.assertRaises(ProjectChangedError):
+                        writer.append_diagnostic(record)
+                self.assertEqual(writer.recent_diagnostics(), [])
+                writer.settle_capture()
+
+    def test_diagnostic_trigger_rejects_capture_before_listener_bind(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "approved.wiresift"
+            with closing(Project(path)) as project:
+                project._db.execute("""
+                    CREATE TRIGGER injected_diagnostic AFTER INSERT ON diagnostic_events
+                    BEGIN SELECT 1; END
+                """)
+            signature = closed_project_signature(path)
+            session = CaptureSession(path, None, project_signature=signature)
+            with patch("wiresift.proxy.Proxy.start") as bind:
+                with self.assertRaises(ProjectFormatError):
+                    session.start()
+            bind.assert_not_called()
+            self.assertEqual(session.ports, ())
+            self.assertEqual(closed_project_signature(path), signature)
 
     def test_live_snapshot_history_scroll_and_resources(self):
         with TemporaryDirectory() as folder:
@@ -325,14 +376,19 @@ class DesktopCaptureTest(TestCase):
             with closing(Project(path, create=False, read_only=True)) as project:
                 self.assertEqual(len(project.history()), 0)
 
-    def _reject(self, path: Path, stamp: str, host: str, error: str, *, port=0, **fields):
+    def _reject(self, path: Path, stamp: str, host: str, error: str, *, port=0, expect_stamp=False, **fields):
         frame = {"action": "captureStart", "bindHost": host, "port": port,
                  "_projectPath": str(path), "_projectStamp": stamp, **fields}
         result = subprocess.run(
             self.helper, input=json.dumps(frame).encode() + b"\n", capture_output=True, timeout=12, check=True,
         )
-        self.assertEqual(json.loads(result.stdout), {"ok": False, "error": error})
+        expected = {"ok": False, "error": error}
+        if expect_stamp:
+            expected["_projectStamp"] = _stamp(path)
+        reply = json.loads(result.stdout)
+        self.assertEqual(reply, expected)
         self.assertEqual(result.stderr, b"")
+        return reply
 
     @skipUnless(Listener is not None, "Requires the native Rust capture runtime")
     def test_listener_bind_failure_records_only_the_typed_diagnostic(self):
@@ -343,12 +399,44 @@ class DesktopCaptureTest(TestCase):
             listener.bind(("127.0.0.1", 0))
             listener.listen()
             port = listener.getsockname()[1]
-            self._reject(path, _stamp(path), "127.0.0.1", "capture_start_failed", port=port)
+            failed = self._reject(path, _stamp(path), "127.0.0.1", "capture_start_failed", port=port,
+                                  expect_stamp=True)
             with closing(Project(path, create=False, read_only=True)) as project:
                 [diagnostic] = project.recent_diagnostics()
             self.assertEqual(diagnostic.event, Event.PROXY_BIND_FAILED)
             self.assertEqual(str(UUID(diagnostic.session)), diagnostic.session)
             self.assertEqual(diagnostic.detail.stage, "listener_bind")
+            self.assertFalse(self.diagnostic_path.exists())
+            listener.close()
+            with subprocess.Popen(self.helper, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as child:
+                started = _exchange(child, {
+                    "action": "captureStart", "bindHost": "127.0.0.1", "port": port,
+                    "_projectPath": str(path), "_projectStamp": failed["_projectStamp"],
+                })
+                self.assertTrue(started["ok"], started)
+                self.assertEqual(_exchange(child, {"action": "captureStop"})["ok"], True)
+
+    @skipUnless(Listener is not None, "Requires the native Rust capture runtime")
+    def test_encrypted_occupied_listener_records_failure_without_exposing_password(self):
+        try:
+            require_sqlcipher()
+        except ProjectEncryptionUnavailable as error:
+            self.skipTest(str(error))
+        with TemporaryDirectory() as folder, socket.socket() as listener:
+            path = Path(folder).resolve() / "approved.wiresiftx"
+            password = "synthetic private diagnostics passphrase"
+            with closing(Project(path, password=password)):
+                pass
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            self._reject(path, _stamp(path), "127.0.0.1", "capture_start_failed",
+                         port=listener.getsockname()[1], _passphrase=password, expect_stamp=True)
+            with closing(Project(path, create=False, read_only=True, password=password)) as project:
+                [diagnostic] = project.recent_diagnostics()
+            self.assertEqual(diagnostic.event, Event.PROXY_BIND_FAILED)
+            self.assertEqual(diagnostic.detail.stage, "listener_bind")
+            self.assertNotIn(password.encode(), path.read_bytes())
             self.assertFalse(self.diagnostic_path.exists())
 
     @skipUnless(Listener is not None, "Requires the native Rust capture runtime")

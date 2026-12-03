@@ -21,7 +21,7 @@ from .listener_settings import HTTP_LISTENER_LIMIT, listener_endpoints, listener
 from .native_proxy import NativeProxyUnavailable
 from .project import (
     ENCRYPTED_PROJECT_SUFFIX, PROJECT_ERRORS, Project, ProjectBusyError, ProjectChangedError,
-    ProjectEncryptionUnavailable, ProjectUnlockError, closed_project_signature,
+    ProjectEncryptionUnavailable, ProjectUnlockError, closed_project_signature, save_closed_diagnostic,
 )
 
 _FRAME_LIMIT = 8192
@@ -44,7 +44,10 @@ class _CaptureDiagnostics:
         except (OSError, ValueError):
             pass
 
-    def record_bind_failure(self, path: Path, password: str | None, error: OSError) -> None:
+    def record_bind_failure(
+        self, path: Path, password: str | None, error: OSError,
+        approved_signature: tuple[int, int, int, int, int],
+    ) -> str | None:
         # A listener may fail before the project writer accepts any queued events.
         underlying = error.__cause__ if isinstance(error.__cause__, OSError) else error
         reason = {
@@ -53,14 +56,17 @@ class _CaptureDiagnostics:
             errno.EACCES: "permission_denied",
         }.get(underlying.errno, "bind_failed")
         try:
-            with closing(Project(path, create=False, password=password)) as project:
-                project.append_diagnostic(DiagnosticRecord(
+            settled = save_closed_diagnostic(
+                path,
+                DiagnosticRecord(
                     _utc_text(datetime.now(timezone.utc)), Event.PROXY_BIND_FAILED,
                     self._session, detail=DiagnosticDetail(
                         code="proxy_bind_failed", stage="listener_bind", reason=reason),
-                ))
+                ), approved_signature=approved_signature, password=password,
+            )
+            return ":".join(map(str, settled))
         except PROJECT_ERRORS:
-            pass
+            return None
 
     def observe(self, status: CaptureStatus, *, stopped: bool = False) -> None:
         details, dropped = self._capture.drain_failure_details()
@@ -193,7 +199,6 @@ def main() -> None:
             http_engine="rust", password=password, project_signature=signature, same_device_bind=True,
             desktop_proxy=True, network=network, ca_directory=ca_path,
         )
-        del password
         diagnostics = _CaptureDiagnostics(session)
         try:
             session.start()
@@ -201,10 +206,18 @@ def main() -> None:
             raise
         except PROJECT_ERRORS as error:
             status = session.status
-            diagnostics.observe(status)
             if isinstance(error, OSError) and not status.writer_failed:
-                diagnostics.record_bind_failure(path, password, error)
+                deadline = monotonic() + _STOP_TIMEOUT
+                while not session.stopped and monotonic() < deadline:
+                    sleep(0.02)
+                if session.stopped:
+                    stamp = diagnostics.record_bind_failure(path, password, error, signature)
+                    if stamp is not None:
+                        _reply(ok=False, error="capture_start_failed", _projectStamp=stamp)
+                        return
             raise
+        finally:
+            password = None
         started = True
         diagnostics.record(Event.PROXY_STARTED)
         addresses = tuple(

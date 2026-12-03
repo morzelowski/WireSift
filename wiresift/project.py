@@ -314,9 +314,10 @@ class Project:
                     _validate_stored_table(self._db, "exchanges", "id", _EXCHANGE_COLUMN_NAMES)
                     _validate_stored_table(self._db, "exchange_annotations", "exchange_id", ("note", "bookmarked"))
                     if self._db.execute(
-                        "SELECT 1 FROM main.sqlite_schema WHERE type = 'trigger' AND tbl_name = 'exchanges' LIMIT 1"
+                        """SELECT 1 FROM main.sqlite_schema WHERE type = 'trigger'
+                           AND lower(tbl_name) IN ('exchanges', 'diagnostic_events') LIMIT 1"""
                     ).fetchone() is not None:
-                        raise ProjectFormatError("The capture table must not contain triggers")
+                        raise ProjectFormatError("Capture tables must not contain triggers")
                     self._db.rollback()
                 elif created:
                     self._initialize()
@@ -544,21 +545,12 @@ class Project:
         """Append one bounded event to this project's own rolling diagnostics."""
         if type(record) is not DiagnosticRecord:
             raise ValueError("Invalid diagnostics record")
-        detail = record.detail
         with self._db:
-            self._db.execute(
-                """INSERT INTO diagnostic_events
-                   (time_utc, event, session, count, code, stage, host, reason)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (record.time_utc, record.event.value, record.session, record.count,
-                 detail.code if detail else None, detail.stage if detail else None,
-                 detail.host if detail else None, detail.reason if detail else None),
-            )
-            self._db.execute("""
-                DELETE FROM diagnostic_events WHERE id <= (
-                    SELECT id FROM diagnostic_events ORDER BY id DESC LIMIT 1 OFFSET ?
-                )
-            """, (MAX_EVENTS,))
+            if self._capture_target is not None:
+                self._capture_identity()
+            _insert_diagnostic(self._db, record)
+            if self._capture_target is not None:
+                self._capture_identity()
 
     def recent_diagnostics(self, *, limit: int = MAX_EVENTS) -> list[DiagnosticRecord]:
         if type(limit) is not int or not 1 <= limit <= MAX_EVENTS:
@@ -2042,6 +2034,48 @@ def _save_closed_snapshot(
     return _save_closed_project(
         path.resolve(strict=True), expected_stamp, password, store,
         length_limit=max(_PREVIEW_LENGTH_LIMIT, max_bytes + 4096), unconfirmed=unconfirmed,
+    )
+
+
+def _insert_diagnostic(db, record: DiagnosticRecord) -> None:
+    detail = record.detail
+    db.execute(
+        """INSERT INTO diagnostic_events
+           (time_utc, event, session, count, code, stage, host, reason)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (record.time_utc, record.event.value, record.session, record.count,
+         detail.code if detail else None, detail.stage if detail else None,
+         detail.host if detail else None, detail.reason if detail else None),
+    )
+    db.execute("""
+        DELETE FROM diagnostic_events WHERE id <= (
+            SELECT id FROM diagnostic_events ORDER BY id DESC LIMIT 1 OFFSET ?
+        )
+    """, (MAX_EVENTS,))
+
+
+def save_closed_diagnostic(
+    path: Path, record: DiagnosticRecord, *, approved_signature: tuple[int, int, int, int, int],
+    password: str | None = None,
+) -> tuple[int, int, int, int, int]:
+    """Append a startup failure only to the same approved, closed project revision."""
+    if type(record) is not DiagnosticRecord:
+        raise ValueError("Invalid diagnostics record")
+    if (type(approved_signature) is not tuple or len(approved_signature) != 5 or
+            any(type(value) is not int or value < 0 for value in approved_signature)):
+        raise ValueError("Invalid approved project signature")
+    def store(db, _encrypted: bool) -> None:
+        if db.execute(
+            """SELECT 1 FROM main.sqlite_schema WHERE type = 'trigger'
+               AND lower(tbl_name) = 'diagnostic_events' LIMIT 1"""
+        ).fetchone() is not None:
+            raise ProjectFormatError("The diagnostics table must not contain triggers")
+        _insert_diagnostic(db, record)
+
+    return _save_closed_project(
+        path.resolve(strict=True), ":".join(map(str, approved_signature)), password,
+        store,
+        length_limit=_PREVIEW_LENGTH_LIMIT, unconfirmed=OSError,
     )
 
 

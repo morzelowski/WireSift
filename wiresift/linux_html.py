@@ -802,6 +802,12 @@ def _verify_capture(
     if not result["ok"]:
         code = result.get("error")
         allowed = _CAPTURE_ERRORS if action == "captureStart" else {"capture_stop_failed", "project_changed"}
+        if (action == "captureStart" and code == "capture_start_failed"
+                and result.keys() == {"ok", "error", "_projectStamp"}
+                and isinstance(stamp := result["_projectStamp"], str) and 1 <= len(stamp) <= 160):
+            return {"ok": False, "error": code, "_projectStamp": stamp}
+        if result.keys() != {"ok", "error"}:
+            return _failure("capture_unconfirmed")
         return _failure(code if isinstance(code, str) and code in allowed else "capture_unconfirmed")
     capture = result.get("capture")
     keys = {"state", "address", "saved", "skipped", "failed", "writerFailed"}
@@ -1948,7 +1954,8 @@ class DesktopWindow:
         stamp = result.pop("_projectStamp", None)
         if stamp is not None and selection is not None:
             self._set_selection(_Selection(selection.path, stamp, selection.passphrase))
-            self._settled_capture = result["capture"]
+            if "capture" in result:
+                self._settled_capture = result["capture"]
         if request.action == "browserOpen" and not result["ok"] and result.get("error") not in _BROWSER_ERRORS:
             result = _failure("browser_requires_capture")
         self._complete(result)

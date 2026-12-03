@@ -150,6 +150,7 @@ final class DesktopCaptureProcess: @unchecked Sendable {
         case running(DesktopCaptureStatus)
         case stopped(DesktopCaptureStatus, stamp: String)
         case projectRead(Data)
+        case startFailed(String, stamp: String)
         case failure(String, alive: Bool)
     }
 
@@ -287,7 +288,13 @@ final class DesktopCaptureProcess: @unchecked Sendable {
                 }
                 if action == .captureStart, let error = reply.error, Self.startupErrors.contains(error) {
                     let ended = finish()
-                    if ended.orderly { return .failure(error, alive: false) }
+                    if ended.orderly {
+                        if error == "capture_start_failed", let stamp = reply._projectStamp,
+                           !stamp.isEmpty, stamp.utf8.count <= 160 {
+                            return .startFailed(error, stamp: stamp)
+                        }
+                        return .failure(error, alive: false)
+                    }
                     return .failure("capture_unconfirmed", alive: ended.alive)
                 }
                 return uncertain()
