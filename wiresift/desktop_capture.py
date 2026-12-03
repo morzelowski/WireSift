@@ -12,8 +12,8 @@ from uuid import uuid4
 from .ca_store import ca_directory, ensure_ca
 from .capture import CaptureSession, CaptureStatus, HttpListenerConfig
 from .desktop_project import (
-    _history, _history_request, _history_selectors, _id, _passphrase, _reply_frame, _resources, _scope_only,
-    _selected_exchange,
+    _history, _history_request, _history_selectors, _id, _message_chunk, _message_head, _passphrase,
+    _reply_frame, _resources, _scope_only, _selected_exchange,
 )
 from .diagnostics import DiagnosticLog, Event, capture_event_counts, diagnostics_path
 from .listener_settings import HTTP_LISTENER_LIMIT, listener_endpoints, listener_network_settings
@@ -220,18 +220,31 @@ def main() -> None:
 def _read_capture_project(session: CaptureSession, path: Path, command: dict) -> dict:
     try:
         if command["action"] == "history" and command.keys() <= {
-            "action", "query", "before", "scopeOnly", "statusClass", "bookmarkedOnly", "source",
+            "action", "query", "before", "after", "through", "scopeOnly", "statusClass", "bookmarkedOnly", "source",
         }:
-            query, before = _history_request(command)
+            query, before, after, through = _history_request(command)
             status_class, bookmarked_only, source = _history_selectors(command)
             operation = partial(
-                _history, path=path, query=query, before=before, scope_only=_scope_only(command),
+                _history, path=path, query=query, before=before, after=after, through=through,
+                scope_only=_scope_only(command),
                 status_class=status_class, bookmarked_only=bookmarked_only, source=source,
             )
         elif command["action"] == "message" and command.keys() == {"action", "id"}:
             operation = partial(_selected_exchange, exchange_id=_id(command["id"]))
+        elif command["action"] == "messageHead" and command.keys() == {"action", "id", "side"}:
+            side = command["side"]
+            if side not in ("request", "response"):
+                raise ValueError("Invalid message side")
+            operation = partial(_message_head, exchange_id=_id(command["id"]), side=side)
+        elif command["action"] == "messageChunk" and command.keys() == {"action", "id", "side", "offset", "limit"}:
+            side, offset, limit = command["side"], command["offset"], command["limit"]
+            if (side not in ("request", "response") or type(offset) is not int or not 0 <= offset <= 2**53 - 1
+                    or type(limit) is not int or not 1 <= limit <= 32 * 1024):
+                raise ValueError("Invalid message chunk")
+            operation = partial(_message_chunk, exchange_id=_id(command["id"]), side=side,
+                                offset=offset, limit=limit)
         elif command["action"] == "resources" and command.keys() <= {"action", "before", "scopeOnly"}:
-            _, before = _history_request(command)
+            _, before, _, _ = _history_request(command)
             operation = partial(_resources, path=path, before=before, scope_only=_scope_only(command))
         elif command == {"action": "workbenchLoad"}:
             operation = lambda project: {"ok": True, "snapshot": project.workbench_snapshot()}
@@ -270,7 +283,7 @@ def _serve_running(session: CaptureSession, addresses: tuple[str, ...], path: Pa
             status = session.status
             diagnostics.observe(status)
             _reply(ok=True, capture=_status(status, addresses))
-        elif command.get("action") in ("history", "message", "resources", "workbenchLoad", "replayPrepare"):
+        elif command.get("action") in ("history", "message", "messageHead", "messageChunk", "resources", "workbenchLoad", "replayPrepare"):
             reply = _read_capture_project(session, path, command)
             _reply(**reply)
             if reply.get("error") == "project_changed":

@@ -10,6 +10,7 @@ import socket
 import ssl
 import threading
 import time
+from uuid import uuid4
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -19,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import TCPServer
 from urllib.parse import urlsplit
 
-from .model import Exchange, HttpClientSocket, TlsMetadata
+from .model import BodyChunk, Exchange, HttpClientSocket, TlsMetadata
 
 
 PREVIEW_LIMIT = 16 * 1024
@@ -300,12 +301,13 @@ class _Server(HTTPServer):
 
     def __init__(
         self, bind_host: str, port: int, origin: _Origin | None, tls_context: ssl.SSLContext | None,
-        on_exchange: Callable[[Exchange], None],
+        on_exchange: Callable[[Exchange | BodyChunk], None], record_bodies: bool = False,
     ):
         self.address_family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
         self.origin = origin
         self.tls_context = tls_context
         self.on_exchange = on_exchange
+        self.record_bodies = record_bodies
         self._lock = threading.Lock()
         self._wake_workers = threading.Condition(self._lock)
         self._workers: list[threading.Thread] = []
@@ -527,6 +529,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         response_started = False
         started_ns, start = time.time_ns(), time.perf_counter_ns()
+        capture_token = uuid4().hex if self.server.record_bodies else None
         upstream = None
         try:
             if self.request_version != "HTTP/1.1":
@@ -552,7 +555,7 @@ class _Handler(BaseHTTPRequestHandler):
                 upstream.putheader(name, value)
             upstream.putheader("Connection", "close")
             upstream.endheaders()
-            request_preview = self._send_request_body(upstream, length or 0)
+            request_preview = self._send_request_body(upstream, length or 0, capture_token)
 
             with upstream.getresponse() as response:
                 response_headers = self._response_headers(response)
@@ -566,21 +569,29 @@ class _Handler(BaseHTTPRequestHandler):
                     self.send_header("Transfer-Encoding", "chunked")
                 self.send_header("Connection", "close")
                 self.end_headers()
-                response_preview, response_size = self._send_response_body(response, use_chunked) if has_body else (b"", 0)
+                response_preview, response_size = self._send_response_body(response, use_chunked, capture_token) if has_body else (b"", 0)
+                recorded_response_headers = response_headers
+                if use_chunked:
+                    recorded_response_headers += (("Transfer-Encoding", "chunked"),)
+                recorded_response_headers += (("Connection", "close"),)
                 self.server.on_exchange(Exchange(
                     started_ns=started_ns,
                     duration_ns=time.perf_counter_ns() - start,
                     method=self.command,
                     url=f"{origin.scheme}://{origin.authority}{target}",
                     status=response.status,
-                    request_headers=request_headers,
-                    response_headers=response_headers,
+                    request_headers=request_headers + (("Connection", "close"),),
+                    response_headers=recorded_response_headers,
                     request_preview=request_preview,
                     response_preview=response_preview,
                     request_bytes=length or 0,
                     response_bytes=response_size,
                     tls=upstream.tls,
                     client_socket=self.server.client_socket(self.connection, self.client_address),
+                    capture_token=capture_token,
+                    request_first_line=f"{self.command} {target} {self.request_version}",
+                    response_first_line=f"{self.protocol_version} {response.status} "
+                                        f"{self.responses.get(response.status, ('', ''))[0]}",
                 ))
         except _Problem as error:
             self._report_problem(error.status, response_started)
@@ -604,7 +615,7 @@ class _Handler(BaseHTTPRequestHandler):
         except OSError:
             pass
 
-    def _send_request_body(self, upstream: HTTPConnection, length: int) -> bytes:
+    def _send_request_body(self, upstream: HTTPConnection, length: int, token: str | None) -> bytes:
         preview = bytearray()
         remaining = length
         while remaining:
@@ -615,6 +626,8 @@ class _Handler(BaseHTTPRequestHandler):
             if not chunk:
                 raise _Problem(HTTPStatus.BAD_REQUEST)
             upstream.send(chunk)
+            if token is not None:
+                self.server.on_exchange(BodyChunk(token, "request", length - remaining, chunk))
             preview.extend(chunk[:PREVIEW_LIMIT - len(preview)])
             remaining -= len(chunk)
         return bytes(preview)
@@ -637,7 +650,7 @@ class _Handler(BaseHTTPRequestHandler):
             headers += (("Content-Length", str(length)),)
         return headers
 
-    def _send_response_body(self, response: HTTPResponse, use_chunked: bool) -> tuple[bytes, int]:
+    def _send_response_body(self, response: HTTPResponse, use_chunked: bool, token: str | None) -> tuple[bytes, int]:
         preview = bytearray()
         size = 0
         expected = None if use_chunked else response.length
@@ -646,6 +659,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
             else:
                 self.wfile.write(chunk)
+            if token is not None:
+                self.server.on_exchange(BodyChunk(token, "response", size, chunk))
             preview.extend(chunk[:PREVIEW_LIMIT - len(preview)])
             size += len(chunk)
         if expected is not None and size != expected:
@@ -673,8 +688,9 @@ class Proxy:
     """
 
     def __init__(
-        self, origin: str | None, on_exchange: Callable[[Exchange], None], *, port: int = 0,
+        self, origin: str | None, on_exchange: Callable[[Exchange | BodyChunk], None], *, port: int = 0,
         ca_file: str | os.PathLike[str] | None = None, bind_host: str = DEFAULT_HTTP_BIND_HOST,
+        record_bodies: bool = False,
     ):
         self._bind_host = normalize_bind_host(bind_host)
         self._origin = _parse_listener_origin(origin, self._bind_host)
@@ -686,6 +702,7 @@ class Proxy:
         self._tls_context = _client_context(ca_file) if tls else None
         self._port = port
         self._record = on_exchange
+        self._record_bodies = record_bodies
         self._lifecycle = threading.Lock()
         self._final_counts = (0, 0, 0)
         self._server: _Server | None = None
@@ -709,7 +726,8 @@ class Proxy:
     def start(self) -> int:
         with self._lifecycle:
             if self._server is None:
-                server = _Server(self._bind_host, self._port, self._origin, self._tls_context, self._record)
+                server = _Server(self._bind_host, self._port, self._origin, self._tls_context,
+                                 self._record, self._record_bodies)
                 thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, name="WireSift HTTP listener")
                 try:
                     thread.start()

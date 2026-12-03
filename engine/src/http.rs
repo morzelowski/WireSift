@@ -1,7 +1,10 @@
 use std::io;
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::mpsc;
 use tokio::time::timeout;
+
+use crate::{BodyChunk, CaptureEvent};
 
 const HEADER_LIMIT: usize = 64 * 1024;
 const MAX_HEADERS: usize = 100;
@@ -55,6 +58,12 @@ pub(crate) enum HttpError {
 pub(crate) struct BodyCapture {
     pub(crate) preview: Vec<u8>,
     pub(crate) total: u64,
+}
+
+pub(crate) struct BodyRecorder<'a> {
+    pub(crate) sender: &'a mpsc::Sender<CaptureEvent>,
+    pub(crate) capture_id: u64,
+    pub(crate) direction: u8,
 }
 
 pub(crate) async fn read_request<R: AsyncBufRead + Unpin>(
@@ -152,12 +161,28 @@ pub(crate) async fn read_response<R: AsyncBufRead + Unpin>(
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn forward_body<R, W>(
     reader: &mut R,
     writer: &mut W,
     framing: Framing,
     idle: Duration,
     chunked_output: bool,
+) -> Result<BodyCapture, HttpError>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    forward_body_recorded(reader, writer, framing, idle, chunked_output, None).await
+}
+
+pub(crate) async fn forward_body_recorded<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    framing: Framing,
+    idle: Duration,
+    chunked_output: bool,
+    recorder: Option<BodyRecorder<'_>>,
 ) -> Result<BodyCapture, HttpError>
 where
     R: AsyncBufRead + Unpin,
@@ -174,10 +199,22 @@ where
                 idle,
                 chunked_output,
                 &mut capture,
+                &recorder,
             )
             .await?;
         }
-        Framing::Eof => stream(reader, writer, None, idle, chunked_output, &mut capture).await?,
+        Framing::Eof => {
+            stream(
+                reader,
+                writer,
+                None,
+                idle,
+                chunked_output,
+                &mut capture,
+                &recorder,
+            )
+            .await?
+        }
         Framing::Chunked => {
             let mut line = Vec::new();
             loop {
@@ -203,6 +240,7 @@ where
                     idle,
                     chunked_output,
                     &mut capture,
+                    &recorder,
                 )
                 .await?;
                 line.clear();
@@ -255,6 +293,7 @@ async fn stream<R, W>(
     idle: Duration,
     chunked_output: bool,
     capture: &mut BodyCapture,
+    recorder: &Option<BodyRecorder<'_>>,
 ) -> Result<(), HttpError>
 where
     R: AsyncBufRead + Unpin,
@@ -286,6 +325,16 @@ where
             .ok_or(HttpError::Invalid)?;
         let preview = count.min(PREVIEW_LIMIT - capture.preview.len());
         capture.preview.extend_from_slice(&available[..preview]);
+        if let Some(recorder) = recorder {
+            let chunk = BodyChunk {
+                capture_id: recorder.capture_id,
+                direction: recorder.direction,
+                offset: capture.total - count as u64,
+                data: available[..count].to_vec(),
+            };
+            // The bounded channel applies backpressure instead of silently clipping bodies.
+            let _ = recorder.sender.send(CaptureEvent::Chunk(chunk)).await;
+        }
         reader.consume(count);
         remaining = remaining.map(|length| length - count as u64);
     }

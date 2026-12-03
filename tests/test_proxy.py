@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler
 from unittest.mock import patch
 
 from tests.http_fixture import NumericHTTPServer
+from wiresift.model import BodyChunk, Exchange
 from wiresift.proxy import HEADER_LIMIT, PREVIEW_LIMIT, Proxy
 
 
@@ -118,6 +119,29 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual((exchange.request_bytes, exchange.response_bytes), (len(payload), len(payload)))
         self.assertEqual(exchange.request_preview, payload[:PREVIEW_LIMIT])
         self.assertEqual(exchange.response_preview, payload[:PREVIEW_LIMIT])
+
+    def test_recording_mode_emits_every_body_fragment_with_offsets(self):
+        self.proxy.stop()
+        events = queue.Queue()
+        recording = Proxy(self.origin_url, events.put_nowait, record_bodies=True)
+        self.addCleanup(recording.stop)
+        self.port = recording.start()
+        body = b"\x00\xffsynthetic" * 8000
+        status, _, response = self.request("POST", "/echo", body=body)
+        self.assertEqual((status, response), (200, body))
+        chunks = {"request": [], "response": []}
+        while True:
+            event = events.get(timeout=2)
+            if isinstance(event, Exchange):
+                self.assertIsNotNone(event.capture_token)
+                break
+            self.assertIsInstance(event, BodyChunk)
+            chunks[event.direction].append(event)
+        for direction in ("request", "response"):
+            self.assertEqual([chunk.offset for chunk in chunks[direction]],
+                             [sum(len(previous.data) for previous in chunks[direction][:index])
+                              for index in range(len(chunks[direction]))])
+            self.assertEqual(b"".join(chunk.data for chunk in chunks[direction]), body)
 
     def test_dechunks_response_and_retains_bodyless_head(self):
         status, headers, body = self.request("GET", "/chunked")

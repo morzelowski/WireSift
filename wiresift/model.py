@@ -46,6 +46,30 @@ class Exchange:
     response_bytes: int
     tls: TlsMetadata | None = None
     client_socket: HttpClientSocket | None = None
+    capture_token: str | None = None
+    request_first_line: str | None = None
+    response_first_line: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BodyChunk:
+    capture_token: str
+    direction: str
+    offset: int
+    data: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class HttpBodyChunk:
+    offset: int
+    data: bytes
+    available_bytes: int
+    total_bytes: int
+    complete: bool
+
+    @property
+    def next_offset(self) -> int:
+        return self.offset + len(self.data)
 
 
 @dataclass(frozen=True, slots=True)

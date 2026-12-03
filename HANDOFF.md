@@ -2,11 +2,21 @@
 
 ## Current checkpoint
 
+The bundled HTML desktop candidate 0.1.48 combines seamless HTTP history, full stored HTTP entity bodies for new Rust and Python captures, and a bounded Variants request run. History loads in 50-row slices and retains at most 200 rendered rows while scrolling in either direction. Schema v10 keeps 64 KiB body fragments inside SQLite or SQLCipher; the viewer reads 32 KiB at a time and identifies missing older or imported bytes. Variants runs at most 100 requests through the existing replay path with explicit cross-target approval, pause and cancel. Local source and bundled Chromium checks passed; installed macOS and Windows package evidence is tracked in [verification](docs/verification.md#seamless-http-history-and-complete-messages). Workbench and Variants still require a complete replacement for captured bodies above 4096 bytes; Variants results are session-only. An independent quality agent reviewed this integrated increment and the main agent resolved its findings before release.
+
+The preceding `main` checkpoint was `ab921b2` (0.1.47). It completed the three-platform CI and package workflows, including Windows MCP chooser smoke. The 0.1.48 macOS bundle passed its final native plain/encrypted project, full Hex view and capture smoke. Promotion requires the final staged review, exact branch CI and fast-forward main update.
+
+### Earlier prototype measurements
+
 The established Aqua Tk workspace reuses a completed HTTP history page on Enter when its filter, cursor and project revision still match. The keyboard regression exercises writes from both the app and a separate connection, a commit during the query and held capture arrivals. With capture stopped, ten warm keyword selections over a million rows measured 16.9 ms median from result to selection, down from 233.4 ms. During 100 synthetic requests per second, the keyword result still took 639.2 ms p95 and all 3,061 offered exchanges persisted. First-result latency remains above the candidate bar for unfiltered keywords. [Measurement](docs/benchmark-results.md#million-row-history-search-during-capture)
 
 The Ubuntu Rust/Tk release-profile soak at 0422d9a completed eight hours by the workload clock. It saved all 2,877,573 successful responses, with zero missing captures or duplicates. The driver missed 2,427 slots before sending, and six of 28,800 RSS samples were absent. This run passed RSS growth at −13.01 MiB. Full-run RSS acceptance remains unevaluated and strict completeness failed. [Eight-hour result](docs/benchmark-results.md#eight-hour-desktop-soak)
 
 ### Bundled HTML workspace
+
+Development build 0.1.48 adds the full message and seamless History workflow above, plus the first bounded request run in Variants. The Apple Silicon bundle passed the native project, full Hex view and capture smoke in ordinary and encrypted projects. Installed Linux and Windows interaction remains open. [Verification and limits](docs/verification.md#seamless-http-history-and-complete-messages)
+
+Development build 0.1.47 preserves Workbench replay while Proxy capture is active and corrects installed Windows MCP chooser automation. The exact branch and promoted main CI workflows passed on all supported hosts.
 
 Development build 0.1.46 extends the normal Proxy listener to public HTTP and end-to-end HTTPS tunnels. The browser uses the existing **Open browser** action. Apple Silicon probes loaded a public HTTPS page and preserved its certificate validation and HTTP/2 negotiation, recorded a public plaintext request alongside a local one, and stopped capture cleanly. Public routing uses the OS resolver. Upstream gateways and custom DNS settings remain separate. [Public browsing verification](docs/verification.md#public-websites-through-the-http-listener)
 

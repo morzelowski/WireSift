@@ -11,7 +11,8 @@ use pyo3::types::{PyBytes, PyList, PyTuple};
 use tokio::sync::mpsc;
 
 use crate::{
-    Capture, Counters, Exchange, Origin, ca::LocalCa, http::Header, tcp_stream, tls::ConfigError,
+    Capture, CaptureEvent, Counters, Exchange, Origin, ca::LocalCa, http::Header, tcp_stream,
+    tls::ConfigError,
 };
 
 const TCP_BRIDGE_PAYLOAD_LIMIT: usize = 16 * 1024 * 1024;
@@ -31,7 +32,7 @@ struct Listener {
     port: u16,
     counts: Arc<Counters>,
     capture: Mutex<Capture>,
-    records: Mutex<mpsc::Receiver<Exchange>>,
+    records: Mutex<mpsc::Receiver<CaptureEvent>>,
 }
 
 #[pymethods]
@@ -138,6 +139,39 @@ impl Listener {
         self.receive_record(py, true)
     }
 
+    fn receive_recording_event<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<Option<Bound<'py, PyTuple>>> {
+        match self.next_event(py)? {
+            Some(CaptureEvent::Chunk(chunk)) => PyTuple::new(
+                py,
+                [
+                    "chunk".into_bound_py_any(py)?,
+                    chunk.capture_id.into_bound_py_any(py)?,
+                    chunk.direction.into_bound_py_any(py)?,
+                    chunk.offset.into_bound_py_any(py)?,
+                    PyBytes::new(py, &chunk.data).into_any(),
+                ],
+            )
+            .map(Some),
+            Some(CaptureEvent::Exchange(exchange)) => {
+                let id = exchange.capture_id;
+                let first_lines = (
+                    exchange.request_first_line.clone(),
+                    exchange.response_first_line.clone(),
+                );
+                let fields = exchange_fields(py, *exchange, true)?;
+                let mut tagged = vec!["exchange".into_bound_py_any(py)?, id.into_bound_py_any(py)?];
+                tagged.extend(fields);
+                tagged.push(first_lines.0.into_bound_py_any(py)?);
+                tagged.push(first_lines.1.into_bound_py_any(py)?);
+                PyTuple::new(py, tagged).map(Some)
+            }
+            None => Ok(None),
+        }
+    }
+
     fn counts(&self) -> (u64, u64, u64, u64) {
         (
             self.counts.dropped.load(Relaxed),
@@ -166,7 +200,7 @@ impl Listener {
         Ok(Self::with_capture(capture, records))
     }
 
-    fn with_capture(capture: Capture, records: mpsc::Receiver<Exchange>) -> Self {
+    fn with_capture(capture: Capture, records: mpsc::Receiver<CaptureEvent>) -> Self {
         Self {
             port: capture.port,
             counts: capture.counters.clone(),
@@ -180,17 +214,25 @@ impl Listener {
         py: Python<'py>,
         with_socket: bool,
     ) -> PyResult<Option<Bound<'py, PyTuple>>> {
-        let record = py
-            .detach(|| {
-                self.records
-                    .lock()
-                    .map_err(|_| ())
-                    .map(|mut receiver| receiver.blocking_recv())
-            })
-            .map_err(|()| PyRuntimeError::new_err("Unable to read native capture records."))?;
-        record
-            .map(|exchange| exchange_tuple(py, exchange, with_socket))
-            .transpose()
+        loop {
+            match self.next_event(py)? {
+                Some(CaptureEvent::Chunk(_)) => continue,
+                Some(CaptureEvent::Exchange(exchange)) => {
+                    return exchange_tuple(py, *exchange, with_socket).map(Some);
+                }
+                None => return Ok(None),
+            }
+        }
+    }
+
+    fn next_event(&self, py: Python<'_>) -> PyResult<Option<CaptureEvent>> {
+        py.detach(|| {
+            self.records
+                .lock()
+                .map_err(|_| ())
+                .map(|mut receiver| receiver.blocking_recv())
+        })
+        .map_err(|()| PyRuntimeError::new_err("Unable to read native capture records."))
     }
 }
 
@@ -257,6 +299,20 @@ fn exchange_tuple(
     exchange: Exchange,
     with_socket: bool,
 ) -> PyResult<Bound<'_, PyTuple>> {
+    let fields = exchange_fields(py, exchange, with_socket)?;
+    let field_count = if with_socket {
+        fields.len()
+    } else {
+        fields.len() - 1
+    };
+    PyTuple::new(py, fields.into_iter().take(field_count))
+}
+
+fn exchange_fields(
+    py: Python<'_>,
+    exchange: Exchange,
+    with_socket: bool,
+) -> PyResult<[Bound<'_, pyo3::types::PyAny>; 13]> {
     let tls = exchange
         .tls
         .map(|tls| (tls.protocol, tls.cipher, tls.peer_sha256, tls.not_after_ns));
@@ -271,7 +327,7 @@ fn exchange_tuple(
     } else {
         None
     };
-    let fields = [
+    Ok([
         exchange.started_ns.into_bound_py_any(py)?,
         exchange.duration_ns.into_bound_py_any(py)?,
         exchange.method.into_bound_py_any(py)?,
@@ -285,14 +341,7 @@ fn exchange_tuple(
         exchange.response_bytes.into_bound_py_any(py)?,
         tls.into_bound_py_any(py)?,
         client_socket.into_bound_py_any(py)?,
-    ];
-    // Older launchers always unpack exactly twelve fields from receive().
-    let field_count = if with_socket {
-        fields.len()
-    } else {
-        fields.len() - 1
-    };
-    PyTuple::new(py, fields.into_iter().take(field_count))
+    ])
 }
 
 fn headers(headers: Vec<Header>) -> Vec<(String, String)> {

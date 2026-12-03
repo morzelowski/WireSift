@@ -17,7 +17,7 @@ from unittest.mock import patch
 from tests.test_pcap import ipv4, pcap_header, pcap_record
 from wiresift import project_cipher
 from wiresift.model import (
-    Annotation, Exchange, HarProvenance, HttpClientSocket, HttpExchangePreview, HttpMessagePreview,
+    Annotation, BodyChunk, Exchange, HarProvenance, HttpClientSocket, HttpExchangePreview, HttpMessagePreview,
     HttpOpeningCandidate, HttpTimelineTiming, ImportedHarExchange, RelayConnection, TlsMetadata,
 )
 from wiresift.packet_archive import PacketArchive, TcpEndpointPair
@@ -95,6 +95,95 @@ class ProjectTest(unittest.TestCase):
             self.assertEqual(reopened.history(before_id=second)[0].id, first)
             self.assertEqual(reopened.history("missing"), [])
             self.assertIsNone(reopened.get(0))
+
+    def test_reverse_history_cursor_keeps_a_bounded_live_snapshot(self) -> None:
+        with closing(Project(self.path)) as project:
+            ids = [project.append(replace(EXCHANGE, url=f"https://fixture.invalid/match/{number}")) for number in range(125)]
+            newer = project.history("match", after_id=ids[24], through_id=ids[99], limit=50)
+            self.assertEqual([row.id for row in newer], ids[25:75])
+            self.assertEqual([row.id for row in project.history("match", before_id=ids[75], limit=3)], ids[72:75][::-1])
+            project.append(replace(EXCHANGE, url="https://fixture.invalid/match/new"))
+            self.assertEqual([row.id for row in project.history("match", after_id=ids[74], through_id=ids[99])], ids[75:100])
+            with self.assertRaises(ValueError):
+                project.history(before_id=ids[75], after_id=ids[74])
+
+    def test_recorded_body_chunks_survive_reopen_and_legacy_prefix_stays_incomplete(self) -> None:
+        body = bytes(range(256)) * 1025
+        token = "0123456789abcdef0123456789abcdef"
+        saved = replace(EXCHANGE, response_preview=body[:16 * 1024], response_bytes=len(body), capture_token=token)
+        with closing(Project(self.path)) as writer:
+            old_id = writer.append(EXCHANGE)
+            for offset in range(0, len(body), 64 * 1024):
+                writer.append_body_chunk(BodyChunk(token, "response", offset, body[offset:offset + 64 * 1024]))
+            writer.append_http_batch((saved,))
+            new_id = old_id + 1
+        with closing(Project(self.path, create=False, read_only=True)) as reader:
+            self.assertEqual(reader.get_exchange_body_chunk(old_id, "response", 0, 64).data,
+                             EXCHANGE.response_preview)
+            self.assertFalse(reader.get_exchange_body_chunk(old_id, "response", 0, 64).complete)
+            result = reader.get_exchange_body_chunk(new_id, "response", 63 * 1024, 64 * 1024)
+            self.assertEqual(result.data, body[63 * 1024:127 * 1024])
+            self.assertEqual((result.available_bytes, result.total_bytes, result.complete),
+                             (len(body), len(body), True))
+            self.assertEqual(reader.get_exchange_body_chunk(new_id, "response", len(body), 1024).data, b"")
+            with self.assertRaises(ValueError):
+                reader.get_exchange_body_chunk(new_id, "response", len(body) + 1, 1024)
+            self.assertIsNone(reader.get_exchange_body_chunk(new_id + 1, "response", 0, 1))
+
+    def test_recorded_body_chunks_use_project_encryption(self) -> None:
+        try:
+            project_cipher.require_sqlcipher()
+        except project_cipher.ProjectEncryptionUnavailable:
+            self.skipTest("SQLCipher is unavailable")
+        path = self.path.with_suffix(".wiresiftx")
+        password = "synthetic-test-password"
+        token = "1234567890abcdef1234567890abcdef"
+        body = b"private-synthetic-payload-" * 5000
+        saved = replace(EXCHANGE, response_preview=body[:16 * 1024], response_bytes=len(body), capture_token=token)
+        with closing(Project(path, password=password)) as writer:
+            for offset in range(0, len(body), 64 * 1024):
+                writer.append_body_chunk(BodyChunk(token, "response", offset, body[offset:offset + 64 * 1024]))
+            identifier = writer.append(saved)
+        self.assertNotIn(b"private-synthetic-payload", path.read_bytes())
+        with closing(Project(path, create=False, read_only=True, password=password)) as reader:
+            part = reader.get_exchange_body_chunk(identifier, "response", 20000, 32768)
+            self.assertEqual(part.data, body[20000:52768])
+            self.assertTrue(part.complete)
+
+    def test_v9_project_migrates_without_new_columns_or_chunk_table(self) -> None:
+        with closing(Project(self.path)) as writer:
+            identifier = writer.append(EXCHANGE)
+            saved_filter = writer.save_history_filter("Earlier filter", "zażółć")
+        with closing(sqlite3.connect(self.path)) as legacy, legacy:
+            legacy.execute("DROP TABLE exchange_body_chunks")
+            for column in (
+                "request_available_bytes", "response_available_bytes",
+                "request_first_line", "response_first_line",
+            ):
+                legacy.execute(f"ALTER TABLE exchanges DROP COLUMN {column}")
+            legacy.execute("PRAGMA user_version = 9")
+
+        with closing(Project(self.path, create=False)) as upgraded:
+            self.assertEqual(upgraded.get(identifier), EXCHANGE)
+            self.assertEqual(upgraded.history_filters(), [saved_filter])
+            self.assertEqual(upgraded.get_exchange_body_chunk(identifier, "response", 0, 64).data,
+                             EXCHANGE.response_preview)
+            self.assertFalse(upgraded.get_exchange_body_chunk(identifier, "response", 0, 64).complete)
+            self.assertFalse(upgraded.get_exchange_message_head(identifier, "request")[2])
+            self.assertEqual(upgraded._db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+
+    def test_incomplete_staging_is_removed_before_the_next_capture(self) -> None:
+        abandoned = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        current = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        with closing(Project(self.path)) as writer:
+            writer.append_body_chunk(BodyChunk(abandoned, "response", 0, b"abandoned"))
+        with closing(Project(self.path, create=False)) as writer:
+            writer.append_body_chunk(BodyChunk(current, "response", 0, b"saved"))
+            identifier = writer.append(replace(EXCHANGE, response_preview=b"saved", response_bytes=5,
+                                               capture_token=current))
+            self.assertEqual(writer._db.execute("SELECT COUNT(*) FROM exchange_body_chunks").fetchone()[0], 1)
+        with closing(Project(self.path, create=False, read_only=True)) as reader:
+            self.assertEqual(reader.get_exchange_body_chunk(identifier, "response", 0, 5).data, b"saved")
 
     def test_har_import_persists_provenance_and_deduplicates_by_archive_entry(self) -> None:
         try:

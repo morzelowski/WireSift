@@ -12,7 +12,7 @@ from functools import partial
 from pathlib import Path
 
 from .listener_settings import HTTP_LISTENER_LIMIT, NetworkSettings
-from .model import Exchange, RelayConnection
+from .model import BodyChunk, Exchange, RelayConnection
 from .native_proxy import NativeProxy
 from .project import PROJECT_ERRORS, Project, ProjectBusyError, closed_project_signature
 from .proxy import DEFAULT_HTTP_BIND_HOST, Proxy, _parse_listener_origin, normalize_bind_host
@@ -92,7 +92,9 @@ class CaptureSession:
         self._writer_ready = threading.Event()
         self._writer_start_error: Exception | None = None
         self._settled_signature: tuple[int, int, int, int, int] | None = None
-        self._pending: queue.Queue[Exchange | RelayConnection] = queue.Queue(maxsize=128)
+        self._pending: queue.Queue[BodyChunk | Exchange | RelayConnection] = queue.Queue(maxsize=128)
+        self._deferred: BodyChunk | Exchange | RelayConnection | None = None
+        self._failed_body_tokens: set[str] = set()
         if relay:
             if target is None:
                 raise ValueError("TCP relay requires a destination.")
@@ -110,7 +112,7 @@ class CaptureSession:
             fixed_ports = [config.port for config in configs if config.port]
             if len(fixed_ports) != len(set(fixed_ports)):
                 raise ValueError("HTTP capture listeners need distinct fixed ports.")
-            proxy = NativeProxy if http_engine == "rust" else Proxy
+            proxy = NativeProxy if http_engine == "rust" else partial(Proxy, record_bodies=True)
             if desktop_proxy:
                 proxy = partial(NativeProxy, desktop_proxy=True, network=network, ca_directory=ca_directory)
             self._listeners = tuple(
@@ -274,14 +276,25 @@ class CaptureSession:
             result.cancel()
             raise ProjectBusyError("Capture history read timed out") from None
 
-    def _record(self, exchange: Exchange | RelayConnection) -> None:
+    def _record(self, exchange: BodyChunk | Exchange | RelayConnection) -> None:
         if self._discard_records:
             return
+        if isinstance(exchange, BodyChunk) and (self._writer_failed or exchange.capture_token in self._failed_body_tokens):
+            return
         try:
-            self._pending.put_nowait(exchange)
+            if isinstance(exchange, BodyChunk) or isinstance(exchange, Exchange) and exchange.capture_token is not None:
+                # The bounded writer queue slows forwarding under pressure instead of losing ordinary body bytes.
+                self._pending.put(exchange, timeout=2.0)
+            else:
+                self._pending.put_nowait(exchange)
         except queue.Full:
             with self._lock:
                 self._queue_drops += 1
+                if isinstance(exchange, BodyChunk):
+                    self._failed_body_tokens.add(exchange.capture_token)
+        finally:
+            if isinstance(exchange, Exchange) and exchange.capture_token is not None:
+                self._failed_body_tokens.discard(exchange.capture_token)
 
     def _stop_listeners(self) -> None:
         ports, failures = self._close_ports(self._ports)
@@ -334,7 +347,9 @@ class CaptureSession:
                     exchange = self._pending.get(timeout=remaining)
                 except queue.Empty:
                     break
-            assert isinstance(exchange, Exchange)
+            if not isinstance(exchange, Exchange) or exchange.capture_token is not None:
+                self._deferred = exchange
+                break
             batch.append(exchange)
         return batch
 
@@ -381,15 +396,18 @@ class CaptureSession:
             # Validate the project before binding and persist exchanges only after all binds succeed.
             if listeners_started is not None and not listeners_started():
                 return
-            while not self._finished.is_set() or not self._pending.empty():
+            while not self._finished.is_set() or not self._pending.empty() or self._deferred is not None:
                 if self._project_reads is not None and project is not None:
                     self._serve_project_read(project)
-                try:
-                    exchange = self._pending.get(timeout=0.1)
-                except queue.Empty:
-                    continue
-                batch = self._http_batch(exchange) if isinstance(exchange, Exchange) else None
-                count = len(batch) if batch is not None else 1
+                if self._deferred is not None:
+                    exchange, self._deferred = self._deferred, None
+                else:
+                    try:
+                        exchange = self._pending.get(timeout=0.1)
+                    except queue.Empty:
+                        continue
+                batch = self._http_batch(exchange) if isinstance(exchange, Exchange) and exchange.capture_token is None else None
+                count = len(batch) if batch is not None else int(not isinstance(exchange, BodyChunk))
                 if project is None:
                     with self._lock:
                         self._failed += count
@@ -397,9 +415,10 @@ class CaptureSession:
                 try:
                     if isinstance(exchange, RelayConnection):
                         project.append_relay(exchange)
+                    elif isinstance(exchange, BodyChunk):
+                        project.append_body_chunk(exchange)
                     else:
-                        assert batch is not None
-                        project.append_http_batch(batch)
+                        project.append_http_batch(batch if batch is not None else (exchange,))
                 except PROJECT_ERRORS:
                     with self._lock:
                         self._failed += count
@@ -410,6 +429,11 @@ class CaptureSession:
         finally:
             try:
                 if project is not None:
+                    try:
+                        project.discard_staged_body_chunks()
+                    except PROJECT_ERRORS:
+                        with self._lock:
+                            self._writer_failed = True
                     if self._project_signature is None:
                         project.close()
                     else:

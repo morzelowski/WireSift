@@ -10,9 +10,11 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
@@ -21,6 +23,7 @@ from tests.http_fixture import (
     REQUEST_BODY,
     REQUEST_PATH,
     RESPONSE_BODY,
+    NumericHTTPServer,
     SyntheticOrigin,
     request_through_proxy,
     serve_origin,
@@ -212,6 +215,53 @@ class NativeCaptureProjectTests(unittest.TestCase):
             self.assertEqual(earlier.id, record.id)
             self.assertEqual(reopened.get(earlier.id), original)
             self.assert_exchange(reopened.get(latest.id), origin)
+
+    def test_native_and_python_capture_persist_complete_large_messages(self):
+        payload = bytes(range(256)) * 600
+
+        class Echo(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        with NumericHTTPServer(("127.0.0.1", 0), Echo) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                origin = f"http://127.0.0.1:{server.server_port}"
+                for engine in ("rust", "python"):
+                    with self.capture(origin, http_engine=engine) as (session, port):
+                        with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
+                            client.request("POST", f"{origin}/echo", payload)
+                            with client.getresponse() as response:
+                                self.assertEqual((response.status, response.read()), (200, payload))
+                        self.wait_for(lambda: session.status.saved == 1, "The full exchange was not saved")
+            finally:
+                server.shutdown()
+                worker.join()
+            with closing(Project(self.path, create=False, read_only=True)) as reader:
+                self.assertEqual(len(reader.history()), 2)
+                for row in reader.history():
+                    for direction in ("request", "response"):
+                        first_line, headers, head_complete = reader.get_exchange_message_head(row.id, direction)
+                        self.assertTrue(head_complete)
+                        self.assertEqual(dict(headers).get("Connection"), "close")
+                        self.assertIn("HTTP/1.1", first_line)
+                        recovered = bytearray()
+                        while len(recovered) < len(payload):
+                            part = reader.get_exchange_body_chunk(row.id, direction, len(recovered), 32768)
+                            self.assertTrue(part.complete)
+                            self.assertTrue(part.data)
+                            recovered.extend(part.data)
+                        self.assertEqual(recovered, payload)
 
     def test_request_selected_native_capture_routes_two_owned_services(self):
         from wiresift._native_capture import Listener

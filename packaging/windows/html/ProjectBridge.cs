@@ -34,7 +34,7 @@ internal sealed record BridgeRequest(
 {
     internal bool SelectsProject => Action is "open" or "create" or "createTemporary";
     internal bool ControlsCapture => Action is "captureStart" or "captureStatus" or "captureStop";
-    internal bool ReadsCapture => Action is "history" or "message" or "resources" or "workbenchLoad" or "replayPrepare";
+    internal bool ReadsCapture => Action is "history" or "message" or "messageHead" or "messageChunk" or "resources" or "workbenchLoad" or "replayPrepare";
     internal bool UsesLargeWorkspaceFrame => Action is "workbenchLoad" or "workbenchSave" or "organizerLoad" or "organizerSave";
     internal bool UsesScope => Action is "scopeLoad" or "scopeSave";
     internal bool UsesListenerSettings => Action is "listenerSettingsLoad" or "listenerSettingsSave";
@@ -159,7 +159,7 @@ internal static class ProjectBridge
         ["setLocale"] = ["action", "locale"],
         ["setPreference"] = ["action", "key", "value"],
         ["diagnostics"] = ["action"],
-        ["history"] = ["action", "query", "before", "scopeOnly", "statusClass", "bookmarkedOnly", "source"],
+        ["history"] = ["action", "query", "before", "after", "through", "scopeOnly", "statusClass", "bookmarkedOnly", "source"],
         ["searchMessages"] = ["action", "query", "location", "caseSensitive", "scopeOnly", "before"],
         ["historyFilters"] = ["action"],
         ["historyFilterSave"] = ["action", "name", "query", "statusClass", "bookmarkedOnly"],
@@ -169,6 +169,8 @@ internal static class ProjectBridge
         ["resourceReportPreview"] = ["action", "kind", "origin", "path", "scopeOnly", "additionalBranches", "format"],
         ["resourceReportSave"] = ["action", "kind", "origin", "path", "scopeOnly", "additionalBranches", "format", "digest", "receipt", "locale"],
         ["message"] = ["action", "id"],
+        ["messageHead"] = ["action", "id", "side"],
+        ["messageChunk"] = ["action", "id", "side", "offset", "limit"],
         ["annotate"] = ["action", "id", "note", "bookmarked"],
         ["replay"] = ["action", "id", "origin", "method", "path", "contentType", "bodyBase64", "attempt", "headers"],
         ["cancelReplay"] = ["action", "attempt"],
@@ -265,9 +267,22 @@ internal static class ProjectBridge
                         break;
                     case "id":
                     case "before":
+                    case "after":
+                    case "through":
                     case "attempt":
                         if (item.Name == "before" && action != "searchMessages" && field.ValueKind == JsonValueKind.Null) break;
                         if (field.ValueKind != JsonValueKind.String || !IsIdentifier(field.GetString())) return null;
+                        break;
+                    case "side":
+                        if (field.ValueKind != JsonValueKind.String || field.GetString() is not ("request" or "response")) return null;
+                        break;
+                    case "offset":
+                        if (field.ValueKind != JsonValueKind.Number || !field.TryGetInt64(out long offset) ||
+                            offset is < 0 or > 9007199254740991) return null;
+                        break;
+                    case "limit":
+                        if (field.ValueKind != JsonValueKind.Number || !field.TryGetInt32(out int bodyLimit) ||
+                            bodyLimit is < 1 or > 32768) return null;
                         break;
                     case "query":
                         if (field.ValueKind != JsonValueKind.String) return null;
@@ -373,6 +388,9 @@ internal static class ProjectBridge
             }
             if (action == "setLocale" && locale is null) return null;
             if (action == "setPreference" && validated.Count != allowed.Length) return null;
+            if (action == "history" && validated.TryGetValue("after", out var afterCursor) &&
+                afterCursor.ValueKind != JsonValueKind.Null && validated.TryGetValue("before", out var beforeCursor) &&
+                beforeCursor.ValueKind != JsonValueKind.Null) return null;
             IReadOnlyList<ResourceBranch>? branches = null;
             if (usesResourceSelection)
             {
@@ -383,7 +401,8 @@ internal static class ProjectBridge
             }
             IReadOnlyList<CaptureListener>? listeners = null;
             if (action == "captureStart" && (listeners = ParseCaptureListeners(validated)) is null) return null;
-            if ((action == "message" && validated.Count != 2) || (action == "annotate" && validated.Count != 4) ||
+            if ((action is ("message" or "messageHead" or "messageChunk") && validated.Count != allowed.Length) ||
+                (action == "annotate" && validated.Count != 4) ||
                 (action == "searchMessages" && validated.Count != allowed.Length - (validated.ContainsKey("before") ? 0 : 1)) ||
                 (action == "replay" && validated.Count != allowed.Length - (validated.ContainsKey("attempt") ? 0 : 1)
                     - (validated.ContainsKey("headers") ? 0 : 1)) ||

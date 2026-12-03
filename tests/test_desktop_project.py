@@ -32,7 +32,7 @@ from wiresift.desktop_project import (
     save_organizer_project, save_scope_project, save_workbench_project,
 )
 from wiresift.listener_settings import DEFAULT_LISTENER_SETTINGS, LISTENER_SETTINGS_BYTES, NetworkSettings, listener_network_settings
-from wiresift.model import Annotation, ImportedHarExchange
+from wiresift.model import Annotation, BodyChunk, ImportedHarExchange
 from wiresift.project import (
     APPLICATION_ID, NOTE_LIMIT, SCHEMA_VERSION, WORKBENCH_SNAPSHOT_LIMIT, Project, closed_project_signature,
     save_closed_har_import,
@@ -95,6 +95,61 @@ class DesktopProjectTest(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.path = Path(scratch.name) / "Inventory współpraca.wiresift"
+
+    def test_message_head_and_chunk_read_full_recorded_body(self) -> None:
+        body = bytes(range(256)) * 300
+        token = "fedcba9876543210fedcba9876543210"
+        headers = tuple((f"X-Item-{index}", str(index)) for index in range(25))
+        fixture = replace(EXCHANGE, response_headers=headers, response_preview=body[:16 * 1024],
+                          response_bytes=len(body), capture_token=token,
+                          response_first_line="HTTP/1.1 203 Synthetic")
+        with closing(Project(self.path)) as writer:
+            for offset in range(0, len(body), 64 * 1024):
+                writer.append_body_chunk(BodyChunk(token, "response", offset, body[offset:offset + 64 * 1024]))
+            identifier = str(writer.append(fixture))
+        preview = read_project(self.path, {"action": "message", "id": identifier})
+        self.assertEqual(preview["response"]["bodyAvailableBytes"], len(body))
+        self.assertTrue(preview["response"]["bodyComplete"])
+        head = read_project(self.path, {"action": "messageHead", "id": identifier, "side": "response"})
+        self.assertTrue(head["headComplete"])
+        self.assertEqual(head["firstLine"], "HTTP/1.1 203 Synthetic")
+        self.assertEqual(len(head["headers"]), len(headers))
+        self.assertEqual(head["headers"][-1], {"name": "X-Item-24", "value": "24"})
+        rebuilt = bytearray()
+        while len(rebuilt) < len(body):
+            response = read_project(self.path, {"action": "messageChunk", "id": identifier,
+                                                "side": "response", "offset": len(rebuilt), "limit": 32 * 1024})
+            self.assertTrue(response["complete"])
+            rebuilt.extend(b64decode(response["bodyBase64"], validate=True))
+            self.assertEqual(response["nextOffset"], len(rebuilt))
+        self.assertEqual(rebuilt, body)
+        self.assertEqual(read_project(self.path, {"action": "messageChunk", "id": identifier,
+                                                      "side": "response", "offset": 0, "limit": 32769})["error"],
+                         "invalid_request")
+        self.assertEqual(read_project(self.path, {"action": "messageChunk", "id": identifier,
+                                                      "side": "response", "offset": len(body) + 1,
+                                                      "limit": 1})["error"], "invalid_request")
+
+    def test_legacy_message_head_and_body_report_missing_capture_bytes(self) -> None:
+        with closing(Project(self.path)) as writer:
+            identifier = str(writer.append(EXCHANGE))
+        head = read_project(self.path, {"action": "messageHead", "id": identifier, "side": "response"})
+        self.assertEqual(head["firstLine"], "HTTP 203")
+        self.assertFalse(head["headComplete"])
+        message = read_project(self.path, {"action": "message", "id": identifier})
+        self.assertEqual((message["response"]["bodyAvailableBytes"], message["response"]["bodyBytes"]),
+                         (len(EXCHANGE.response_preview), EXCHANGE.response_bytes))
+        self.assertFalse(message["response"]["bodyComplete"])
+
+    def test_message_head_keeps_all_valid_large_headers_after_json_escaping(self) -> None:
+        value = "\\" * (32 * 1024)
+        fixture = replace(EXCHANGE, response_headers=(("X-Large", value),),
+                          response_first_line="HTTP/1.1 203 Synthetic")
+        with closing(Project(self.path)) as writer:
+            identifier = str(writer.append(fixture))
+        head = read_project(self.path, {"action": "messageHead", "id": identifier, "side": "response"})
+        self.assertTrue(head["headComplete"])
+        self.assertEqual(head["headers"], [{"name": "X-Large", "value": value}])
 
     def replay_origin(self, handler: type[BaseHTTPRequestHandler] = _ReplayOrigin) -> NumericHTTPServer:
         origin = NumericHTTPServer(("127.0.0.1", 0), handler)
@@ -908,6 +963,21 @@ class DesktopProjectTest(unittest.TestCase):
         self.assertNotIn(captured, path.read_bytes())
         self.assertNotIn(note.encode(), path.read_bytes())
         self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_history_scrolls_back_to_newer_rows_without_live_insertions(self) -> None:
+        with closing(Project(self.path)) as project:
+            ids = [project.append(replace(EXCHANGE, url=f"https://fixture.invalid/history/{number}")) for number in range(125)]
+        newest = read_project(self.path, {"action": "history", "query": "history"})
+        anchor = newest["rows"][0]["id"]
+        older = read_project(self.path, {"action": "history", "query": "history", "before": newest["nextBefore"], "through": anchor})
+        self.assertEqual([row["id"] for row in older["rows"]], [str(id) for id in ids[25:75][::-1]])
+        with closing(Project(self.path, create=False)) as project:
+            project.append(replace(EXCHANGE, url="https://fixture.invalid/history/live"))
+        reverse = read_project(self.path, {"action": "history", "query": "history", "after": older["rows"][0]["id"], "through": anchor})
+        self.assertEqual([row["id"] for row in reverse["rows"]], [str(id) for id in ids[75:125][::-1]])
+        self.assertIsNone(reverse["nextBefore"])
+        self.assertEqual(read_project(self.path, {"action": "history", "before": "10", "after": "9"}),
+                         {"ok": False, "error": "invalid_request"})
 
     def test_existing_project_history_pagination_and_message_modes(self) -> None:
         exchange = replace(

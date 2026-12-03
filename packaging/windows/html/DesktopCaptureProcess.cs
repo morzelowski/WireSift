@@ -179,6 +179,19 @@ internal sealed class DesktopCaptureProcess(IReadOnlyList<CaptureListener> liste
             return ProjectBridge.ValidHistoryPage(request, reply);
         if (request.Action == "resources")
             return ProjectBridge.ValidResourcePage(reply);
+        if (request.Action == "messageHead")
+            return reply.Count == 6 && ProjectBridge.String(reply["id"]) == request.Fields["id"].GetString() &&
+                ProjectBridge.String(reply["side"]) == request.Fields["side"].GetString() &&
+                ProjectBridge.String(reply["firstLine"]) is not null && reply["headers"] is JsonArray &&
+                reply["headComplete"] is JsonValue headComplete && headComplete.TryGetValue<bool>(out _);
+        if (request.Action == "messageChunk")
+            return reply.Count == 9 && ProjectBridge.String(reply["id"]) == request.Fields["id"].GetString() &&
+                ProjectBridge.String(reply["side"]) == request.Fields["side"].GetString() &&
+                reply["offset"] is JsonValue offset && offset.TryGetValue<long>(out long at) &&
+                at == request.Fields["offset"].GetInt64() && ValidCount(reply["nextOffset"]) &&
+                ValidCount(reply["availableBytes"]) && ValidCount(reply["totalBytes"]) &&
+                reply["complete"] is JsonValue complete && complete.TryGetValue<bool>(out _) &&
+                ProjectBridge.String(reply["bodyBase64"]) is not null;
 
         bool hasDetails = reply.ContainsKey("details");
         return reply.Count == (hasDetails ? 9 : 8) && (!hasDetails || reply["details"] is JsonObject) &&

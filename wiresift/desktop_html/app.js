@@ -8,6 +8,8 @@
   const modes = new Set(["pretty", "raw", "hex"]);
   const sideNames = ["request", "response"];
   const rowLimit = 200;
+  const messageChunkBytes = 32 * 1024;
+  const messageWindowChunks = 8;
   const headerLimit = 100;
   const annotationLimit = 4096;
   const decoderLimit = 64 * 1024;
@@ -120,12 +122,20 @@
     "message_search_failed", "resource_summary_failed", "resource_report_failed",
     "ca_unavailable", "ca_invalid", "ca_missing", "ca_export_failed", "ca_exists", "ca_export_unconfirmed",
   ]);
+  const historyWindowLimit = 4;
+  const historyPageSize = 50;
+  const historyEdge = 160;
+  function newHistoryWindow() {
+    return { pages: [], anchor: null, newerEnd: true, olderEnd: true, loading: null, failed: null };
+  }
   function workspaceState(display = { request: "pretty", response: "pretty" }) {
     return {
       query: "", pages: [null], nextBefore: null, rows: [], selected: null, message: null,
+      fullMessage: { request: null, response: null },
       version: 0, loaded: false, readingPage: false, readingMessage: false, error: "",
       display, focus: null, scrollTop: 0, failedAnnotation: null,
       scopeOnly: false, scopePending: null, shownSaved: 0, heldLive: false,
+      historyWindow: newHistoryWindow(), retainedSelection: false,
     };
   }
 
@@ -196,7 +206,8 @@
     || evidence?.saving === true || harBusy() || api.pending || review.pending || review.report?.saving === true
     || resourceAnalysis.report?.saving === true || mapCompare.pending || historyDisplay.saving || listenerSettings.saving;
   const workspaceLocked = () => workspaceBusy() || captureLocked();
-  const replayLocked = () => workspaceBusy() || Boolean(capture.pending) || capture.uncertain
+  const replayLocked = () => workspaceBusy() || variants.running || Boolean(workbench.pending)
+    || Boolean(capture.pending) || capture.uncertain
     || workbench.storage.saving;
   const readLocked = () => workspaceBusy() || Boolean(capture.pending) || capture.uncertain;
   const bridgeQueue = new Map();
@@ -799,6 +810,7 @@
     const container = $("history-rows");
     const inHistory = state.view === "proxy";
     const restoreFocus = container.contains(document.activeElement);
+    const focusedId = document.activeElement.closest?.("[data-row-id]")?.dataset.rowId;
     const list = document.createDocumentFragment();
     rowButtons.clear();
     for (const row of shownRows()) {
@@ -839,7 +851,7 @@
     }
     container.replaceChildren(list);
     highlightRow();
-    if (restoreFocus) rowButtons.get(current().selected)?.focus();
+    if (restoreFocus) (rowButtons.get(focusedId) ?? rowButtons.get(current().selected) ?? $("history-scroll")).focus({ preventScroll: true });
     const empty = $("history-empty");
     empty.hidden = shownRows().length > 0;
     const criteria = historyDisplay.criteria;
@@ -848,7 +860,7 @@
     const scoped = current().scopeOnly && (!inHistory || criteria.enabled);
     empty.textContent = tr(!state.project ? "openPrompt" : narrowed ? "historyNoMatches"
       : scoped ? "scopeNoExchanges" : "noExchanges");
-    $("page-count").textContent = state.project ? tr("onPage", { count: humanNumber(shownRows().length) }) : "";
+    $("page-count").textContent = state.project && !inHistory ? tr("onPage", { count: humanNumber(shownRows().length) }) : "";
     if (state.view === "target") {
       const item = resources.items.get(resources.selected);
       const label = item ? item.kind === "origin" ? item.origin : item.origin + item.fullLabel : "";
@@ -872,13 +884,266 @@
   }
 
   function renderMessage(sideName) {
-    const selected = current().message?.[sideName];
-    const active = current().display[sideName];
-    const emptyState = current().readingMessage ? "messageInProgress" : "chooseExchange";
-    renderPreview(sideName, selected, active, emptyState, selected?.archive);
+    const space = current();
+    const selected = space.message?.[sideName];
+    const active = space.display[sideName];
+    const emptyState = space.readingMessage ? "messageInProgress" : "chooseExchange";
+    if (selected && space.fullMessage[sideName]?.id !== space.message.id) {
+      void loadFullMessage(space, sideName, space.message.id);
+    }
+    const full = space.fullMessage[sideName];
+    if (selected && full?.id === space.message.id && full.ready) renderFullMessage(sideName, selected, active, full);
+    else {
+      delete $(`${sideName}-message`).dataset.fullSignature;
+      renderPreview(sideName, selected, active, emptyState, selected?.archive);
+      if (selected && full?.id === space.message.id) {
+        const notice = $(`${sideName}-notice`);
+        notice.hidden = false;
+        notice.textContent = tr(full.failed ? "messageFullReadFailed" : "messageFullLoading");
+      }
+    }
     for (const button of $(`${sideName}-panel`).querySelectorAll("[data-mode]")) {
       button.disabled = !selected;
       button.setAttribute("aria-pressed", String(button.dataset.mode === active));
+    }
+  }
+
+  function fullMessageBodyText(bytes, boundaries = [0]) {
+    const parts = boundaries.map(() => "");
+    let part = 0;
+    for (let index = 0; index < bytes.length;) {
+      while (part + 1 < boundaries.length && index >= boundaries[part + 1]) part++;
+      const first = bytes[index];
+      if (first < 128) {
+        parts[part] += first === 10 ? "\n" : first === 9 ? "\t" : first === 13 ? "\\r"
+          : first >= 32 && first < 127 ? String.fromCharCode(first) : `\\x${hexByte(first)}`;
+        index++;
+        continue;
+      }
+      const width = first >= 0xc2 && first <= 0xdf ? 2 : first >= 0xe0 && first <= 0xef ? 3
+        : first >= 0xf0 && first <= 0xf4 ? 4 : 0;
+      let valid = width > 0 && index + width <= bytes.length;
+      for (let offset = 1; valid && offset < width; offset++) valid = (bytes[index + offset] & 0xc0) === 0x80;
+      if (valid && width === 3) valid = !(first === 0xe0 && bytes[index + 1] < 0xa0)
+        && !(first === 0xed && bytes[index + 1] >= 0xa0);
+      if (valid && width === 4) valid = !(first === 0xf0 && bytes[index + 1] < 0x90)
+        && !(first === 0xf4 && bytes[index + 1] >= 0x90);
+      if (!valid) {
+        parts[part] += `\\x${hexByte(first)}`;
+        index++;
+        continue;
+      }
+      let codepoint = first & (width === 2 ? 0x1f : width === 3 ? 0x0f : 0x07);
+      for (let offset = 1; offset < width; offset++) codepoint = codepoint << 6 | bytes[index + offset] & 0x3f;
+      const character = String.fromCodePoint(codepoint);
+      parts[part] += /[\p{C}\u2028\u2029]/u.test(character)
+        ? Array.from(bytes.subarray(index, index + width), byte => `\\x${hexByte(byte)}`).join("")
+        : character;
+      index += width;
+    }
+    return boundaries.length === 1 ? parts[0] : parts;
+  }
+
+  function fullMessageBodyParts(chunks) {
+    const size = chunks.reduce((total, chunk) => total + chunk.bytes.length, 0);
+    const combined = new Uint8Array(size);
+    const boundaries = [];
+    let offset = 0;
+    for (const chunk of chunks) {
+      boundaries.push(offset);
+      combined.set(chunk.bytes, offset);
+      offset += chunk.bytes.length;
+    }
+    const text = fullMessageBodyText(combined, boundaries);
+    return typeof text === "string" ? [text] : text;
+  }
+
+  function fullMessageChunkText(chunk, mode) {
+    if (mode !== "hex") return fullMessageBodyText(chunk.bytes);
+    const lines = [];
+    for (let index = 0; index < chunk.bytes.length; index += 16) {
+      const row = chunk.bytes.subarray(index, index + 16);
+      const address = (chunk.offset + index).toString(16).padStart(8, "0");
+      const pairs = Array.from(row, hexByte).join(" ").padEnd(47, " ");
+      const ascii = Array.from(row, byte => byte >= 32 && byte < 127 ? String.fromCharCode(byte) : ".").join("");
+      lines.push(`${address}  ${pairs}  ${ascii}`);
+    }
+    return lines.join("\n");
+  }
+
+  function fullMessageHeadText(head) {
+    const visible = value => String(value).replaceAll("\r", "\\r").replaceAll("\n", "\\n");
+    return [visible(head.firstLine), ...head.headers.map(header =>
+      `${visible(header.name)}: ${visible(header.value)}`)].join("\n") + "\n\n";
+  }
+
+  function fullMessageNotices(side, selected, full) {
+    const notice = $(`${side}-notice`);
+    const notes = [];
+    if (full.streamError) notes.push(tr("messageFullReadFailed"));
+    if (!full.headComplete) notes.push(tr("messageRecordedHeadIncomplete"));
+    if (full.head?.headers?.some(header => header.name.toLowerCase() === "transfer-encoding"
+        && header.value.split(",").some(value => value.trim().toLowerCase() === "chunked"))) {
+      notes.push(tr("messageTransferFramingDecoded"));
+    }
+    if (full.availableBytes < full.totalBytes) {
+      notes.push(tr("messageRecordedBodyIncomplete", {
+        shown: humanNumber(full.availableBytes), total: humanNumber(full.totalBytes),
+      }));
+    } else if (selected.archive === "partial") {
+      notes.push(tr("harContentIncomplete"));
+    } else if (!full.complete) {
+      notes.push(tr("messageRecordedCompletenessUnknown"));
+    } else if (selected.archive === "available") {
+      notes.push(tr("harContentRepresentation"));
+    }
+    notice.hidden = notes.length === 0;
+    notice.dataset.informational = String(notes.length === 1 && selected.archive === "available");
+    notice.textContent = notes.join(" · ");
+  }
+
+  function renderFullMessage(side, selected, mode, full) {
+    const pre = $(`${side}-message`);
+    const signature = `${full.generation}:${full.id}:${mode}:${full.chunks[0]?.offset ?? 0}:${full.end}`;
+    if (pre.dataset.fullSignature !== signature) {
+      const top = pre.scrollTop;
+      const left = pre.scrollLeft;
+      const parts = [];
+      if (full.chunks[0]?.offset === 0 || !full.chunks.length) {
+        const head = node("span", fullMessageHeadText(full.head), "full-message-head");
+        parts.push(head);
+      }
+      const prettyStart = mode === "pretty" && selected.previewTruncated !== true
+        && full.complete && full.chunks[0]?.offset === 0 && full.end === full.totalBytes
+        && selected.bodyPreviewBytes === full.totalBytes ? selected.pretty?.indexOf("\n\n") ?? -1 : -1;
+      const bodyParts = mode === "hex" || prettyStart >= 0 ? null : fullMessageBodyParts(full.chunks);
+      for (const [index, chunk] of full.chunks.entries()) {
+        const content = prettyStart >= 0 ? chunk.offset === 0 ? selected.pretty.slice(prettyStart + 2) : ""
+          : mode === "hex" ? fullMessageChunkText(chunk, mode) : bodyParts[index];
+        const body = node("span", content, "full-message-chunk");
+        body.dataset.chunkOffset = String(chunk.offset);
+        parts.push(body);
+      }
+      pre.replaceChildren(...parts);
+      pre.dataset.fullSignature = signature;
+      pre.classList.toggle("is-empty", false);
+      pre.classList.toggle("full-message-hex", mode === "hex");
+      pre.scrollTop = top;
+      pre.scrollLeft = left;
+    }
+    $(`${side}-size`).textContent = bodySize(full.totalBytes);
+    fullMessageNotices(side, selected, full);
+  }
+
+  function usableFullChunk(reply, id, side, offset) {
+    if (reply.ok !== true || reply.id !== id || reply.side !== side || reply.offset !== offset
+        || !Number.isSafeInteger(reply.nextOffset) || reply.nextOffset < offset
+        || !Number.isSafeInteger(reply.availableBytes) || reply.availableBytes < reply.nextOffset
+        || !Number.isSafeInteger(reply.totalBytes) || reply.totalBytes < reply.availableBytes
+        || typeof reply.complete !== "boolean" || typeof reply.bodyBase64 !== "string") return null;
+    try {
+      const bytes = readBase64(reply.bodyBase64);
+      return bytes.length === reply.nextOffset - offset ? bytes : null;
+    } catch { return null; }
+  }
+
+  async function loadFullMessage(space, side, id) {
+    const generation = projectGeneration;
+    const workspace = space === proxy ? "proxy" : "target";
+    const full = { id, generation, ready: false, failed: false, head: null, headComplete: false,
+      chunks: [], end: 0, availableBytes: 0, totalBytes: 0, complete: false, pending: false,
+      suppressScroll: false, streamError: false };
+    space.fullMessage[side] = full;
+    const active = () => generation === projectGeneration && space.message?.id === id && space.fullMessage[side] === full;
+    const head = await send({ action: "messageHead", id, side }, active, `messageHead:${workspace}:${side}`);
+    if (!active()) return;
+    if (head.ok !== true || head.id !== id || head.side !== side || typeof head.firstLine !== "string"
+        || !Array.isArray(head.headers) || head.headers.some(row => typeof row?.name !== "string"
+          || typeof row?.value !== "string") || typeof head.headComplete !== "boolean") {
+      full.failed = true;
+      if (space === current()) renderMessage(side);
+      return;
+    }
+    full.head = head;
+    full.headComplete = head.headComplete;
+    const reply = await send({ action: "messageChunk", id, side, offset: 0, limit: messageChunkBytes },
+      active, `messageChunk:${workspace}:${side}`);
+    if (!active()) return;
+    const bytes = usableFullChunk(reply, id, side, 0);
+    if (!bytes) {
+      full.failed = true;
+      if (space === current()) renderMessage(side);
+      return;
+    }
+    if (bytes.length) full.chunks.push({ offset: 0, bytes });
+    full.end = reply.nextOffset;
+    full.availableBytes = reply.availableBytes;
+    full.totalBytes = reply.totalBytes;
+    full.complete = reply.complete;
+    full.ready = true;
+    if (space === current()) {
+      renderMessage(side);
+      maybeExtendFullMessage(side);
+    }
+  }
+
+  async function shiftFullMessage(space, side, direction) {
+    const full = space.fullMessage[side];
+    if (!full?.ready || full.pending || full.streamError || space !== current()) return;
+    const forward = direction === "forward";
+    const start = full.chunks[0]?.offset ?? 0;
+    const offset = forward ? full.end : Math.max(0, start - messageChunkBytes);
+    const limit = forward ? messageChunkBytes : start - offset;
+    if (!limit || forward && offset >= full.availableBytes) return;
+    full.pending = true;
+    const active = () => space === current() && projectGeneration === full.generation && space.message?.id === full.id
+      && space.fullMessage[side] === full;
+    const reply = await send({ action: "messageChunk", id: full.id, side, offset, limit },
+      active, `messageChunk:${space === proxy ? "proxy" : "target"}:${side}`);
+    full.pending = false;
+    if (!active()) return;
+    const bytes = usableFullChunk(reply, full.id, side, offset);
+    if (!bytes || !bytes.length || !forward && reply.nextOffset !== start) {
+      full.streamError = true;
+      renderMessage(side);
+      return;
+    }
+    const pre = $(`${side}-message`);
+    const previousTop = pre.scrollTop;
+    const anchorOffset = forward && full.chunks.length >= messageWindowChunks
+      ? full.chunks[1]?.offset : full.chunks[0]?.offset;
+    const anchorSelector = anchorOffset === undefined ? null : `.full-message-chunk[data-chunk-offset="${anchorOffset}"]`;
+    const anchorTop = anchorSelector ? pre.querySelector(anchorSelector)?.getClientRects()[0]?.top : undefined;
+    if (forward) {
+      full.chunks.push({ offset, bytes });
+      full.end = reply.nextOffset;
+      if (full.chunks.length > messageWindowChunks) full.chunks.shift();
+    } else {
+      full.chunks.unshift({ offset, bytes });
+      if (full.chunks.length > messageWindowChunks) full.chunks.pop();
+      full.end = full.chunks.at(-1).offset + full.chunks.at(-1).bytes.length;
+    }
+    full.availableBytes = reply.availableBytes;
+    full.totalBytes = reply.totalBytes;
+    full.complete = reply.complete;
+    full.suppressScroll = true;
+    delete pre.dataset.fullSignature;
+    renderMessage(side);
+    const nextAnchorTop = anchorSelector ? pre.querySelector(anchorSelector)?.getClientRects()[0]?.top : undefined;
+    if (anchorTop !== undefined && nextAnchorTop !== undefined) {
+      pre.scrollTop = Math.max(0, previousTop + nextAnchorTop - anchorTop);
+    }
+    requestAnimationFrame(() => { full.suppressScroll = false; });
+    maybeExtendFullMessage(side);
+  }
+
+  function maybeExtendFullMessage(side) {
+    const space = current();
+    const full = space.fullMessage[side];
+    const pre = $(`${side}-message`);
+    if (!full?.ready || full.pending || full.streamError || full.end >= full.availableBytes) return;
+    if (pre.scrollHeight <= pre.clientHeight + 8 || pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 80) {
+      void shiftFullMessage(space, side, "forward");
     }
   }
 
@@ -2214,17 +2479,20 @@
       const head = byteString(bytes.subarray(0, separator)).replaceAll("\r\n", "\n");
       return { head, body: bytes.subarray(separator + width) };
     }
-    const text = draft.requestText.replaceAll("\r\n", "\n");
-    const separator = text.indexOf("\n\n");
+    const text = draft.requestText;
+    const crlfSeparator = text.indexOf("\r\n\r\n");
+    const lfSeparator = text.indexOf("\n\n");
+    const crlf = crlfSeparator >= 0 && (lfSeparator < 0 || crlfSeparator < lfSeparator);
+    const separator = crlf ? crlfSeparator : lfSeparator;
     if (separator < 0) return { error: "workbenchInvalidRequest" };
-    const bodyText = text.slice(separator + 2);
+    const bodyText = text.slice(separator + (crlf ? 4 : 2));
     const body = utf8Encoder.encode(bodyText);
     try {
       if (utf8Decoder.decode(body) !== bodyText) return { error: "decoderInvalidText" };
     } catch {
       return { error: "decoderInvalidText" };
     }
-    return { head: text.slice(0, separator), body };
+    return { head: text.slice(0, separator).replaceAll("\r\n", "\n"), body };
   }
 
   function editableRequestBytes(draft) {
@@ -2237,6 +2505,8 @@
   function rawEditableMessage(bytes) {
     const parts = editableMessageParts({ requestView: "hex", requestText: hexText(bytes) });
     if (parts.error) return null;
+    // Textareas normalize CRLF on assignment, so keep this body in the exact-byte Hex editor.
+    if (parts.body.includes(13)) return null;
     const body = showBytes(parts.body);
     return body.format === "text" ? `${parts.head}\n\n${body.value}` : null;
   }
@@ -2904,6 +3174,7 @@
     const draft = workbench.drafts.get(workbench.active);
     syncWorkbenchComparisonControls(draft);
     $("workbench-duplicate").disabled = !canDuplicateWorkbenchDraft(draft);
+    $("workbench-to-variants").disabled = !draft || !replaySourceId(draft) || Boolean(workbench.pending) || variants.running;
     $("workbench-empty").hidden = Boolean(draft);
     $("workbench-draft").hidden = $("workbench-tabbar").hidden = !draft;
     const tabs = $("workbench-tabs");
@@ -3112,15 +3383,48 @@
     else focusWorkspace({ preventScroll: true });
   }
 
-  const variants = { open: false, selected: null, rendered: null };
+  const variants = {
+    open: false, selected: null, rendered: null, section: "saved", sourceId: null, sourceOrigin: "",
+    sourceIssue: "", positions: [], prepared: null, planError: "variationsNoSource", planCount: 0,
+    results: [], selectedResult: 0, selectedPreview: 0, followNewest: true,
+    running: false, paused: false, cancelled: false,
+    pendingAttempt: null, pendingDispatched: false, wake: null, runId: 0, outcome: "", deadlineTimer: null,
+  };
 
   function resetVariants() {
+    cancelVariations();
+    clearTimeout(variants.deadlineTimer);
+    variants.deadlineTimer = null;
+    ++variants.runId;
+    variants.running = variants.paused = variants.cancelled = false;
+    variants.pendingAttempt = null;
     variants.selected = null;
     variants.rendered = null;
+    variants.section = "saved";
+    variants.sourceId = null;
+    variants.sourceOrigin = "";
+    variants.sourceIssue = "";
+    variants.positions = [];
+    variants.prepared = null;
+    variants.planError = "variationsNoSource";
+    variants.planCount = 0;
+    variants.results = [];
+    variants.selectedResult = variants.selectedPreview = 0;
+    variants.followNewest = true;
+    variants.outcome = "";
+    $("variations-origin").value = $("variations-message").value = "";
+    for (const set of document.querySelectorAll(".variations-set")) set.value = "";
+    $("variations-mode").value = "sequential";
+    $("variations-sync-host").checked = true;
     $("variants-list").replaceChildren();
   }
 
   function focusVariants(options = { preventScroll: true }) {
+    if (variants.section === "run") {
+      $(variants.running ? variants.cancelled ? "variants-run-tab" : "variations-cancel"
+        : variants.sourceId ? "variations-message" : "variants-run-tab").focus(options);
+      return;
+    }
     const table = $("variants-table-scroll");
     const selected = table.hidden ? null : $("variants-list").querySelector('[aria-pressed="true"]');
     const retry = $("variants-load-retry");
@@ -3132,6 +3436,381 @@
     if (state.project && workbench.storage.phase === "idle") void loadWorkbench();
     else syncControls();
     focusVariants();
+  }
+
+  function seedVariations(draft) {
+    const sourceId = replaySourceId(draft);
+    if (!sourceId || !state.project || variants.running) return;
+    let message = draft.requestText;
+    if (draft.requestView === "hex") {
+      try { message = rawEditableMessage(readHex(message)); }
+      catch { message = null; }
+    }
+    variants.sourceId = sourceId;
+    variants.sourceOrigin = draft.sourceOrigin;
+    variants.sourceIssue = draft.headersIncomplete ? "workbenchHeadersIncomplete"
+      : draft.incomplete ? "workbenchIncomplete" : typeof message !== "string" ? "variationsBinary" : "";
+    variants.positions = [];
+    variants.results = [];
+    variants.selectedResult = variants.selectedPreview = 0;
+    variants.followNewest = true;
+    variants.outcome = "";
+    $("variations-origin").value = draft.origin;
+    $("variations-message").value = message ?? "";
+    $("variations-sync-host").checked = true;
+    variants.section = "run";
+    openStandaloneTool("variants");
+    updateVariationsPlan();
+    $("variations-message").focus({ preventScroll: true });
+  }
+
+  function variationsPayloads() {
+    return [...document.querySelectorAll(".variations-set")].map(field => {
+      if (!field.value) return [];
+      const lines = field.value.replaceAll("\r\n", "\n").split("\n");
+      if (lines.at(-1) === "") lines.pop();
+      return lines;
+    });
+  }
+
+  function updateVariationsPlan() {
+    variants.prepared = null;
+    variants.planCount = 0;
+    variants.planError = !variants.sourceId ? "variationsNoSource" : variants.sourceIssue || "";
+    if (!variants.planError) {
+      const proposed = window.wiresiftVariations.plan({
+        origin: $("variations-origin").value, message: $("variations-message").value,
+        positions: variants.positions, sets: variationsPayloads(), mode: $("variations-mode").value,
+        hostReference: variants.sourceOrigin, syncHost: $("variations-sync-host").checked,
+      });
+      variants.planCount = proposed.count ?? 0;
+      variants.planError = {
+        invalid: variants.positions.length ? "variationsInvalidPosition" : "variationsNoPositions",
+        overlap: "variationsOverlap", payloads: "variationsInvalidPayloads", limit: "variationsLimit",
+      }[proposed.error] ?? "";
+      if (!variants.planError) {
+        const prepared = [];
+        for (const item of proposed.cases) {
+          const parsed = parseEditableRequest({ requestView: "raw", requestText: item.message });
+          if (!replayOrigin(item.origin) || parsed.error) {
+            variants.planError = replayOrigin(item.origin) ? parsed.error : "replay_invalid_destination";
+            break;
+          }
+          prepared.push({ ...item, parsed });
+        }
+        if (!variants.planError) variants.prepared = prepared;
+      }
+    }
+    renderVariations();
+  }
+
+  function renderVariationMarkers(field) {
+    const control = $(field === "origin" ? "variations-origin" : "variations-message");
+    const preview = $(`variations-marked-${field}`);
+    const value = control.value;
+    const marked = variants.positions.map((position, index) => ({ ...position, number: index + 1 }))
+      .filter(position => position.field === field);
+    const selected = document.activeElement === control && control.selectionStart !== control.selectionEnd
+      ? { start: control.selectionStart, end: control.selectionEnd } : null;
+    const boundaries = [...new Set([0, value.length, ...marked.flatMap(position => [position.start, position.end]),
+      ...(selected ? [selected.start, selected.end] : [])])].sort((a, b) => a - b);
+    const parts = [];
+    for (let index = 0; index < boundaries.length; index++) {
+      const start = boundaries[index];
+      for (const position of marked.filter(item => item.start === start && item.end === start)) {
+        const marker = node("mark", "│");
+        marker.title = tr("variationsPositionNumber", { number: position.number });
+        marker.dataset.position = String(position.number);
+        parts.push(marker);
+      }
+      const end = boundaries[index + 1];
+      if (end === undefined || end === start) continue;
+      const text = value.slice(start, end);
+      const position = marked.find(item => item.start <= start && end <= item.end);
+      const current = selected && selected.start <= start && end <= selected.end;
+      const segment = position ? node("mark", text) : current ? node("span", text) : document.createTextNode(text);
+      if (position) {
+        segment.title = tr("variationsPositionNumber", { number: position.number });
+        segment.dataset.position = String(position.number);
+      }
+      if (current) segment.className = "variations-current-selection";
+      parts.push(segment);
+    }
+    const top = preview.scrollTop;
+    const left = preview.scrollLeft;
+    preview.replaceChildren(...parts);
+    preview.scrollTop = top;
+    preview.scrollLeft = left;
+  }
+
+  function syncVariationMarkerScroll(field) {
+    const control = $(field === "origin" ? "variations-origin" : "variations-message");
+    const preview = $(`variations-marked-${field}`);
+    const height = control.scrollHeight - control.clientHeight;
+    const width = control.scrollWidth - control.clientWidth;
+    preview.scrollTop = height > 0 ? control.scrollTop / height * Math.max(0, preview.scrollHeight - preview.clientHeight) : 0;
+    preview.scrollLeft = width > 0 ? control.scrollLeft / width * Math.max(0, preview.scrollWidth - preview.clientWidth) : 0;
+  }
+
+  function revealVariationMarker(field, number) {
+    const preview = $(`variations-marked-${field}`);
+    preview.querySelector(`mark[data-position="${number}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  function renderVariationsGlobalStatus() {
+    const button = $("variations-global-status");
+    button.hidden = !variants.running || variants.open;
+    button.textContent = variants.running ? tr(variants.outcome || "variationsRunning", {
+      done: humanNumber(variants.results.length), count: humanNumber(variants.planCount),
+    }) : "";
+  }
+
+  function recordVariationResult(result) {
+    variants.results.push(result);
+    if (variants.followNewest) variants.selectedResult = variants.results.length - 1;
+  }
+
+  function selectVariationResult(index) {
+    if (!variants.results[index]) return;
+    variants.selectedResult = index;
+    variants.followNewest = false;
+    renderVariations();
+  }
+
+  function focusVariationResult(button) {
+    button.focus({ preventScroll: true });
+    button.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  function renderVariationResultRows() {
+    const rows = $("variations-result-rows");
+    if (rows.childElementCount > variants.results.length) rows.replaceChildren();
+    for (let index = rows.childElementCount; index < variants.results.length; index++) {
+      const row = node("tr");
+      const button = node("button", String(index + 1), "row-button");
+      button.type = "button";
+      button.dataset.result = String(index);
+      cell(row, "").append(button);
+      for (let column = 0; column < 4; column++) cell(row, "");
+      rows.append(row);
+    }
+    if (rows.dataset.locale !== state.locale || rows.dataset.count !== String(variants.results.length)) {
+      rows.dataset.locale = state.locale;
+      rows.dataset.count = String(variants.results.length);
+      variants.results.forEach((result, index) => {
+        const row = rows.children[index];
+        const values = [result.payloads.filter(value => value !== null).join(" · "),
+          result.error ? tr(result.error) : String(result.status),
+          Number.isSafeInteger(result.bodyBytes) ? humanNumber(result.bodyBytes) : "—",
+          result.durationMs === null ? "—" : `${humanNumber(result.durationMs)} ms`];
+        values.forEach((value, column) => {
+          const item = row.children[column + 1];
+          item.textContent = item.title = value;
+        });
+      });
+    }
+    for (const button of rows.querySelectorAll("button[data-result]")) {
+      button.setAttribute("aria-pressed", String(Number(button.dataset.result) === variants.selectedResult));
+    }
+  }
+
+  function renderVariations() {
+    renderVariationsGlobalStatus();
+    $("variants-saved-view").hidden = variants.section !== "saved";
+    $("variants-run-view").hidden = variants.section !== "run";
+    $("variants-saved-tab").setAttribute("aria-pressed", String(variants.section === "saved"));
+    $("variants-run-tab").setAttribute("aria-pressed", String(variants.section === "run"));
+    $("variants-saved-tab").disabled = variants.running;
+    renderVariationMarkers("origin");
+    renderVariationMarkers("message");
+    const source = $("variations-source");
+    source.textContent = variants.sourceId
+      ? tr("variationsSource", { id: variants.sourceId, origin: variants.sourceOrigin }) : tr("variationsNoSource");
+    const positions = $("variations-positions");
+    positions.replaceChildren(...variants.positions.map((position, index) => {
+      const button = node("button", tr("variationsPosition", {
+        number: index + 1, field: tr(position.field === "origin" ? "variationsTargetField" : "variationsRequestField"),
+        text: (position.field === "origin" ? $("variations-origin") : $("variations-message")).value.slice(position.start, position.end) || "∅",
+      }));
+      button.type = "button";
+      button.dataset.position = String(index);
+      button.title = tr("variationsRemovePosition");
+      button.disabled = variants.running;
+      return button;
+    }));
+    const mode = $("variations-mode").value;
+    const usedSets = mode === "sequential" || mode === "shared" ? 1 : variants.positions.length;
+    for (const field of document.querySelectorAll(".variations-set")) {
+      field.closest("label").hidden = Number(field.dataset.set) >= usedSets;
+      field.disabled = variants.running;
+    }
+    for (const id of ["variations-origin", "variations-message", "variations-mode", "variations-mark-origin",
+      "variations-mark-message", "variations-clear-positions"]) $(id).disabled = variants.running || !variants.sourceId;
+    $("variations-sync-host").disabled = variants.running || !variants.sourceId;
+    const planStatus = $("variations-plan-status");
+    planStatus.dataset.error = String(Boolean(variants.planError));
+    planStatus.textContent = variants.planError
+      ? tr(variants.planError, { count: humanNumber(variants.planCount) })
+      : tr("variationsCount", { count: humanNumber(variants.prepared.length) });
+    const preview = $("variations-preview-case");
+    const cases = variants.prepared ?? [];
+    const signature = `${state.locale}:${cases.length}`;
+    if (preview.dataset.signature !== signature) {
+      preview.dataset.signature = signature;
+      preview.replaceChildren(...cases.map((_, index) => {
+        const option = node("option", tr("variationsCase", { number: humanNumber(index + 1) }));
+        option.value = String(index);
+        return option;
+      }));
+    }
+    variants.selectedPreview = Math.min(variants.selectedPreview, Math.max(0, cases.length - 1));
+    preview.value = String(variants.selectedPreview);
+    preview.disabled = !cases.length;
+    const selectedCase = cases[variants.selectedPreview];
+    $("variations-preview-target").textContent = selectedCase?.origin ?? "";
+    $("variations-preview-request").textContent = selectedCase?.message ?? "";
+    $("variations-start").disabled = replayLocked() || !cases.length || !state.project;
+    $("variations-pause").hidden = $("variations-cancel").hidden = !variants.running;
+    $("variations-pause").textContent = tr(variants.paused ? "variationsResume" : "variationsPause");
+    $("variations-pause").disabled = variants.cancelled;
+    $("variations-cancel").disabled = variants.cancelled;
+    const runStatus = $("variations-run-status");
+    runStatus.textContent = variants.outcome ? tr(variants.outcome, {
+      done: humanNumber(variants.results.length), count: humanNumber(variants.planCount),
+    }) : "";
+    runStatus.dataset.error = String(["variationsTimedOut", "variationsFailed"].includes(variants.outcome));
+    renderVariationResultRows();
+    const result = variants.results[variants.selectedResult];
+    $("variations-result-request").textContent = result ? `${result.origin}\n${result.message}` : "";
+    $("variations-result-response").textContent = result
+      ? result.error ? tr(result.error) : result.response : "";
+  }
+
+  function markVariationPosition(field) {
+    if (!variants.sourceId || variants.running || variants.positions.length >= window.wiresiftVariations.limits.positions) {
+      variants.planError = "variationsPositionLimit";
+      renderVariations();
+      return;
+    }
+    const control = $(field === "origin" ? "variations-origin" : "variations-message");
+    const position = { field, start: control.selectionStart, end: control.selectionEnd };
+    if (variants.positions.some(other => other.field === field
+        && (position.start < other.end && other.start < position.end
+          || position.start === other.start && position.end === other.end))) {
+      variants.planError = "variationsOverlap";
+      renderVariations();
+      return;
+    }
+    variants.positions.push(position);
+    updateVariationsPlan();
+    control.focus({ preventScroll: true });
+    revealVariationMarker(field, variants.positions.length);
+  }
+
+  function cancelVariations(reason = "variationsCancelling") {
+    if (!variants.running) return;
+    variants.cancelled = true;
+    variants.outcome = reason;
+    variants.wake?.();
+    if (variants.pendingAttempt && variants.pendingDispatched) {
+      void callNative({ action: "cancelReplay", attempt: variants.pendingAttempt });
+    }
+    renderVariations();
+  }
+
+  function waitVariations(ms) {
+    return new Promise(resolve => {
+      const timer = setTimeout(() => { variants.wake = null; resolve(); }, ms);
+      variants.wake = () => { clearTimeout(timer); variants.wake = null; resolve(); };
+    });
+  }
+
+  function approveVariationsTargets(cases) {
+    const dialog = $("variations-target-dialog");
+    $("variations-target-summary").textContent = cases.map((item, index) => {
+      const host = item.parsed.headers.find(([name]) => name.toLowerCase() === "host")?.[1] ?? "—";
+      return `${index + 1}. ${item.parsed.method} ${item.origin}${item.parsed.path} · Host: ${host}`;
+    }).join("\n");
+    return new Promise(resolve => {
+      dialog.addEventListener("close", () => resolve(dialog.returnValue === "send"), { once: true });
+      dialog.returnValue = "";
+      dialog.showModal();
+    });
+  }
+
+  async function runVariations() {
+    if (variants.running || replayLocked() || !variants.prepared?.length || !state.project) return;
+    const cases = variants.prepared;
+    const sourceId = variants.sourceId;
+    const project = state.project;
+    if (cases.some(item => item.origin !== variants.sourceOrigin) && !await approveVariationsTargets(cases)) return;
+    if (variants.running || replayLocked() || variants.prepared !== cases || state.project !== project) return;
+    variants.results = [];
+    variants.selectedResult = 0;
+    variants.followNewest = true;
+    variants.running = true;
+    variants.cancelled = variants.paused = false;
+    variants.outcome = "variationsRunning";
+    const runId = ++variants.runId;
+    const deadline = Date.now() + 120000;
+    variants.deadlineTimer = setTimeout(() => {
+      if (variants.runId === runId) cancelVariations("variationsTimedOut");
+    }, 120000);
+    syncControls();
+    for (const item of cases) {
+      if (variants.cancelled || variants.runId !== runId || state.project !== project) break;
+      if (Date.now() >= deadline) { variants.outcome = "variationsTimedOut"; break; }
+      while (variants.paused && !variants.cancelled && Date.now() < deadline) {
+        await waitVariations(Math.min(10000, Math.max(1, deadline - Date.now())));
+      }
+      if (Date.now() >= deadline) { variants.outcome = "variationsTimedOut"; break; }
+      if (variants.cancelled || variants.runId !== runId || state.project !== project) break;
+      const attempt = String(++replayAttempt);
+      variants.pendingAttempt = attempt;
+      variants.pendingDispatched = false;
+      const started = Date.now();
+      const parsed = item.parsed;
+      const reply = await send({
+        action: "replay", id: sourceId, attempt, origin: item.origin, method: parsed.method,
+        path: parsed.path, contentType: "", headers: parsed.headers, bodyBase64: btoa(byteString(parsed.body)),
+      }, () => {
+        if (variants.cancelled || variants.runId !== runId || state.project !== project) return false;
+        variants.pendingDispatched = true;
+        return true;
+      });
+      const dispatched = variants.pendingDispatched;
+      variants.pendingAttempt = null;
+      variants.pendingDispatched = false;
+      if (variants.runId !== runId || state.project !== project) break;
+      if (variants.cancelled && !dispatched) break;
+      const bytes = reply.ok === true ? recordedBodyBytes(reply) : null;
+      const error = bytes === null || !Number.isInteger(reply.status) || !Array.isArray(reply.headers)
+        ? reportedError(reply, "replay_failed") : "";
+      const response = error ? "" : [
+        ["HTTP/1.1", reply.status, literal(reply.reason)].join(" ").trimEnd(),
+        ...reply.headers.slice(0, headerLimit).map(header => `${literal(header?.name)}: ${literal(header?.value)}`),
+        "", showBytes(bytes).value, reply.previewTruncated === true ? tr("workbenchResponseTruncated") : "",
+      ].join("\n");
+      recordVariationResult({ ...item, status: reply.status, bodyBytes: reply.bodyBytes,
+        durationMs: Number.isFinite(reply.durationMs) ? reply.durationMs : null,
+        error, response });
+      variants.outcome = variants.outcome === "variationsTimedOut" ? "variationsTimedOut"
+        : variants.cancelled ? "variationsCancelling" : variants.paused ? "variationsPaused" : "variationsRunning";
+      renderVariations();
+      const remaining = 250 - (Date.now() - started);
+      if (remaining > 0 && !variants.cancelled) await waitVariations(remaining);
+    }
+    if (variants.runId === runId) {
+      clearTimeout(variants.deadlineTimer);
+      variants.deadlineTimer = null;
+      variants.running = false;
+      variants.paused = false;
+      variants.pendingAttempt = null;
+      variants.outcome = variants.outcome === "variationsTimedOut" ? "variationsTimedOut"
+        : variants.cancelled ? "variationsCancelled" : "variationsFinished";
+      renderVariations();
+      syncControls();
+    }
   }
 
   function closeVariants(takeFocus = true) {
@@ -3152,6 +3831,7 @@
 
   function renderVariants() {
     if (!variants.open || comparison?.origin === "variants") return;
+    renderVariations();
     const list = $("variants-list");
     const { phase, error, revision } = workbench.storage;
     const previousFocus = document.activeElement;
@@ -3202,6 +3882,70 @@
   }
 
   function bindVariantsEvents() {
+    $("variants-saved-tab").addEventListener("click", () => { variants.section = "saved"; renderVariants(); });
+    $("variants-run-tab").addEventListener("click", () => { variants.section = "run"; renderVariants(); });
+    for (const id of ["variations-origin", "variations-message"]) {
+      $(id).addEventListener("input", () => {
+        variants.positions = [];
+        updateVariationsPlan();
+      });
+    }
+    $("variations-mode").addEventListener("change", updateVariationsPlan);
+    $("variations-sync-host").addEventListener("change", updateVariationsPlan);
+    for (const field of document.querySelectorAll(".variations-set")) field.addEventListener("input", updateVariationsPlan);
+    for (const field of ["origin", "message"]) {
+      const control = $(field === "origin" ? "variations-origin" : "variations-message");
+      for (const event of ["select", "keyup", "mouseup", "focus"]) {
+        control.addEventListener(event, () => {
+          renderVariationMarkers(field);
+          syncVariationMarkerScroll(field);
+        });
+      }
+      control.addEventListener("scroll", () => syncVariationMarkerScroll(field));
+    }
+    document.addEventListener("selectionchange", () => {
+      if (document.activeElement === $("variations-origin")) renderVariationMarkers("origin");
+      if (document.activeElement === $("variations-message")) renderVariationMarkers("message");
+    });
+    $("variations-mark-origin").addEventListener("click", () => markVariationPosition("origin"));
+    $("variations-mark-message").addEventListener("click", () => markVariationPosition("message"));
+    $("variations-clear-positions").addEventListener("click", () => {
+      variants.positions = [];
+      updateVariationsPlan();
+    });
+    $("variations-positions").addEventListener("click", event => {
+      const button = event.target.closest("button[data-position]");
+      if (!button || variants.running) return;
+      variants.positions.splice(Number(button.dataset.position), 1);
+      updateVariationsPlan();
+    });
+    $("variations-preview-case").addEventListener("change", event => {
+      variants.selectedPreview = Number(event.currentTarget.value);
+      renderVariations();
+    });
+    $("variations-start").addEventListener("click", () => void runVariations());
+    $("variations-pause").addEventListener("click", () => {
+      if (!variants.running || variants.cancelled) return;
+      variants.paused = !variants.paused;
+      if (!variants.paused) variants.wake?.();
+      variants.outcome = variants.paused ? "variationsPaused" : "variationsRunning";
+      renderVariations();
+    });
+    $("variations-cancel").addEventListener("click", () => cancelVariations());
+    $("variations-result-rows").addEventListener("click", event => {
+      const button = event.target.closest("button[data-result]");
+      if (!button) return;
+      selectVariationResult(Number(button.dataset.result));
+    });
+    $("variations-result-rows").addEventListener("focusin", event => {
+      const button = event.target.closest("button[data-result]");
+      if (button) selectVariationResult(Number(button.dataset.result));
+    });
+    $("variations-result-rows").addEventListener("keydown", event => {
+      const button = reportRowNeighbor(event, "data-result");
+      if (!button) return;
+      focusVariationResult(button);
+    });
     const list = $("variants-list");
     const select = id => {
       variants.selected = id;
@@ -6182,7 +6926,7 @@
     const newest = $("show-latest-history");
     newest.hidden = !active.heldLive;
     newest.disabled = pagingBlocked;
-    const projectBusy = locked || Boolean(workbench.pending) || workbench.storage.saving || scope.saving || organizer.saving;
+    const projectBusy = locked || Boolean(workbench.pending) || variants.running || workbench.storage.saving || scope.saving || organizer.saving;
     $("new-project").disabled = $("open-project").disabled = projectBusy;
     $("temporary-project").disabled = projectBusy || state.projectTemporary;
     const copy = $("copy-project");
@@ -6195,6 +6939,7 @@
     }
     $("details-toggle").disabled = $("close-details").disabled = Boolean(pendingAnnotation);
     $("request-workbench").disabled = changingProject || pendingAnnotation !== null || !active.message?.request;
+    $("request-variants").disabled = changingProject || pendingAnnotation !== null || !active.message?.request || variants.running;
     for (const side of sideNames) {
       $(`${side}-decoder`).disabled = changingProject || pendingAnnotation !== null || !active.message?.[side];
       const sourceMenu = $(`${side}-compare-source`);
@@ -6203,8 +6948,12 @@
     }
     for (const button of rowButtons.values()) button.disabled = rowsLocked;
     for (const entry of resources.visible) entry.button.disabled = Boolean(pendingAnnotation);
+    $("newer").hidden = $("older").hidden = active === proxy;
     $("newer").disabled = pagingBlocked || active.pages.length < 2;
     $("older").disabled = pagingBlocked || active.nextBefore === null;
+    const historyRetry = $("history-load-retry");
+    historyRetry.hidden = active !== proxy || !proxy.historyWindow.failed;
+    historyRetry.disabled = pagingBlocked || Boolean(proxy.historyWindow.loading);
     const projectName = state.projectTemporary ? tr("temporaryProject") : state.project;
     $("project-name").textContent = projectName || tr("noProject");
     $("project-name").title = projectName;
@@ -6242,6 +6991,7 @@
     }
     renderWorkbench();
     if (variants.open) renderVariants();
+    renderVariationsGlobalStatus();
     if ($("command-palette").open) renderCommandPalette();
     scheduleListenerAutoStart();
   }
@@ -6318,7 +7068,7 @@
     nativeReading = true;
     // Keep at most one waiting request of each kind; the native bridge admits one active operation.
     const result = job.isCurrent() ? await callNative(job.data) : { ok: false, error: "busy" };
-    const liveReadLost = captureActive() && ["history", "resources", "message"].includes(job.data.action)
+    const liveReadLost = captureActive() && ["history", "resources", "message", "messageHead", "messageChunk"].includes(job.data.action)
       && ["capture_unconfirmed", "no_project"].includes(result.error);
     if (!captureActions.has(job.data.action) && !Object.hasOwn(projectOpening, job.data.action)
         && job.data.action !== "diagnostics"
@@ -6424,7 +7174,10 @@
     if (refresh) {
       target.loaded = false;
       invalidateReview(true);
-      await readPage(proxy, sameFilter ? proxy.pages : [null], query, { preserveSelection: sameFilter });
+      if (sameFilter && historyAwayFromLatest()) {
+        proxy.heldLive = true;
+        syncControls();
+      } else await readPage(proxy, [null], query, { preserveSelection: sameFilter });
       if (state.view === "target" && siteMapOpen()) await readPage(target, [null], target.query, { preserveSelection: true });
     } else if (action === "captureStop" && !sameFilter && !readLocked(proxy)) {
       await readPage(proxy, [null], query);
@@ -6451,7 +7204,7 @@
       space.shownSaved = capture.snapshot.saved;
       return;
     }
-    if (space.pages.length > 1 || $("history-scroll").scrollTop > 0) {
+    if (space === proxy ? historyAwayFromLatest() : space.pages.length > 1 || $("history-scroll").scrollTop > 0) {
       space.heldLive = true;
       syncControls();
       return;
@@ -6532,6 +7285,133 @@
       && Array.isArray(response.rows);
   }
 
+  function historyRequest({ before = null, after = null, through = null, query = proxy.query,
+    scopeOnly = proxy.scopeOnly, criteria = historyDisplay.criteria } = {}) {
+    const request = { action: "history", query: criteria.enabled ? query : "" };
+    if (before !== null) request.before = before;
+    if (after !== null) request.after = after;
+    if (through !== null) request.through = through;
+    if (scopeOnly && criteria.enabled) request.scopeOnly = true;
+    if (criteria.enabled) {
+      if (criteria.statusClass !== null) request.statusClass = criteria.statusClass;
+      if (criteria.bookmarkedOnly) request.bookmarkedOnly = true;
+      if (criteria.source) request.source = criteria.source;
+    }
+    return request;
+  }
+
+  function validHistorySlice(reply, direction, cursor, anchor) {
+    if (!usablePage(reply) || reply.rows.length > historyPageSize || !Array.isArray(reply.rows)
+      || (reply.nextBefore !== null && !validProjectId(reply.nextBefore))) return false;
+    if (direction === "newer" && reply.nextBefore !== null) return false;
+    let previous = null;
+    for (const row of reply.rows) {
+      if (!validProjectId(row?.id)) return false;
+      const id = BigInt(row.id);
+      if (previous !== null && id >= previous) return false;
+      if (direction === "older" && id >= BigInt(cursor)) return false;
+      if (direction === "newer" && id <= BigInt(cursor)) return false;
+      if (anchor !== null && id > BigInt(anchor)) return false;
+      previous = id;
+    }
+    if (reply.nextBefore !== null && (direction !== "older" || BigInt(reply.nextBefore) >= BigInt(cursor)
+      || (previous !== null && BigInt(reply.nextBefore) > previous))) return false;
+    return true;
+  }
+
+  function historyAwayFromLatest() {
+    const window = proxy.historyWindow;
+    const scrollTop = state.view === "proxy" ? $("history-scroll").scrollTop : proxy.scrollTop;
+    return !window.newerEnd || window.pages.length > 1 || scrollTop > 0;
+  }
+
+  function historyRowHeight() {
+    return $("history-rows").querySelector("tr")?.getBoundingClientRect().height || 28;
+  }
+
+  async function loadHistorySlice(direction, { focusBoundary = false } = {}) {
+    const window = proxy.historyWindow;
+    if (state.view !== "proxy" || !state.project || !proxy.loaded || !window.pages.length || window.loading
+      || proxy.readingPage || readLocked(proxy) || state.pendingQuery || historyDisplay.pendingCriteria
+      || window.failed === direction) return false;
+    const first = window.pages[0];
+    const last = window.pages[window.pages.length - 1];
+    const cursor = direction === "older" ? last.nextBefore : first.rows[0]?.id;
+    if (direction === "older" && (window.olderEnd || cursor === null)) return false;
+    if (direction === "newer" && (window.newerEnd || !cursor)) return false;
+    const version = proxy.version;
+    const generation = projectGeneration;
+    const isCurrent = () => proxy.historyWindow === window && proxy.version === version
+      && projectGeneration === generation && state.view === "proxy";
+    window.loading = direction;
+    proxy.error = "";
+    syncControls();
+    const request = historyRequest({
+      before: direction === "older" ? cursor : null,
+      after: direction === "newer" ? cursor : null,
+      through: window.anchor,
+    });
+    const reply = await send(request, isCurrent);
+    window.loading = null;
+    if (!isCurrent()) return false;
+    if (!validHistorySlice(reply, direction, cursor, window.anchor)) {
+      window.failed = direction;
+      proxy.error = reportedError(reply);
+      syncControls();
+      return false;
+    }
+    window.failed = null;
+    proxy.error = "";
+    const rows = reply.rows;
+    if (direction === "older") {
+      window.olderEnd = reply.nextBefore === null;
+      if (rows.length) window.pages.push({ rows, nextBefore: reply.nextBefore });
+      else if (reply.nextBefore !== null) last.nextBefore = reply.nextBefore;
+    } else {
+      window.newerEnd = rows.length < historyPageSize || rows[0]?.id === window.anchor;
+      if (rows.length) window.pages.unshift({ rows, nextBefore: null });
+    }
+    const rowHeight = historyRowHeight();
+    const scroll = $("history-scroll");
+    const priorTop = scroll.scrollTop;
+    let shifted = 0;
+    if (window.pages.length > historyWindowLimit) {
+      const removed = direction === "older" ? window.pages.shift() : window.pages.pop();
+      if (direction === "older") {
+        shifted -= removed.rows.length * rowHeight;
+        window.newerEnd = false;
+      } else window.olderEnd = false;
+    }
+    if (direction === "newer") shifted += rows.length * rowHeight;
+    proxy.rows = window.pages.flatMap(page => page.rows);
+    proxy.nextBefore = window.pages.at(-1)?.nextBefore ?? null;
+    proxy.retainedSelection = Boolean(proxy.selected && !proxy.rows.some(row => row.id === proxy.selected)
+      && (proxy.message || proxy.readingMessage));
+    renderRows();
+    scroll.scrollTop = Math.max(0, priorTop + shifted);
+    if (focusBoundary && rows.length) {
+      const id = direction === "older" ? rows[0].id : rows.at(-1).id;
+      void selectExchange(id);
+      rowButtons.get(id)?.focus({ preventScroll: true });
+      rowButtons.get(id)?.scrollIntoView({ block: "nearest" });
+    }
+    syncControls();
+    if (rows.length || reply.nextBefore !== null) setTimeout(maybeLoadHistory, 0);
+    return rows.length > 0;
+  }
+
+  function maybeLoadHistory() {
+    if (state.view !== "proxy" || !proxy.historyWindow.pages.length || proxy.historyWindow.loading
+      || readLocked(proxy)) return;
+    const scroll = $("history-scroll");
+    if (!proxy.historyWindow.newerEnd && proxy.historyWindow.failed !== "newer" && scroll.scrollTop <= historyEdge) {
+      void loadHistorySlice("newer");
+    } else if (!proxy.historyWindow.olderEnd && proxy.historyWindow.failed !== "older"
+        && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= historyEdge) {
+      void loadHistorySlice("older");
+    }
+  }
+
   function setPage(space, response) {
     const seen = new Set();
     space.rows = response.rows.slice(0, rowLimit).filter(row => {
@@ -6544,6 +7424,14 @@
     });
     space.nextBefore = typeof response.nextBefore === "string" && idPattern.test(response.nextBefore) ? response.nextBefore : null;
     space.loaded = true;
+    if (space === proxy) {
+      space.retainedSelection = false;
+      space.historyWindow = {
+        pages: space.rows.length || space.nextBefore !== null ? [{ rows: space.rows, nextBefore: space.nextBefore }] : [],
+        anchor: space.rows[0]?.id ?? space.nextBefore,
+        newerEnd: true, olderEnd: space.nextBefore === null, loading: null, failed: null,
+      };
+    }
     if (space === target) {
       resources.omittedCount = Number.isSafeInteger(response.omittedCount) && response.omittedCount > 0 ? response.omittedCount : 0;
       buildResources();
@@ -6557,9 +7445,18 @@
 
   async function selectExchange(id) {
     const space = current();
-    if (readLocked(space) || !rowButtons.has(id) || (id === space.selected && (space.message || space.readingMessage))) return;
+    if (readLocked(space) || !rowButtons.has(id)) return;
+    if (id === space.selected && space.message) {
+      if (sideNames.some(side => space.fullMessage[side]?.failed || space.fullMessage[side]?.streamError)) {
+        space.fullMessage = { request: null, response: null };
+        renderMessages();
+      }
+      return;
+    }
+    if (id === space.selected && space.readingMessage) return;
     const version = ++messageVersion;
     space.selected = id;
+    space.retainedSelection = false;
     space.message = null;
     state.error = space.error = "";
     space.readingMessage = true;
@@ -6625,7 +7522,8 @@
 
   function showPage(retryMessage = false) {
     const space = current();
-    if (!shownRows().some(row => row.id === space.selected)) {
+    if (!shownRows().some(row => row.id === space.selected)
+      && !(space === proxy && space.retainedSelection && (space.message || space.readingMessage))) {
       ++messageVersion;
       space.selected = null;
       space.message = null;
@@ -6637,6 +7535,7 @@
     else if (retryMessage && space.selected && !space.message && !space.readingMessage) void selectExchange(space.selected);
     else renderMessages();
     syncControls();
+    if (space === proxy) setTimeout(maybeLoadHistory, 0);
   }
 
   function resetWorkspaces() {
@@ -6732,7 +7631,7 @@
   }
 
   async function selectProject(action) {
-    if (workspaceLocked() || workbench.pending || workbench.storage.saving || scope.saving || organizer.saving) return;
+    if (workspaceLocked() || workbench.pending || variants.running || workbench.storage.saving || scope.saving || organizer.saving) return;
     const temporary = action === "createTemporary";
     if (temporary && state.projectTemporary) return;
     closeComparison(false);
@@ -6832,13 +7731,8 @@
       if (!history && space === current()) renderTree();
       syncControls();
     }
-    const request = history ? { action: "history", query: criteria.enabled ? query : "", before } : { action: "resources", before };
-    if (scopeOnly && (!history || criteria.enabled)) request.scopeOnly = true;
-    if (history && criteria.enabled) {
-      if (criteria.statusClass !== null) request.statusClass = criteria.statusClass;
-      if (criteria.bookmarkedOnly) request.bookmarkedOnly = true;
-      if (criteria.source) request.source = criteria.source;
-    }
+    const request = history ? historyRequest({ before, query, scopeOnly, criteria }) : { action: "resources", before };
+    if (!history && scopeOnly) request.scopeOnly = true;
     const result = await send(request, isCurrent);
     if (!isCurrent()) return;
     if (!incoming) {
@@ -7879,12 +8773,24 @@
     openWorkbench(current().message, null, true);
   });
   $("workspace-variants").addEventListener("click", () => openStandaloneTool("variants"));
+  $("variations-global-status").addEventListener("click", () => {
+    variants.section = "run";
+    openStandaloneTool("variants");
+  });
   $("workspace-comparer").addEventListener("click", () => openStandaloneTool("comparer"));
   document.querySelector(".tools").addEventListener("focusin", event => {
     event.target.scrollIntoView({ block: "nearest", inline: "nearest" });
   });
   setupComparisonInput();
   $("request-workbench").addEventListener("click", event => openWorkbench(current().message, event.currentTarget));
+  $("request-variants").addEventListener("click", () => {
+    const exchange = current().message;
+    if (exchange?.request) seedVariations(newReplayDraft(exchange));
+  });
+  $("workbench-to-variants").addEventListener("click", () => {
+    const draft = workbench.drafts.get(workbench.active);
+    if (draft) seedVariations(draft);
+  });
   $("workbench-back").addEventListener("click", () => closeWorkbench());
   $("workspace-organizer").addEventListener("click", event => openOrganizer(null, event.currentTarget));
   $("request-organizer").addEventListener("click", event => openOrganizer(current().message, event.currentTarget));
@@ -8241,6 +9147,14 @@
     const space = current();
     void readPage(space, [...space.pages, space.nextBefore], space.query, { control: event.currentTarget });
   });
+  $("history-load-retry").addEventListener("click", () => {
+    const window = proxy.historyWindow;
+    const direction = window.failed;
+    if (!direction) return;
+    window.failed = null;
+    proxy.error = "";
+    void loadHistorySlice(direction);
+  });
   $("resource-tree").addEventListener("click", event => {
     const button = event.target.closest("[data-resource-key]");
     const item = resources.items.get(button?.dataset.resourceKey);
@@ -8295,13 +9209,30 @@
     const id = event.target.closest("[data-row-id]")?.dataset.rowId;
     if (id) void selectExchange(id);
   });
+  $("history-scroll").addEventListener("scroll", () => {
+    current().scrollTop = $("history-scroll").scrollTop;
+    if (state.view === "proxy") maybeLoadHistory();
+  });
   $("history-scroll").addEventListener("keydown", event => {
     if (readLocked(current()) || !shownRows().length || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
-    const rowIndex = shownRows().findIndex(row => row.id === current().selected);
+    const rows = shownRows();
+    const focused = event.target.closest?.("[data-row-id]")?.dataset.rowId;
+    const rowIndex = rows.findIndex(row => row.id === (focused ?? current().selected));
+    if (state.view === "proxy" && (event.key === "ArrowDown" || event.key === "End")
+      && rowIndex === rows.length - 1 && !proxy.historyWindow.olderEnd) {
+      void loadHistorySlice("older", { focusBoundary: true });
+      return;
+    }
+    if (state.view === "proxy" && (event.key === "ArrowUp" || event.key === "Home")
+      && rowIndex <= 0 && !proxy.historyWindow.newerEnd) {
+      void loadHistorySlice("newer", { focusBoundary: true });
+      return;
+    }
     const advance = event.key === "ArrowUp" ? rowIndex - 1 : rowIndex + 1;
-    const index = event.key === "Home" ? 0 : event.key === "End" ? shownRows().length - 1 : Math.max(0, Math.min(advance, shownRows().length - 1));
-    const id = shownRows()[index].id;
+    const index = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1
+      : Math.max(0, Math.min(rowIndex < 0 ? (event.key === "ArrowUp" ? rows.length - 1 : 0) : advance, rows.length - 1));
+    const id = rows[index].id;
     void selectExchange(id);
     rowButtons.get(id)?.focus();
   });
@@ -8312,6 +9243,17 @@
       const side = toolbar.dataset.side;
       current().display[side] = button.dataset.mode;
       renderMessage(side);
+    });
+  }
+  for (const side of sideNames) {
+    $(`${side}-message`).addEventListener("scroll", event => {
+      const pre = event.currentTarget;
+      const space = current();
+      const full = space.fullMessage[side];
+      if (!full?.ready || full.id !== space.message?.id || full.pending || full.streamError || full.suppressScroll) return;
+      if (pre.scrollTop <= 80 && (full.chunks[0]?.offset ?? 0) > 0) {
+        void shiftFullMessage(space, side, "backward");
+      } else maybeExtendFullMessage(side);
     });
   }
   $("details-toggle").addEventListener("click", () => revealDetails($("details").hidden));
@@ -8494,7 +9436,8 @@
       closeComparison();
       return;
     }
-    if (event.key === "Escape" && (variants.open || comparisonInput.open) && !event.defaultPrevented) {
+    if (event.key === "Escape" && (variants.open || comparisonInput.open) && !event.defaultPrevented
+        && !$("variations-target-dialog").open) {
       event.preventDefault();
       closeStandaloneTools();
       focusWorkspace({ preventScroll: true });

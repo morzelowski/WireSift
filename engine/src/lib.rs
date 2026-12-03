@@ -37,6 +37,7 @@ const LIFETIME: Duration = Duration::from_secs(30);
 const TUNNEL_LIFETIME: Duration = Duration::from_secs(300);
 const INSPECTED_CERT_LIMIT: usize = 64;
 const DNS_SHUTDOWN_GRACE: Duration = Duration::from_millis(100);
+static NEXT_CAPTURE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
 pub struct Origin {
@@ -236,6 +237,21 @@ pub(crate) struct Exchange {
     pub response_bytes: u64,
     pub tls: Option<TlsMetadata>,
     pub client_socket: Option<HttpClientSocket>,
+    pub capture_id: u64,
+    pub request_first_line: String,
+    pub response_first_line: String,
+}
+
+pub(crate) struct BodyChunk {
+    pub capture_id: u64,
+    pub direction: u8,
+    pub offset: u64,
+    pub data: Vec<u8>,
+}
+
+pub(crate) enum CaptureEvent {
+    Chunk(BodyChunk),
+    Exchange(Box<Exchange>),
 }
 
 #[derive(Default)]
@@ -341,7 +357,7 @@ impl Capture {
     pub fn start(
         origin: Option<Arc<Origin>>,
         bind_address: SocketAddr,
-    ) -> io::Result<(Self, mpsc::Receiver<Exchange>)> {
+    ) -> io::Result<(Self, mpsc::Receiver<CaptureEvent>)> {
         Self::start_routed(origin.map_or(Routing::Local, Routing::Fixed), bind_address)
     }
 
@@ -350,7 +366,7 @@ impl Capture {
         upstream: Option<(&str, u16)>,
         dns_preference: &str,
         ca_directory: Option<&Path>,
-    ) -> io::Result<(Self, mpsc::Receiver<Exchange>)> {
+    ) -> io::Result<(Self, mpsc::Receiver<CaptureEvent>)> {
         let inspection = ca_directory
             .map(Inspection::load)
             .transpose()?
@@ -367,7 +383,7 @@ impl Capture {
     fn start_routed(
         routing: Routing,
         bind_address: SocketAddr,
-    ) -> io::Result<(Self, mpsc::Receiver<Exchange>)> {
+    ) -> io::Result<(Self, mpsc::Receiver<CaptureEvent>)> {
         let host = bind_address.ip();
         let same_device = !matches!(routing, Routing::Fixed(_)) && !host.is_loopback();
         let ipv4_wildcard = same_device && host == IpAddr::V4(Ipv4Addr::UNSPECIFIED);
@@ -444,7 +460,7 @@ async fn accept(
     listener_endpoint: SocketAddr,
     routing: Routing,
     same_device: bool,
-    send: mpsc::Sender<Exchange>,
+    send: mpsc::Sender<CaptureEvent>,
     mut stop: oneshot::Receiver<()>,
     counters: Arc<Counters>,
 ) {
@@ -515,7 +531,7 @@ async fn handle(
     client_socket: Option<HttpClientSocket>,
     listener_endpoint: SocketAddr,
     routing: &Routing,
-    send: &mpsc::Sender<Exchange>,
+    send: &mpsc::Sender<CaptureEvent>,
     counters: &Counters,
     slots: &ConnectionSlots,
 ) {
@@ -603,6 +619,7 @@ async fn handle(
                         &mut response_started,
                         Some(metadata),
                         true,
+                        send,
                     )
                     .await
                 }
@@ -623,6 +640,7 @@ async fn handle(
                 &mut response_started,
                 None,
                 true,
+                send,
             )
             .await
         }
@@ -633,7 +651,11 @@ async fn handle(
             exchange.started_ns = started_ns;
             exchange.duration_ns = nanos(started.elapsed());
             exchange.client_socket = client_socket;
-            if send.try_send(exchange).is_err() {
+            if send
+                .send(CaptureEvent::Exchange(Box::new(exchange)))
+                .await
+                .is_err()
+            {
                 counters.event_drops.fetch_add(1, Relaxed);
             }
         }
@@ -679,7 +701,7 @@ async fn handle_inspected_connect<R, W>(
     listener: SocketAddr,
     route: &public_web::Route,
     inspection: &Inspection,
-    send: &mpsc::Sender<Exchange>,
+    send: &mpsc::Sender<CaptureEvent>,
     counters: &Counters,
     client_socket: Option<HttpClientSocket>,
     deadline: tokio::time::Instant,
@@ -778,6 +800,7 @@ async fn handle_inspected_connect<R, W>(
                 &mut response_started,
                 Some(metadata.clone()),
                 false,
+                send,
             ),
         )
         .await;
@@ -786,7 +809,11 @@ async fn handle_inspected_connect<R, W>(
                 exchange.started_ns = started_ns;
                 exchange.duration_ns = nanos(started.elapsed());
                 exchange.client_socket = client_socket;
-                if send.try_send(exchange).is_err() {
+                if send
+                    .send(CaptureEvent::Exchange(Box::new(exchange)))
+                    .await
+                    .is_err()
+                {
                     counters.event_drops.fetch_add(1, Relaxed);
                 }
                 if !keep_alive {
@@ -841,12 +868,14 @@ async fn forward<R, W, S>(
     response_started: &mut bool,
     tls: Option<TlsMetadata>,
     close_client: bool,
+    send: &mpsc::Sender<CaptureEvent>,
 ) -> Result<(Exchange, bool), u16>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
     S: AsyncBufRead + AsyncWrite + Unpin,
 {
+    let capture_id = NEXT_CAPTURE_ID.fetch_add(1, Relaxed);
     let authority = origin.authority();
     let request_close = connection_close(&request.headers);
     let mut request_headers = end_to_end(request.headers, true);
@@ -854,11 +883,11 @@ where
     if let Framing::Fixed(length) = request.framing {
         request_headers.push(header("Content-Length", length.to_string().as_bytes()));
     }
-    let first_line = format!("{} {} HTTP/1.1", request.method, request.target);
+    let request_first_line = format!("{} {} HTTP/1.1", request.method, request.target);
     http::write_all(
         &mut upstream,
         &serialize_head(
-            &first_line,
+            &request_first_line,
             &request_headers,
             false,
             close_client || request_close,
@@ -867,10 +896,23 @@ where
     )
     .await
     .map_err(upstream_status)?;
-    let request_body =
-        http::forward_body(reader, &mut upstream, request.framing, IDLE_TIMEOUT, false)
-            .await
-            .map_err(request_body_status)?;
+    if close_client || request_close {
+        request_headers.push(header("Connection", b"close"));
+    }
+    let request_body = http::forward_body_recorded(
+        reader,
+        &mut upstream,
+        request.framing,
+        IDLE_TIMEOUT,
+        false,
+        Some(http::BodyRecorder {
+            sender: send,
+            capture_id,
+            direction: 0,
+        }),
+    )
+    .await
+    .map_err(request_body_status)?;
     timeout(IDLE_TIMEOUT, upstream.flush())
         .await
         .map_err(|_| 504u16)?
@@ -899,12 +941,12 @@ where
             }
         }
     }
-    let first_line = format!("HTTP/1.1 {} {}", response.status, response.reason);
+    let response_first_line = format!("HTTP/1.1 {} {}", response.status, response.reason);
     *response_started = true;
     http::write_all(
         writer,
         &serialize_head(
-            &first_line,
+            &response_first_line,
             &response_headers,
             chunked,
             close_client || !keep_alive,
@@ -913,12 +955,23 @@ where
     )
     .await
     .map_err(upstream_status)?;
-    let response_body = http::forward_body(
+    if chunked {
+        response_headers.push(header("Transfer-Encoding", b"chunked"));
+    }
+    if close_client || !keep_alive {
+        response_headers.push(header("Connection", b"close"));
+    }
+    let response_body = http::forward_body_recorded(
         &mut upstream,
         writer,
         response.framing,
         IDLE_TIMEOUT,
         chunked,
+        Some(http::BodyRecorder {
+            sender: send,
+            capture_id,
+            direction: 1,
+        }),
     )
     .await
     .map_err(upstream_status)?;
@@ -943,6 +996,9 @@ where
             response_bytes: response_body.total,
             tls,
             client_socket: None,
+            capture_id,
+            request_first_line,
+            response_first_line,
         },
         keep_alive,
     ))
@@ -1095,6 +1151,15 @@ fn checked_epoch_nanos(time: SystemTime) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn next_exchange(records: &mut mpsc::Receiver<CaptureEvent>) -> Option<Exchange> {
+        loop {
+            match records.recv().await? {
+                CaptureEvent::Exchange(exchange) => return Some(*exchange),
+                CaptureEvent::Chunk(_) => continue,
+            }
+        }
+    }
 
     fn request(target: &str, host: &str) -> http::RequestHead {
         http::RequestHead {
@@ -1282,7 +1347,7 @@ mod tests {
             assert!(response.starts_with(b"HTTP/1.1 200 OK\r\n"));
             assert!(response.ends_with(b"\r\n\r\nOK"));
             assert_eq!(
-                records.recv().await.unwrap().url,
+                next_exchange(&mut records).await.unwrap().url,
                 format!("http://{authority}/synthetic")
             );
             server.await.unwrap();
@@ -1292,7 +1357,7 @@ mod tests {
             for mut tunnel in tunnels {
                 assert_eq!(tunnel.read(&mut [0]).await.unwrap(), 0);
             }
-            assert!(records.recv().await.is_none());
+            assert!(next_exchange(&mut records).await.is_none());
         })
         .await
         .expect("desktop tunnel and local HTTP test did not finish in time");
@@ -1437,7 +1502,7 @@ mod tests {
             let mut body = [0; 2];
             browser_tls.read_exact(&mut body).await.unwrap();
             assert_eq!(&body, b"OK");
-            let exchange = timeout(Duration::from_secs(2), records.recv())
+            let exchange = timeout(Duration::from_secs(2), next_exchange(&mut records))
                 .await
                 .unwrap()
                 .unwrap();

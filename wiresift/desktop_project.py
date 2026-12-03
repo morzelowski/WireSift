@@ -81,6 +81,7 @@ _JS_INTEGER_MAX = 2**53 - 1
 _HEADER_COUNT = 20
 _HEADER_VALUE_LENGTH = 512
 _BODY_BYTES = 4096
+_BODY_FRAME_BYTES = 32 * 1024
 _RENDERED_TEXT = 16000
 _DETAIL_ROWS = 32
 _DETAIL_TEXT_CHARS = 256
@@ -116,13 +117,18 @@ def _id(value: object) -> int:
     return parsed
 
 
-def _history_request(command: dict) -> tuple[str, int | None]:
+def _history_request(command: dict) -> tuple[str, int | None, int | None, int | None]:
     query = command.get("query", "")
     cursor = command.get("before")
+    after = command.get("after")
+    through = command.get("through")
     if not isinstance(query, str) or len(query) > HISTORY_FILTER_QUERY_LIMIT or "\0" in query:
         raise ValueError("Invalid history search")
+    if cursor is not None and after is not None:
+        raise ValueError("History cursors cannot be combined")
     query.encode("utf-8")
-    return query, None if cursor is None else _id(cursor)
+    return (query, None if cursor is None else _id(cursor),
+            None if after is None else _id(after), None if through is None else _id(through))
 
 
 def _scope_only(command: dict) -> bool:
@@ -160,15 +166,18 @@ def _passphrase(value: object) -> str:
 
 
 def _history(
-    project: Project, path: Path, query: str, before: int | None, *, scope_only: bool = False,
+    project: Project, path: Path, query: str, before: int | None, *, after: int | None = None,
+    through: int | None = None, scope_only: bool = False,
     status_class: int | None = None, bookmarked_only: bool = False, source: str | None = None,
 ) -> dict:
     rows = project.history(
-        query, before_id=before, limit=_PAGE_SIZE + 1, scope_only=scope_only,
+        query, before_id=before, after_id=after, through_id=through, limit=_PAGE_SIZE + 1, scope_only=scope_only,
         status_class=status_class, bookmarked_only=bookmarked_only, source=source,
     )
     visible = []
     page = rows[:_PAGE_SIZE]
+    if after is not None:
+        page = list(reversed(page))
     imported = project.har_imported_history_flags([row.id for row in page])
     for row in page:
         if type(row.status) is not int or not 100 <= row.status <= 599:
@@ -188,7 +197,7 @@ def _history(
             "source": "har" if row.id in imported else "recorded",
         }
         visible.append(record)
-    next_before = str(rows[_PAGE_SIZE - 1].id) if len(rows) > _PAGE_SIZE else None
+    next_before = str(rows[_PAGE_SIZE - 1].id) if after is None and len(rows) > _PAGE_SIZE else None
     return {"ok": True, "project": visible_text(path.name, multiline=False), "rows": visible, "nextBefore": next_before}
 
 
@@ -501,8 +510,15 @@ def _selected_exchange(project: Project, exchange_id: int, *, include_details: b
         return {"ok": False, "error": "project_read_failed"}
     annotation = project.annotation_preview(exchange_id)
     request = _message(f"{method} {url}", exchange.request)
+    request_state = project.get_exchange_body_chunk(exchange_id, "request", 0, 1)
+    response_state = project.get_exchange_body_chunk(exchange_id, "response", 0, 1)
+    assert request_state is not None and response_state is not None
+    request["bodyAvailableBytes"] = _count(request_state.available_bytes)
+    request["bodyComplete"] = request_state.complete
     request["previewTruncated"] |= line_truncated
     response = _message(f"HTTP {exchange.status}", exchange.response)
+    response["bodyAvailableBytes"] = _count(response_state.available_bytes)
+    response["bodyComplete"] = response_state.complete
     provenance = project.har_provenance(exchange_id)
     source = None
     if provenance is not None:
@@ -523,6 +539,39 @@ def _selected_exchange(project: Project, exchange_id: int, *, include_details: b
     }
     if include_details:
         _attach_http_details(reply, exchange, method, source)
+    return reply
+
+
+def _message_chunk(project: Project, exchange_id: int, side: str, offset: int, limit: int) -> dict:
+    try:
+        chunk = project.get_exchange_body_chunk(exchange_id, side, offset, limit)
+    except ValueError:
+        return {"ok": False, "error": "invalid_request"}
+    if chunk is None:
+        return {"ok": False, "error": "not_found"}
+    return {
+        "ok": True, "id": str(exchange_id), "side": side, "offset": offset,
+        "nextOffset": chunk.next_offset,
+        "availableBytes": _count(chunk.available_bytes), "totalBytes": _count(chunk.total_bytes),
+        "complete": chunk.complete,
+        "bodyBase64": b64encode(chunk.data).decode("ascii"),
+    }
+
+
+def _message_head(project: Project, exchange_id: int, side: str) -> dict:
+    head = project.get_exchange_message_head(exchange_id, side)
+    if head is None:
+        return {"ok": False, "error": "not_found"}
+    first_line, headers, complete = head
+    reply = {
+        "ok": True, "id": str(exchange_id), "side": side,
+        "firstLine": visible_text(first_line, multiline=False),
+        "headers": [] if headers is None else _visible_headers(headers),
+        "headComplete": complete,
+    }
+    if len(_encode_reply(reply)) + 1 > _REPLY_BYTES:
+        # A pathological legacy head cannot be represented in the bounded desktop frame.
+        reply.update(firstLine="", headers=[], headComplete=False)
     return reply
 
 
@@ -610,17 +659,23 @@ def read_project(path: Path, command: object, *, expected_stamp: str | None = No
     if not isinstance(command, dict):
         return {"ok": False, "error": "invalid_request"}
     action = command.get("action")
-    if action not in ("open", "history", "resources", "message", "workbenchLoad", "scopeLoad", "listenerSettingsLoad", "organizerLoad",
+    if action not in ("open", "history", "resources", "message", "messageHead", "messageChunk", "workbenchLoad", "scopeLoad", "listenerSettingsLoad", "organizerLoad",
                       "evidencePreview", "harPreview", "apiCompare", "historyFilters", "passiveReview",
                       "reviewReportPreview", "searchMessages", "resourceSummary", "resourceReportPreview", "caStatus"):
         return {"ok": False, "error": "invalid_request"}
     if action == "history" and not command.keys() <= {
-        "action", "query", "before", "scopeOnly", "statusClass", "bookmarkedOnly", "source", "_passphrase",
+        "action", "query", "before", "after", "through", "scopeOnly", "statusClass", "bookmarkedOnly", "source", "_passphrase",
     }:
         return {"ok": False, "error": "invalid_request"}
     if action != "history" and command.keys() & {"statusClass", "bookmarkedOnly", "source"}:
         return {"ok": False, "error": "invalid_request"}
+    if action != "history" and command.keys() & {"after", "through"}:
+        return {"ok": False, "error": "invalid_request"}
     if action == "resources" and not command.keys() <= {"action", "before", "scopeOnly", "_passphrase"}:
+        return {"ok": False, "error": "invalid_request"}
+    if action == "messageHead" and command.keys() - {"_passphrase"} != {"action", "id", "side"}:
+        return {"ok": False, "error": "invalid_request"}
+    if action == "messageChunk" and command.keys() - {"_passphrase"} != {"action", "id", "side", "offset", "limit"}:
         return {"ok": False, "error": "invalid_request"}
     if action in ("workbenchLoad", "scopeLoad", "listenerSettingsLoad", "organizerLoad", "historyFilters", "caStatus") and (
         expected_stamp is None or not command.keys() <= {"action", "_passphrase"}
@@ -656,8 +711,15 @@ def read_project(path: Path, command: object, *, expected_stamp: str | None = No
         search = parse_search_request(command, allow_private=True) if action == "searchMessages" else None
         resource_summary = parse_resource_summary_request(command, allow_private=True) if action == "resourceSummary" else None
         resource_report = parse_resource_report_request(command, allow_private=True) if action == "resourceReportPreview" else None
-        query, before = _history_request(command) if search is None else ("", None)
-        exchange_id = _id(command.get("id")) if action in ("message", "evidencePreview") else None
+        query, before, after, through = _history_request(command) if search is None else ("", None, None, None)
+        exchange_id = _id(command.get("id")) if action in ("message", "messageHead", "messageChunk", "evidencePreview") else None
+        side = command.get("side") if action in ("messageHead", "messageChunk") else None
+        if action in ("messageHead", "messageChunk") and side not in ("request", "response"):
+            raise ValueError("Invalid message side")
+        offset, limit = command.get("offset"), command.get("limit")
+        if action == "messageChunk" and (type(offset) is not int or not 0 <= offset <= _JS_INTEGER_MAX
+                                          or type(limit) is not int or not 1 <= limit <= _BODY_FRAME_BYTES):
+            raise ValueError("Invalid message chunk")
         scope_only = _scope_only(command)
         status_class, bookmarked_only, source = _history_selectors(command)
         report_selection = _review_report_selection(command) if action == "reviewReportPreview" else None
@@ -712,6 +774,10 @@ def read_project(path: Path, command: object, *, expected_stamp: str | None = No
                 result = _review_report_preview(project, scope_only=scope_only, rule=rule, exchange_id=selected_exchange)
             elif action == "evidencePreview":
                 result = _evidence_preview(project, exchange_id, command["format"])
+            elif action == "messageHead":
+                result = _message_head(project, exchange_id, side)
+            elif action == "messageChunk":
+                result = _message_chunk(project, exchange_id, side, offset, limit)
             elif har_path is not None:
                 result = _har_preview(har_path)
             elif api is not None:
@@ -721,7 +787,7 @@ def read_project(path: Path, command: object, *, expected_stamp: str | None = No
                 result = _selected_exchange(project, exchange_id)
             else:
                 result = _history(
-                    project, path, query, before, scope_only=scope_only,
+                    project, path, query, before, after=after, through=through, scope_only=scope_only,
                     status_class=status_class, bookmarked_only=bookmarked_only, source=source,
                 )
         if closed_project_signature(path) != before_read:
@@ -1011,7 +1077,7 @@ def change_history_filter(path: Path, command: object, *, expected_stamp: str) -
             if not isinstance(name, str) or not name.strip() or len(name) > HISTORY_FILTER_NAME_LIMIT or "\0" in name:
                 raise ValueError("Invalid history filter name")
             name.encode("utf-8")
-            query, _ = _history_request(command)
+            query, _, _, _ = _history_request(command)
             status_class, bookmarked_only, _ = _history_selectors(command)
         else:
             filter_id = _id(command["id"])

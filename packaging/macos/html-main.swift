@@ -248,7 +248,7 @@ private struct Request: Sendable {
     }
 
     enum Action: String, Sendable {
-        case open, create, createTemporary, projectEncryptedCopy, history, resources, message, annotate, replay, cancelReplay
+        case open, create, createTemporary, projectEncryptedCopy, history, resources, message, messageHead, messageChunk, annotate, replay, cancelReplay
         case setLocale, setPreference
         case captureStart, captureStatus, captureStop, browserOpen, browserCaAcknowledge
         case workbenchLoad, workbenchSave, scopeLoad, scopeSave
@@ -293,7 +293,12 @@ private struct Request: Sendable {
     let action: Action
     var query: String?
     var before: String?
+    var after: String?
+    var through: String?
     var id: String?
+    var messageSide: String?
+    var chunkOffset: Int?
+    var chunkLimit: Int?
     var locale: String?
     var preference: DesktopPreference?
     var note: String?
@@ -349,7 +354,7 @@ private struct Request: Sendable {
             self.preference = preference
         case .history, .resources:
             let allowed: Set<String> = action == .history
-                ? ["action", "query", "before", "scopeOnly", "statusClass", "bookmarkedOnly", "source"]
+                ? ["action", "query", "before", "after", "through", "scopeOnly", "statusClass", "bookmarkedOnly", "source"]
                 : ["action", "before", "scopeOnly"]
             guard keys.isSubset(of: allowed) else { return nil }
             if let value = fields["query"] {
@@ -360,6 +365,17 @@ private struct Request: Sendable {
             if let value = fields["before"], !(value is NSNull) {
                 guard let before = Self.identifier(value) else { return nil }
                 self.before = before
+            }
+            if action == .history {
+                if let value = fields["after"] {
+                    guard let after = Self.identifier(value) else { return nil }
+                    self.after = after
+                }
+                if let value = fields["through"] {
+                    guard let through = Self.identifier(value) else { return nil }
+                    self.through = through
+                }
+                guard before == nil || after == nil else { return nil }
             }
             if let value = fields["scopeOnly"] {
                 guard let flag = value as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return nil }
@@ -423,6 +439,21 @@ private struct Request: Sendable {
         case .message:
             guard keys == ["action", "id"], let id = Self.identifier(fields["id"]) else { return nil }
             self.id = id
+        case .messageHead:
+            guard keys == ["action", "id", "side"], let id = Self.identifier(fields["id"]),
+                  let side = fields["side"] as? String, ["request", "response"].contains(side) else { return nil }
+            self.id = id
+            messageSide = side
+        case .messageChunk:
+            guard keys == ["action", "id", "side", "offset", "limit"],
+                  let id = Self.identifier(fields["id"]),
+                  let side = fields["side"] as? String, ["request", "response"].contains(side),
+                  let offset = Self.integer(fields["offset"], in: 0...9_007_199_254_740_991),
+                  let limit = Self.integer(fields["limit"], in: 1...32_768) else { return nil }
+            self.id = id
+            messageSide = side
+            chunkOffset = offset
+            chunkLimit = limit
         case .annotate:
             guard keys == ["action", "id", "note", "bookmarked"], let id = Self.identifier(fields["id"]),
                   let note = fields["note"] as? String, note.utf8.count <= noteLimit * 4,
@@ -772,7 +803,12 @@ private struct Request: Sendable {
         var fields: [String: Any] = ["action": action.rawValue]
         if let query { fields["query"] = query }
         if let before { fields["before"] = before }
+        if let after { fields["after"] = after }
+        if let through { fields["through"] = through }
         if let id { fields["id"] = id }
+        if let messageSide { fields["side"] = messageSide }
+        if let chunkOffset { fields["offset"] = chunkOffset }
+        if let chunkLimit { fields["limit"] = chunkLimit }
         if let note { fields["note"] = note }
         if let bookmarked { fields["bookmarked"] = bookmarked }
         if let snapshot { fields["snapshot"] = snapshot }
@@ -1030,7 +1066,7 @@ private final class DesktopResources: NSObject, WKURLSchemeHandler {
     private static let types = [
         "/index.html": "text/html", "/styles.css": "text/css",
         "/app.js": "text/javascript", "/locales.js": "text/javascript", "/comparison.js": "text/javascript",
-        "/decoder.js": "text/javascript", "/traffic-statistics.js": "text/javascript",
+        "/decoder.js": "text/javascript", "/traffic-statistics.js": "text/javascript", "/variations.js": "text/javascript",
     ]
     private static let policy = """
         default-src 'none'; script-src wiresift:; style-src 'unsafe-inline' wiresift:;
@@ -1424,7 +1460,17 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
             return
         }
         webView.callAsyncJavaScript("""
-            const bridge = window.webkit.messageHandlers.wiresift;
+            const nativeBridge = window.webkit.messageHandlers.wiresift;
+            const bridge = { postMessage: async request => {
+                const deadline = performance.now() + 7000;
+                let reply;
+                do {
+                    reply = await nativeBridge.postMessage(request);
+                    if (reply.error !== 'busy') return reply;
+                    await new Promise(resolve => setTimeout(resolve, 25));
+                } while (performance.now() < deadline);
+                return reply;
+            }};
             if (!window.wiresiftPreferences || !Object.isFrozen(window.wiresiftPreferences)) return false;
             const noProject = await bridge.postMessage({action: 'history'});
             if (noProject.ok || noProject.error !== 'no_project') return false;
@@ -1606,11 +1652,27 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
             if (!await waitFor(() => find('#history-rows tr') && find('#capture-start')?.disabled === false)) return false;
             if (hex.disabled) find('#history-rows tr').click();
             if (!await waitFor(() => !hex.disabled && response.textContent.trim())) return false;
+            if (!await waitFor(() => Boolean(response.dataset.fullSignature))) return false;
             const history = await bridge.postMessage({action: 'history', query: '', before: null});
             const id = history.rows?.[0]?.id;
             if (!history.ok || '_passphrase' in history || typeof id !== 'string') return false;
             const message = await bridge.postMessage({action: 'message', id});
             if (!message.ok || '_passphrase' in message || !message.response?.hex) return false;
+            const fullHead = await bridge.postMessage({action: 'messageHead', id, side: 'response'});
+            const fullChunk = await bridge.postMessage({action: 'messageChunk', id, side: 'response', offset: 0, limit: 32768});
+            if (!fullHead.ok || !fullChunk.ok || fullHead.id !== id || fullChunk.id !== id ||
+                fullChunk.nextOffset !== fullChunk.totalBytes || !fullChunk.complete) return false;
+            const newline = String.fromCharCode(10);
+            const fullBytes = Uint8Array.from(atob(fullChunk.bodyBase64), character => character.charCodeAt(0));
+            const hexRows = [];
+            for (let offset = 0; offset < fullBytes.length; offset += 16) {
+                const row = fullBytes.subarray(offset, offset + 16);
+                const pairs = Array.from(row, value => value.toString(16).padStart(2, '0')).join(' ').padEnd(47, ' ');
+                const ascii = Array.from(row, value => value >= 32 && value < 127 ? String.fromCharCode(value) : '.').join('');
+                hexRows.push(`${offset.toString(16).padStart(8, '0')}  ${pairs}  ${ascii}`);
+            }
+            const expectedFullHex = [fullHead.firstLine, ...fullHead.headers.map(field => `${field.name}: ${field.value}`)].join(newline)
+                + newline + newline + hexRows.join(newline);
             const queryGroup = find('[data-inspector-group="query"]');
             if (message.details?.attributes?.path !== '/inventory' ||
                 queryGroup?.querySelector('dt')?.textContent !== 'synthetic-query-marker' ||
@@ -1651,7 +1713,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
             }
             hex.click();
             if (!await waitFor(() => hex.getAttribute('aria-pressed') === 'true' &&
-                                    response.textContent === message.response.hex)) return false;
+                                    response.textContent === expectedFullHex)) return false;
             const resources = await bridge.postMessage({action: 'resources', before: null});
             if (!resources.ok || '_projectStamp' in resources || '_passphrase' in resources ||
                 !Array.isArray(resources.rows)) return false;
@@ -2018,6 +2080,23 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
                       let snapshot = reply["snapshot"] as? String,
                       snapshot.utf8.count <= workspaceDocumentLimit else { return failure("workbench_load_failed") }
                 return ["ok": true, "snapshot": snapshot]
+            }
+            if action == .messageHead {
+                guard Set(reply.keys) == ["ok", "id", "side", "firstLine", "headers", "headComplete"],
+                      reply["ok"] as? Bool == true, reply["id"] as? String == request.id,
+                      reply["side"] as? String == request.messageSide,
+                      reply["firstLine"] is String, reply["headers"] is [[String: String]],
+                      reply["headComplete"] is Bool else { return failure("project_read_failed") }
+                return reply
+            }
+            if action == .messageChunk {
+                guard Set(reply.keys) == ["ok", "id", "side", "offset", "nextOffset", "availableBytes", "totalBytes", "complete", "bodyBase64"],
+                      reply["ok"] as? Bool == true, reply["id"] as? String == request.id,
+                      reply["side"] as? String == request.messageSide,
+                      reply["offset"] as? Int == request.chunkOffset,
+                      reply["nextOffset"] is Int, reply["bodyBase64"] is String,
+                      reply["complete"] is Bool else { return failure("project_read_failed") }
+                return reply
             }
             let expected: Set<String> = ["ok", "id", "method", "url", "status", "request", "response", "annotation"]
             let keys = Set(reply.keys)

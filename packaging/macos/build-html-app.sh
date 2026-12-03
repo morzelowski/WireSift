@@ -100,7 +100,7 @@ PYTHONHASHSEED=0 PYINSTALLER_CONFIG_DIR="$work/pyinstaller" \
     --specpath "$work" --workpath "$work/bundle-build" --distpath "$work/bundle-dist" "$work/WireSift.py"
 
 /usr/bin/ditto "$work/bundle-dist/WireSift.app" "$contents/Helpers/WireSiftRuntime.app"
-for asset in index.html styles.css app.js locales.js comparison.js decoder.js traffic-statistics.js; do
+for asset in index.html styles.css app.js locales.js comparison.js decoder.js traffic-statistics.js variations.js; do
     cp "$source_root/wiresift/desktop_html/$asset" "$contents/Resources/Desktop/$asset"
 done
 cp "$source_root/LICENSE" "$contents/Resources/LICENSE"

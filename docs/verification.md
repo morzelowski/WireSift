@@ -1,5 +1,21 @@
 # Prototype verification
 
+## Seamless HTTP history and complete messages
+
+### History without page controls
+
+Proxy HTTP history fetches 50 matching rows at a time with bounded forward and reverse keyset cursors. The desktop keeps at most four pages (200 rows) rendered, retains the selected exchange, and lets the reader reach older or newer rows by scrolling. A local bundled Chromium probe traversed 305 synthetic records in both directions while keeping at most 200 DOM rows. Project and bridge regressions cover cursor ordering, active capture, the Resources view, and saved history filters. Installed GUI interaction on Linux and Windows remains open.
+
+### Complete captured HTTP messages
+
+Schema v10 stores complete decoded HTTP entity bodies from new Rust and retained Python captures as 64 KiB fragments inside the ordinary SQLite or encrypted SQLCipher project. The desktop reads exact recorded request and response heads and arbitrary 32 KiB body slices. Raw and Hex views stream up to eight fragments at once, including reverse scrolling; Pretty retains JSON formatting for a complete small message. A bundled Chromium probe traversed a 300 KB one-line body to its end and back without adding a line break at a fragment boundary. A focused regression covers a UTF-8 character split across fragments and independent Proxy and Target reads. Source tests cover v1–v9 migration, encryption, live reads, and chunk consistency. The Rust library tests, Clippy, Swift typecheck, and Linux bridge tests passed locally. The 0.1.48 packaged Apple Silicon WKWebView smoke checked full Hex in ordinary and encrypted projects and recorded local requests into both. Installed Linux and Windows interaction remains open; Windows compilation awaits branch CI.
+
+The stored body is the decoded HTTP entity payload. Chunked transfer framing is removed, with a visible notice when its header was recorded. Older captures and HAR imports retain their existing prefixes and are marked incomplete when the source lacks bytes; the viewer cannot reconstruct missing data. Workbench and Variants currently accept only a 4096-byte captured replay draft, so a larger message needs an explicitly complete replacement before sending.
+
+### Bounded Variants execution
+
+Variants accepts marked positions in an editable request message, four payload assignment modes, an exact request preview, and an authorized sequential run of at most 100 requests at four per second with a 120-second deadline. Pause, explicit cancellation, cross-target confirmation, and result inspection operate through the existing Workbench replay route. Switching views keeps the run active and exposes its status. Focused Node smokes cover CRLF and Host preservation, cancellation before dispatch, focus while results arrive, and marker visibility. Results currently live only in the session; project reopen, large bodies, and installed native GUI interaction remain open.
+
 The capture-to-reopen checks drive mapped Tk windows in two independent Python processes. Each recorded project, client and service uses disposable synthetic data on loopback. Native file chooser selections are scripted. This verifies the app's buttons, views, storage and search in the running toolkit. Human-operated file dialogs, screen readers and physical network interfaces have separate acceptance criteria.
 
 ## Platform evidence

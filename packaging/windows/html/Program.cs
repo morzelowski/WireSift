@@ -71,7 +71,7 @@ internal sealed class MainForm : Form
     private static readonly (string Name, string Mime)[] AssetNames =
         [("index.html", "text/html"), ("styles.css", "text/css"), ("app.js", "text/javascript"),
          ("locales.js", "text/javascript"), ("comparison.js", "text/javascript"), ("decoder.js", "text/javascript"),
-         ("traffic-statistics.js", "text/javascript")];
+         ("traffic-statistics.js", "text/javascript"), ("variations.js", "text/javascript")];
 
     // The adapter uses only WebView2's JSON message channel. It has no project data or native objects.
     private static string Adapter(bool captureAvailable, bool browserAvailable, string preferences) => $$"""

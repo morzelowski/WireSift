@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import threading
+from uuid import uuid4
 from collections.abc import Callable
 from ipaddress import ip_address
 from os import PathLike
 
 from .listener_settings import NetworkSettings
-from .model import Exchange, HttpClientSocket, TlsMetadata
+from .model import BodyChunk, Exchange, HttpClientSocket, TlsMetadata
 from .proxy import DEFAULT_HTTP_BIND_HOST, TrustAnchorError, _parse_listener_origin, normalize_bind_host
 
 
@@ -61,6 +62,7 @@ class NativeProxy:
 
         self._listener_type = Listener
         self._record = on_exchange
+        self._capture_namespace = uuid4().hex
         self._port = port
         self._ca_file = ca_file
         self._network = network
@@ -116,17 +118,35 @@ class NativeProxy:
             self._listener = self._reader = None
 
     def _receive(self, listener) -> None:
+        receive_event = getattr(listener, "receive_recording_event", None)
+        if callable(receive_event):
+            while (event := receive_event()) is not None:
+                kind, capture_id, *fields = event
+                token = f"{self._capture_namespace}:{capture_id}"
+                if kind == "chunk":
+                    direction, offset, data = fields
+                    self._record(BodyChunk(token, "request" if direction == 0 else "response", offset, data))
+                elif kind == "exchange":
+                    self._record(self._exchange(tuple(fields), token))
+            return
         receive = getattr(listener, "receive_with_socket", listener.receive)
         while (record := receive()) is not None:
-            if len(record) == 12:
-                # Previously packaged native listeners do not report the accepted socket.
-                record = (*record, None)
-            (
-                started, duration, method, url, status, request_headers, response_headers,
-                request, response, sent, received, tls, client_socket,
-            ) = record
-            self._record(Exchange(
-                started, duration, method, url, status, tuple(request_headers), tuple(response_headers),
-                request, response, sent, received, TlsMetadata(*tls) if tls else None,
-                HttpClientSocket(*client_socket) if client_socket is not None else None,
-            ))
+            self._record(self._exchange(record))
+
+    @staticmethod
+    def _exchange(record: tuple, token: str | None = None) -> Exchange:
+        first_lines = (None, None)
+        if len(record) == 15:
+            record, first_lines = record[:13], record[13:]
+        if len(record) == 12:
+            # Previously packaged native listeners do not report the accepted socket.
+            record = (*record, None)
+        (
+            started, duration, method, url, status, request_headers, response_headers,
+            request, response, sent, received, tls, client_socket,
+        ) = record
+        return Exchange(
+            started, duration, method, url, status, tuple(request_headers), tuple(response_headers),
+            request, response, sent, received, TlsMetadata(*tls) if tls else None,
+            HttpClientSocket(*client_socket) if client_socket is not None else None, token, *first_lines,
+        )

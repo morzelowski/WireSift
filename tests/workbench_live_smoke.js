@@ -23,7 +23,7 @@ const workbench = {
     restored: false, error: "" },
 };
 const context = {
-  capture, workbench, state: { project: "Synthetic.wiresift", projectAction: null },
+  capture, workbench, variants: { running: false }, state: { project: "Synthetic.wiresift", projectAction: null },
   idPattern: /^[1-9]\d{0,18}$/,
   workspaceBusy: () => false,
   workspaceLocked: () => capture.snapshot?.state === "running" || capture.pending !== "" || capture.uncertain,

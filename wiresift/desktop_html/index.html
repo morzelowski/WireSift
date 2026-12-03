@@ -10,6 +10,7 @@
   <script defer src="comparison.js"></script>
   <script defer src="decoder.js"></script>
   <script defer src="traffic-statistics.js"></script>
+  <script defer src="variations.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body data-theme="dark">
@@ -25,6 +26,7 @@
       </div>
     </details>
     <span class="spacer"></span>
+    <button id="variations-global-status" type="button" aria-controls="variants-panel" hidden></button>
     <button id="command-palette-toggle" type="button" aria-haspopup="dialog" aria-controls="command-palette"
             aria-keyshortcuts="Control+K Meta+K Control+Shift+P Meta+Shift+P" data-i18n="paletteTitle">Command palette</button>
     <label class="picker"><span data-i18n="theme">Theme</span>
@@ -522,6 +524,7 @@
         </form>
         <div id="workbench-compare-actions" class="workbench-compare-actions" hidden>
           <button id="workbench-duplicate" type="button" data-i18n="workbenchDuplicate" disabled>Duplicate draft</button>
+          <button id="workbench-to-variants" type="button" data-i18n="variationsSendTo" aria-controls="variants-panel">Send to Variants</button>
           <label for="workbench-compare-target" data-i18n="workbenchCompareWith">Compare with</label>
           <select id="workbench-compare-target" disabled>
             <option value="" data-i18n="workbenchCompareChoose">Choose an item</option>
@@ -589,6 +592,11 @@
       </div>
     </section>
     <section id="variants-panel" class="variants-panel" aria-labelledby="workspace-title" hidden>
+      <div class="variants-sections" role="group" data-aria="variantsTitle" aria-label="Variants">
+        <button id="variants-saved-tab" type="button" data-i18n="variationsSaved" aria-pressed="true">Saved drafts</button>
+        <button id="variants-run-tab" type="button" data-i18n="variationsAttack" aria-pressed="false">Request series</button>
+      </div>
+      <div id="variants-saved-view" class="variants-saved-view">
       <div class="variants-toolbar">
         <p id="variants-status" class="variants-status muted" role="status" tabindex="-1"></p>
         <button id="variants-load-retry" type="button" data-i18n="workbenchRetryLoad" hidden>Retry loading</button>
@@ -611,6 +619,70 @@
           <tbody id="variants-list"></tbody>
         </table>
       </div>
+      </div>
+      <div id="variants-run-view" class="variations-view" hidden>
+        <div class="variations-setup">
+          <p id="variations-source" class="muted" role="status" data-i18n="variationsNoSource">Open a captured request from HTTP history or Workbench.</p>
+          <div class="variations-editors">
+            <label><span data-i18n="workbenchDestination">Destination origin</span><input id="variations-origin" type="text" maxlength="1024" spellcheck="false" autocomplete="off"></label>
+            <div class="variations-marked"><span data-i18n="variationsMarkedTarget">Marked target</span><pre id="variations-marked-origin" tabindex="0" data-aria="variationsMarkedTarget" aria-label="Marked target"></pre></div>
+            <label><span data-i18n="variationsRequest">Request line, headers and body</span><textarea id="variations-message" maxlength="65536" spellcheck="false"></textarea></label>
+            <div class="variations-marked"><span data-i18n="variationsMarkedRequest">Marked request</span><pre id="variations-marked-message" tabindex="0" data-aria="variationsMarkedRequest" aria-label="Marked request"></pre></div>
+          </div>
+          <p class="muted" data-i18n="variationsLengthHint">Content-Length is updated to match each generated body. Editing the request or target clears marked positions.</p>
+          <label class="variations-host-option"><input id="variations-sync-host" type="checkbox" checked><span data-i18n="variationsSyncHost">Update Host for changed targets</span></label>
+          <div class="variations-position-actions">
+            <button id="variations-mark-origin" type="button" data-i18n="variationsMarkOrigin">Mark selected target text</button>
+            <button id="variations-mark-message" type="button" data-i18n="variationsMarkRequest">Mark selected request text</button>
+            <button id="variations-clear-positions" type="button" data-i18n="variationsClearPositions">Clear positions</button>
+            <span id="variations-positions" role="status" class="muted"></span>
+          </div>
+          <div class="variations-payloads">
+            <label><span data-i18n="variationsMode">Assignment</span><select id="variations-mode">
+              <option value="sequential" data-i18n="variationsSequential">Each position</option>
+              <option value="shared" data-i18n="variationsShared">Same value</option>
+              <option value="parallel" data-i18n="variationsParallel">Aligned sets</option>
+              <option value="combinations" data-i18n="variationsCombinations">All combinations</option>
+            </select></label>
+            <div class="variations-sets">
+              <label><span data-i18n="variationsSetOne">Payload set 1, one value per line</span><textarea class="variations-set" data-set="0" spellcheck="false"></textarea></label>
+              <label><span data-i18n="variationsSetTwo">Payload set 2</span><textarea class="variations-set" data-set="1" spellcheck="false"></textarea></label>
+              <label><span data-i18n="variationsSetThree">Payload set 3</span><textarea class="variations-set" data-set="2" spellcheck="false"></textarea></label>
+              <label><span data-i18n="variationsSetFour">Payload set 4</span><textarea class="variations-set" data-set="3" spellcheck="false"></textarea></label>
+            </div>
+          </div>
+          <p id="variations-plan-status" role="status" class="muted"></p>
+          <div class="variations-run-actions">
+            <button id="variations-start" type="button" data-i18n="variationsStart" disabled>Start series</button>
+            <button id="variations-pause" type="button" data-i18n="variationsPause" hidden>Pause</button>
+            <button id="variations-cancel" type="button" data-i18n="variationsCancel" hidden>Cancel series</button>
+            <span id="variations-run-status" role="status" class="muted"></span>
+          </div>
+        </div>
+        <div class="variations-output">
+          <div class="variations-preview">
+            <label><span data-i18n="variationsPreview">Exact request preview</span><select id="variations-preview-case"></select></label>
+            <pre id="variations-preview-target" tabindex="0"></pre>
+            <pre id="variations-preview-request" tabindex="0"></pre>
+          </div>
+          <div class="variations-results">
+            <h2 data-i18n="variationsResults">Responses</h2>
+            <div class="table-scroll"><table class="history-table"><thead><tr>
+              <th scope="col" data-i18n="variantsName">Variant</th><th scope="col" data-i18n="variationsPayload">Payload</th>
+              <th scope="col" data-i18n="status">Status</th><th scope="col" data-i18n="length">Length</th><th scope="col" data-i18n="duration">Duration</th>
+            </tr></thead><tbody id="variations-result-rows"></tbody></table></div>
+            <section class="variations-result-detail"><h3 data-i18n="request">Request</h3><pre id="variations-result-request" tabindex="0"></pre></section>
+            <section class="variations-result-detail"><h3 data-i18n="response">Response</h3><pre id="variations-result-response" tabindex="0"></pre></section>
+          </div>
+        </div>
+      </div>
+      <dialog id="variations-target-dialog" class="workbench-credential-dialog">
+        <form method="dialog"><h2 data-i18n="variationsTargetTitle">Send series to edited targets?</h2>
+          <p data-i18n="variationsTargetWarning">Some generated requests target a different origin from the captured request. Review the exact requests before sending.</p>
+          <pre id="variations-target-summary" class="variations-target-summary" tabindex="0"></pre>
+          <div class="workbench-credential-actions"><button value="cancel" data-i18n="workbenchCredentialCancel">Cancel</button><button value="send" data-i18n="variationsTargetConfirm">Start series</button></div>
+        </form>
+      </dialog>
     </section>
     <form id="decoder-panel" class="decoder-panel" aria-labelledby="workspace-title" hidden>
       <div class="decoder-top">
@@ -1213,8 +1285,8 @@
       </details>
       <output id="page-count" class="muted"></output>
       <button id="show-latest-history" type="button" data-i18n="showLatestHistory" aria-controls="history" hidden>Show latest entries</button>
-      <button id="newer" type="button" data-i18n="newer" disabled>Newer</button>
-      <button id="older" type="button" data-i18n="older" disabled>Older</button>
+      <button id="newer" type="button" data-i18n="newer" hidden disabled>Newer</button>
+      <button id="older" type="button" data-i18n="older" hidden disabled>Older</button>
       <section id="resource-branch-selection" class="resource-branch-selection surface" data-aria="resourceBranchList"
         aria-label="Selected branches" hidden>
         <p id="resource-branch-status" class="muted" role="status"></p>
@@ -1294,6 +1366,7 @@
           </table>
           <p id="history-empty" class="empty" data-i18n="openPrompt">Open or create a WireSift project.</p>
         </div>
+        <button id="history-load-retry" type="button" class="resource-retry" data-i18n="retry" hidden>Retry</button>
       </section>
       <div class="splitter" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="history-panel" data-aria="resizeHistory" aria-label="Resize history and messages"></div>
       <div id="message-area" class="split detail-split" data-split="details">
@@ -1302,6 +1375,7 @@
             <div class="panel-header"><h2 id="request-title" data-i18n="request">Request</h2><span class="spacer"></span><span id="request-size" class="muted"></span>
               <button id="request-organizer" type="button" class="send-decoder" data-i18n="organizerAdd" aria-controls="organizer-panel" disabled>Add to Organizer</button>
               <button id="request-workbench" type="button" class="send-decoder" data-i18n="workbenchOpen" aria-controls="workbench-panel" disabled>Open in Workbench</button>
+              <button id="request-variants" type="button" class="send-decoder" data-i18n="variationsSendTo" aria-controls="variants-panel" disabled>Send to Variants</button>
               <button id="request-decoder" type="button" class="send-decoder" data-i18n="decoderSend" aria-controls="decoder-panel" disabled>Decode body</button>
             </div>
             <div class="message-modes" data-side="request" role="group" data-aria="requestMode" aria-label="Request display mode">

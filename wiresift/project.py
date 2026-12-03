@@ -13,7 +13,7 @@ from pathlib import Path
 from . import project_cipher
 from .listener_settings import DEFAULT_LISTENER_SETTINGS, LISTENER_SETTINGS_BYTES, encode_listener_settings
 from .model import (
-    HTTP_METHODS, Annotation, Exchange, HarProvenance, HistoryRow, HttpClientSocket, HttpExchangeMetrics,
+    HTTP_METHODS, Annotation, BodyChunk, Exchange, HarProvenance, HistoryRow, HttpBodyChunk, HttpClientSocket, HttpExchangeMetrics,
     HttpExchangePreview, HttpMessagePreview, HttpOpeningCandidate, HttpTimelineTiming,
     ImportedHarExchange, RecordedResponseHead, RelayConnection, RelayRow, SavedHistoryFilter, TlsMetadata,
 )
@@ -27,7 +27,7 @@ from .resource_map import (
 )
 
 APPLICATION_ID = 0x57534946  # WSIF
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 HISTORY_PAGE_SIZE = 500
 HISTORY_FILTER_NAME_LIMIT = 80
 HISTORY_FILTER_QUERY_LIMIT = 1024
@@ -50,6 +50,9 @@ _PREVIEW_HEADER_BYTES = 512 * 1024
 _REVIEW_HEADER_COUNT = 2048
 _PREVIEW_BODY_BYTES = 16 * 1024
 _PREVIEW_LENGTH_LIMIT = 2 * 1024 * 1024
+BODY_CHUNK_BYTES = 64 * 1024
+# Protocol heads are capped at 64 KiB, but JSON storage expands quoted and non-ASCII fields.
+_RECORDED_HEAD_BYTES = 512 * 1024
 _HTTP_ENDPOINT_MAX_CHARS = 47  # A bracketed IPv6 address and port.
 _ANNOTATION_BOOKMARK_CHECK = "bookmarked IN (0, 1)"
 _ANNOTATION_INDEX_WHERE = "bookmarked = 1"
@@ -96,7 +99,11 @@ _TLS_EXCHANGE_COLUMNS = {
 }
 _HTTP_CLIENT_SOCKET_COLUMNS = {"client_endpoint": "TEXT", "listener_endpoint": "TEXT", "accepted_ns": "INTEGER"}
 _EXCHANGE_CONTENT_COLUMNS = ", ".join((*_BASE_EXCHANGE_COLUMNS, *_TLS_EXCHANGE_COLUMNS))
-_EXCHANGE_COLUMN_NAMES = (*_BASE_EXCHANGE_COLUMNS, *_TLS_EXCHANGE_COLUMNS, *_HTTP_CLIENT_SOCKET_COLUMNS)
+_BODY_STATE_COLUMNS = ("request_available_bytes", "response_available_bytes")
+_FIRST_LINE_COLUMNS = ("request_first_line", "response_first_line")
+_EXCHANGE_COLUMN_NAMES = (*_BASE_EXCHANGE_COLUMNS, *_TLS_EXCHANGE_COLUMNS, *_HTTP_CLIENT_SOCKET_COLUMNS,
+                          *_BODY_STATE_COLUMNS, *_FIRST_LINE_COLUMNS)
+_PRE_V10_EXCHANGE_COLUMNS = (*_BASE_EXCHANGE_COLUMNS, *_TLS_EXCHANGE_COLUMNS, *_HTTP_CLIENT_SOCKET_COLUMNS)
 _EXCHANGE_COLUMNS = ", ".join(_EXCHANGE_COLUMN_NAMES)
 _INSERT_EXCHANGE_PREFIX = f"INSERT INTO exchanges ({_EXCHANGE_COLUMNS}) VALUES "
 _EXCHANGE_PLACEHOLDERS = f"({', '.join('?' for _ in _EXCHANGE_COLUMN_NAMES)})"
@@ -341,9 +348,14 @@ class Project:
                     request_preview BLOB NOT NULL,
                     response_preview BLOB NOT NULL,
                     request_bytes INTEGER NOT NULL CHECK(request_bytes >= length(request_preview)),
-                    response_bytes INTEGER NOT NULL CHECK(response_bytes >= length(response_preview))
+                    response_bytes INTEGER NOT NULL CHECK(response_bytes >= length(response_preview)),
+                    request_available_bytes INTEGER,
+                    response_available_bytes INTEGER,
+                    request_first_line TEXT,
+                    response_first_line TEXT
                 )
             """)
+            self._create_body_chunk_table()
             self._create_relay_table()
             self._create_annotation_table()
             self._create_history_filter_table()
@@ -353,6 +365,28 @@ class Project:
             self._add_http_opening_candidates_index()
             self._db.execute(f"PRAGMA application_id = {APPLICATION_ID}")
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def _create_body_chunk_table(self) -> None:
+        # In-flight rows stay in this encrypted database. No plaintext spool is written beside a project.
+        self._db.execute("""
+            CREATE TABLE exchange_body_chunks (
+                id INTEGER PRIMARY KEY,
+                exchange_id INTEGER REFERENCES exchanges(id) ON DELETE CASCADE,
+                capture_token TEXT,
+                direction INTEGER NOT NULL CHECK(direction IN (0, 1)),
+                offset INTEGER NOT NULL CHECK(offset >= 0),
+                data BLOB NOT NULL CHECK(length(data) BETWEEN 1 AND 65536),
+                CHECK((exchange_id IS NULL) <> (capture_token IS NULL))
+            )
+        """)
+        self._db.execute("""
+            CREATE UNIQUE INDEX exchange_body_chunks_staging
+            ON exchange_body_chunks(capture_token, direction, offset) WHERE capture_token IS NOT NULL
+        """)
+        self._db.execute("""
+            CREATE UNIQUE INDEX exchange_body_chunks_recorded
+            ON exchange_body_chunks(exchange_id, direction, offset) WHERE exchange_id IS NOT NULL
+        """)
 
     def _create_relay_table(self) -> None:
         self._db.execute("""
@@ -422,6 +456,10 @@ class Project:
         self._db.execute(f"SELECT id, {_EXCHANGE_COLUMNS} FROM exchanges LIMIT 0")
         self._db.execute(f"SELECT id, {_RELAY_COLUMNS} FROM relay_connections LIMIT 0")
         self._db.execute("SELECT exchange_id, note, bookmarked FROM exchange_annotations LIMIT 0")
+        _validate_stored_table(
+            self._db, "exchange_body_chunks", "id",
+            ("exchange_id", "capture_token", "direction", "offset", "data"),
+        )
         self._validate_history_filter_table()
         self.packet_archive.validate()
 
@@ -448,7 +486,7 @@ class Project:
             if version < 7:
                 self._add_exchange_columns(_HTTP_CLIENT_SOCKET_COLUMNS)
             else:
-                self._db.execute(f"SELECT id, {_EXCHANGE_COLUMNS} FROM exchanges LIMIT 0")
+                self._db.execute(f"SELECT id, {', '.join(_PRE_V10_EXCHANGE_COLUMNS)} FROM exchanges LIMIT 0")
             if version < 5:
                 self.packet_archive.initialize()
             else:
@@ -459,13 +497,90 @@ class Project:
                     self.packet_archive.add_http_opening_index()
             if version < 8:
                 self._add_http_opening_candidates_index()
-            self._create_history_filter_table()
+            if version < 10:
+                existing = {row[1] for row in self._db.execute("PRAGMA table_info(exchanges)")}
+                for column in _BODY_STATE_COLUMNS:
+                    if column not in existing:
+                        self._db.execute(f"ALTER TABLE exchanges ADD COLUMN {column} INTEGER")
+                for column in _FIRST_LINE_COLUMNS:
+                    if column not in existing:
+                        self._db.execute(f"ALTER TABLE exchanges ADD COLUMN {column} TEXT")
+                if self._db.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'exchange_body_chunks'"
+                ).fetchone() is None:
+                    self._create_body_chunk_table()
+            if version < 9:
+                self._create_history_filter_table()
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def append(self, exchange: Exchange) -> int:
         with self._db:
             cursor = self._db.execute(_INSERT_EXCHANGE, _exchange_values(exchange))
+            if exchange.capture_token is not None:
+                self._finalize_body_chunks(cursor.lastrowid, exchange)
             return cursor.lastrowid
+
+    def append_body_chunk(self, chunk: BodyChunk) -> None:
+        """Stage one bounded body fragment in the project database before the exchange completes."""
+        if (not isinstance(chunk.capture_token, str) or not 1 <= len(chunk.capture_token) <= 80
+                or not chunk.capture_token.isascii() or not all(char.isalnum() or char == ':'
+                                                                for char in chunk.capture_token)
+                or chunk.direction not in ("request", "response") or type(chunk.offset) is not int
+                or chunk.offset < 0 or type(chunk.data) is not bytes
+                or not 1 <= len(chunk.data) <= BODY_CHUNK_BYTES):
+            raise ValueError("Invalid captured body chunk")
+        if not getattr(self, "_staging_cleaned", False):
+            with self._db:
+                if self._capture_target is not None:
+                    self._capture_identity()
+                self._db.execute("DELETE FROM exchange_body_chunks WHERE exchange_id IS NULL")
+                if self._capture_target is not None:
+                    self._capture_identity()
+            self._staging_cleaned = True
+        direction = 0 if chunk.direction == "request" else 1
+        with self._db:
+            if self._capture_target is not None:
+                self._capture_identity()
+            self._db.execute(
+                "INSERT INTO exchange_body_chunks(capture_token, direction, offset, data) VALUES (?, ?, ?, ?)",
+                (chunk.capture_token, direction, chunk.offset, chunk.data),
+            )
+            if self._capture_target is not None:
+                self._capture_identity()
+
+    def discard_staged_body_chunks(self) -> None:
+        """Remove fragments of exchanges that never completed before settling a capture."""
+        with self._db:
+            if self._capture_target is not None:
+                self._capture_identity()
+            self._db.execute("DELETE FROM exchange_body_chunks WHERE exchange_id IS NULL")
+            if self._capture_target is not None:
+                self._capture_identity()
+
+    def _finalize_body_chunks(self, exchange_id: int, exchange: Exchange) -> None:
+        token = exchange.capture_token
+        if not isinstance(token, str) or not 1 <= len(token) <= 80:
+            raise ValueError("Invalid captured body token")
+        available = []
+        for direction, preview, total in ((0, exchange.request_preview, exchange.request_bytes),
+                                          (1, exchange.response_preview, exchange.response_bytes)):
+            contiguous = 0
+            for offset, length in self._db.execute(
+                "SELECT offset, length(data) FROM exchange_body_chunks "
+                "WHERE capture_token = ? AND direction = ? ORDER BY offset", (token, direction),
+            ):
+                if offset != contiguous:
+                    break
+                contiguous += length
+            available.append(min(total, max(contiguous, len(preview))))
+        self._db.execute(
+            "UPDATE exchange_body_chunks SET exchange_id = ?, capture_token = NULL WHERE capture_token = ?",
+            (exchange_id, token),
+        )
+        self._db.execute(
+            "UPDATE exchanges SET request_available_bytes = ?, response_available_bytes = ? WHERE id = ?",
+            (*available, exchange_id),
+        )
 
     def append_http_batch(self, exchanges: Sequence[Exchange]) -> None:
         """Append a sequence of HTTP exchanges as one transaction."""
@@ -473,14 +588,20 @@ class Project:
             with self._db:
                 if self._capture_target is not None:
                     self._capture_identity()
-                # Bound SQLite's parameter count and step each group in one statement.
-                for start in range(0, len(exchanges), _SQL_BATCH_LIMIT):
-                    group = exchanges[start:start + _SQL_BATCH_LIMIT]
-                    bindings = tuple(chain.from_iterable(map(_exchange_values, group)))
-                    statement = _INSERT_EXCHANGE_GROUPS[len(group) - 1]
-                    if self._capture_target is not None:
-                        statement = statement.replace("INSERT INTO", "INSERT OR ABORT INTO", 1)
-                    self._db.execute(statement, bindings)
+                if any(exchange.capture_token is not None for exchange in exchanges):
+                    for exchange in exchanges:
+                        cursor = self._db.execute(_INSERT_EXCHANGE, _exchange_values(exchange))
+                        if exchange.capture_token is not None:
+                            self._finalize_body_chunks(cursor.lastrowid, exchange)
+                else:
+                    # Preserve the fast bounded batch path for imports and older producers.
+                    for start in range(0, len(exchanges), _SQL_BATCH_LIMIT):
+                        group = exchanges[start:start + _SQL_BATCH_LIMIT]
+                        bindings = tuple(chain.from_iterable(map(_exchange_values, group)))
+                        statement = _INSERT_EXCHANGE_GROUPS[len(group) - 1]
+                        if self._capture_target is not None:
+                            statement = statement.replace("INSERT INTO", "INSERT OR ABORT INTO", 1)
+                        self._db.execute(statement, bindings)
                 if self._capture_target is not None:
                     self._capture_identity()
 
@@ -606,12 +727,19 @@ class Project:
         *,
         limit: int = HISTORY_PAGE_SIZE,
         before_id: int | None = None,
+        after_id: int | None = None,
+        through_id: int | None = None,
         bookmarked_only: bool = False,
         status_class: int | None = None,
         scope_only: bool = False,
         source: str | None = None,
     ) -> list[HistoryRow]:
         _validate_status_class(status_class)
+        if before_id is not None and after_id is not None:
+            raise ValueError("History cursors cannot be combined")
+        for cursor in (before_id, after_id, through_id):
+            if cursor is not None and (type(cursor) is not int or not 1 <= cursor <= SQLITE_INT_MAX):
+                raise ValueError("Invalid history cursor")
         if type(scope_only) is not bool:
             raise ValueError("The project scope filter must be a boolean")
         if source is not None and source not in HISTORY_SOURCES:
@@ -649,6 +777,8 @@ class Project:
             before_id,
             required=required,
             required_parameters=bounds,
+            after_id=after_id,
+            through_id=through_id,
         )
         rows = self._db.execute(
             f"""
@@ -658,7 +788,7 @@ class Project:
                         THEN e.response_bytes END AS response_bytes,
                    {bookmarked} AS bookmarked
             FROM exchanges e LEFT JOIN exchange_annotations a ON a.exchange_id = e.id
-            {where} ORDER BY e.id DESC LIMIT ?
+            {where} ORDER BY e.id {'ASC' if after_id is not None else 'DESC'} LIMIT ?
             """,
             parameters,
         )
@@ -819,7 +949,8 @@ class Project:
 
     def get(self, exchange_id: int) -> Exchange | None:
         row = self._db.execute(
-            f"SELECT {_EXCHANGE_CONTENT_COLUMNS}, {_HTTP_CLIENT_SOCKET_PROJECTION} FROM exchanges WHERE id = ?",
+            f"SELECT {_EXCHANGE_CONTENT_COLUMNS}, request_first_line, response_first_line, "
+            f"{_HTTP_CLIENT_SOCKET_PROJECTION} FROM exchanges WHERE id = ?",
             (exchange_id,),
         ).fetchone()
         if row is None:
@@ -846,6 +977,8 @@ class Project:
             response_bytes=row["response_bytes"],
             tls=tls,
             client_socket=_http_client_socket(row, self._text_encoding),
+            request_first_line=row["request_first_line"],
+            response_first_line=row["response_first_line"],
         )
 
     def get_http_client_socket(self, exchange_id: int) -> HttpClientSocket | None:
@@ -954,6 +1087,106 @@ class Project:
             status=row["status"], request=_message_preview(row, "request"), response=_message_preview(row, "response"),
             has_tls=bool(row["has_tls"]), url_truncated=bool(row["url_truncated"]),
         )
+
+    def get_exchange_body_chunk(
+        self, exchange_id: int, direction: str, offset: int, limit: int = BODY_CHUNK_BYTES,
+    ) -> HttpBodyChunk | None:
+        """Return a bounded body slice and the exact durable prefix available in this project."""
+        if (direction not in ("request", "response") or type(offset) is not int or offset < 0
+                or type(limit) is not int or not 1 <= limit <= BODY_CHUNK_BYTES):
+            raise ValueError("Invalid body chunk request")
+        total_column = f"{direction}_bytes"
+        preview_column = f"{direction}_preview"
+        available_column = f"{direction}_available_bytes"
+        row = self._db.execute(
+            f"SELECT {total_column} AS total, length({preview_column}) AS preview_length, "
+            f"COALESCE({available_column}, length({preview_column})) AS available "
+            "FROM exchanges WHERE id = ?", (exchange_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        total, preview_length, stored_available = row
+        available = max(preview_length, stored_available) if (type(preview_length) is int
+                                                              and type(stored_available) is int) else stored_available
+        if (type(total) is not int or type(preview_length) is not int or type(available) is not int
+                or not 0 <= preview_length <= available <= total <= SQLITE_INT_MAX):
+            raise ProjectFormatError("Invalid recorded body length")
+        if offset > available:
+            raise ValueError("Body offset exceeds the available recorded bytes")
+        provenance = self.har_provenance(exchange_id)
+        incomplete = provenance is not None and (
+            provenance.request_incomplete if direction == "request" else provenance.response_incomplete
+        )
+        end = min(offset + limit, available)
+        data = bytearray()
+        position = offset
+        if position < end and position < preview_length:
+            prefix = self._db.execute(
+                f"SELECT substr({preview_column}, ?, ?) FROM exchanges WHERE id = ?",
+                (position + 1, min(end, preview_length) - position, exchange_id),
+            ).fetchone()[0]
+            data.extend(prefix)
+            position += len(prefix)
+        if position < end:
+            # Each stored fragment is at most 64 KiB; the cursor does not materialize the body.
+            for start, fragment in self._db.execute(
+                "SELECT offset, data FROM exchange_body_chunks WHERE exchange_id = ? AND direction = ? "
+                "AND offset >= ? AND offset < ? ORDER BY offset LIMIT ?",
+                (exchange_id, 0 if direction == "request" else 1,
+                 max(0, position - BODY_CHUNK_BYTES + 1), end, BODY_CHUNK_BYTES),
+            ):
+                if start > position:
+                    break
+                begin = position - start
+                if begin < len(fragment):
+                    piece = fragment[begin:begin + end - position]
+                    data.extend(piece)
+                    position += len(piece)
+                if position == end:
+                    break
+        if position != end:
+            raise ProjectFormatError("Recorded body chunks are missing")
+        return HttpBodyChunk(offset, bytes(data), available, total, available == total and not incomplete)
+
+    def get_exchange_message_head(
+        self, exchange_id: int, direction: str,
+    ) -> tuple[str, tuple[tuple[str, str], ...] | None, bool] | None:
+        """Return every recorded header, preserving order and duplicates, for the full viewer."""
+        if direction not in ("request", "response"):
+            raise ValueError("Invalid message direction")
+        column = f"{direction}_headers"
+        first_column = f"{direction}_first_line"
+        method = f"CASE WHEN {self._byte_length('method')} <= {_RECORDED_HEAD_BYTES} THEN method END"
+        url = f"CASE WHEN {self._byte_length('url')} <= {_RECORDED_HEAD_BYTES} THEN url END"
+        row = self._db.execute(
+            f"SELECT {method} AS method, {url} AS url, status, "
+            f"CASE WHEN typeof({first_column}) = 'text' AND {self._byte_length(first_column)} <= ? "
+            f"THEN {first_column} END AS first_line, "
+            f"CASE WHEN {self._byte_length(column)} <= ? THEN {column} END AS headers "
+            "FROM exchanges WHERE id = ?",
+            (_RECORDED_HEAD_BYTES, _RECORDED_HEAD_BYTES, exchange_id),
+        ).fetchone()
+        if row is None:
+            return None
+        if not isinstance(row["method"], str) or not isinstance(row["url"], str) or type(row["status"]) is not int:
+            return "", None, False
+        if direction == "request":
+            summary = f"{row['method']} {row['url']}"
+        else:
+            summary = f"HTTP {row['status']}"
+        first_line = row["first_line"] if isinstance(row["first_line"], str) else summary
+        if len(first_line.encode("utf-8")) > _RECORDED_HEAD_BYTES or row["headers"] is None:
+            return "", None, False
+        try:
+            headers = json.loads(row["headers"])
+        except (ValueError, TypeError, RecursionError):
+            return first_line, None, False
+        if not (isinstance(headers, list) and all(
+            isinstance(field, list) and len(field) == 2 and all(isinstance(item, str) for item in field)
+            for field in headers
+        )):
+            return first_line, None, False
+        return first_line, tuple((name, value) for name, value in headers), row["first_line"] is not None
 
     def get_exchange_metrics(self, exchange_id: int) -> HttpExchangeMetrics | None:
         """Read only fixed-vocabulary methods and numeric metrics from a saved exchange."""
@@ -1838,6 +2071,10 @@ def _exchange_values(exchange: Exchange) -> tuple[int | str | bytes | None, ...]
         exchange.response_bytes,
         *tls_values,
         *socket_values,
+        len(exchange.request_preview),
+        len(exchange.response_preview),
+        exchange.request_first_line,
+        exchange.response_first_line,
     )
 
 
@@ -1910,6 +2147,7 @@ def _validated_history_filter(name: str, query: str, status_class: int | None, b
 def _history_filter(
     query: str, searchable: tuple[str, ...], limit: int, before_id: int | None,
     *, required: Sequence[str] = (), required_parameters: Sequence[int] = (),
+    after_id: int | None = None, through_id: int | None = None,
 ) -> tuple[str, list[int | str]]:
     if not 1 <= limit <= HISTORY_PAGE_SIZE:
         raise ValueError(f"History limit must be between 1 and {HISTORY_PAGE_SIZE}")
@@ -1918,6 +2156,12 @@ def _history_filter(
     if before_id is not None:
         conditions.append("id < ?")
         parameters.append(before_id)
+    if after_id is not None:
+        conditions.append("id > ?")
+        parameters.append(after_id)
+    if through_id is not None:
+        conditions.append("id <= ?")
+        parameters.append(through_id)
     if query:
         matches = " OR ".join(f"instr({field}, ?)" for field in searchable)
         conditions.append(f"({matches})")

@@ -49,6 +49,8 @@ _SYNTHETIC = Path(Path.cwd().anchor) / "synthetic"
 _SELECTION = _Selection(_SYNTHETIC / "approved.wiresiftx", "approved-stamp", "synthetic phrase")
 _HISTORY = {"action": "history", "query": "synthetic", "before": None}
 _MESSAGE = {"action": "message", "id": "42"}
+_HEAD = {"action": "messageHead", "id": "42", "side": "response"}
+_CHUNK = {"action": "messageChunk", "id": "42", "side": "response", "offset": 0, "limit": 32768}
 _RESOURCES = {"action": "resources", "before": "42", "scopeOnly": True}
 _PASSIVE = {"action": "passiveReview", "scopeOnly": True}
 _REPORT_PREVIEW = {"action": "reviewReportPreview", "scopeOnly": True, "rule": "hsts_missing", "exchangeId": "42"}
@@ -59,6 +61,10 @@ _MESSAGE_REPLY = {
     "ok": True, "id": "42", "method": "GET", "url": "http://127.0.0.1/synthetic", "status": 200,
     "request": {"raw": "GET /synthetic"}, "response": {"raw": "HTTP 200"}, "annotation": None,
 }
+_HEAD_REPLY = {"ok": True, "id": "42", "side": "response", "firstLine": "HTTP/1.1 200 OK",
+               "headers": [{"name": "Content-Length", "value": "2"}], "headComplete": True}
+_CHUNK_REPLY = {"ok": True, "id": "42", "side": "response", "offset": 0, "nextOffset": 2,
+                "availableBytes": 2, "totalBytes": 2, "complete": True, "bodyBase64": "YWI="}
 
 
 class LinuxCaptureBridgeTest(unittest.TestCase):
@@ -100,6 +106,20 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
                         [["X", "a"]] * 65):
             with self.subTest(headers=headers):
                 self.assertIsNone(_parse_request(json.dumps({**replay, "headers": headers})))
+
+    def test_full_message_reads_are_bounded_and_use_active_capture(self):
+        head = {"action": "messageHead", "id": "42", "side": "response"}
+        chunk = {"action": "messageChunk", "id": "42", "side": "request", "offset": 32768, "limit": 32768}
+        for request in (head, chunk):
+            self.assertEqual(_parse_request(json.dumps(request)), request)
+            window = self._dispatch(request)
+            window._start_capture_worker.assert_called_once_with(_SELECTION)
+            window._start_worker.assert_not_called()
+        for invalid in (
+            {**head, "side": "body"}, {**chunk, "limit": 32769},
+            {**chunk, "offset": -1}, {**chunk, "offset": True},
+        ):
+            self.assertIsNone(_parse_request(json.dumps(invalid)))
 
     def test_browser_launch_accepts_only_an_active_listener_index(self):
         launch = {"action": "browserOpen", "listenerIndex": 0}
@@ -359,6 +379,19 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
                     window._start_capture_worker.assert_not_called()
                     window._start_worker.assert_not_called()
                     self.assertEqual(window._send_reply.call_args.args[-1], {"ok": False, "error": "invalid_request"})
+
+    def test_history_window_cursor_validation_stops_invalid_worker_dispatch(self):
+        for fields in (
+            {**_HISTORY, "after": ["1"]}, {**_HISTORY, "through": {"id": 1}},
+            {**_HISTORY, "after": "01"}, {**_HISTORY, "through": "0"},
+            {**_HISTORY, "before": "5", "after": "6"},
+        ):
+            with self.subTest(fields=fields):
+                self.assertIsNone(_parse_request(json.dumps(fields)))
+                window = self._dispatch(fields)
+                window._start_capture_worker.assert_not_called()
+                window._start_worker.assert_not_called()
+        self.assertIsNotNone(_parse_request(json.dumps({**_HISTORY, "after": "6", "through": "9"})))
 
     def test_running_capture_still_locks_other_project_operations(self):
         for fields in (
@@ -1104,6 +1137,8 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
              "rows": [{"id": "42", "source": "har"}], "nextBefore": None}),
             (_RESOURCES, {"ok": True, "project": "approved.wiresiftx", "rows": [], "nextBefore": None, "omittedCount": 3}),
             (_MESSAGE, _MESSAGE_REPLY),
+            (_HEAD, _HEAD_REPLY),
+            (_CHUNK, _CHUNK_REPLY),
             *((_HISTORY, {"ok": False, "error": error}) for error in (
                 "busy", "invalid_request", "not_found", "project_read_failed"
             )),
@@ -1127,6 +1162,9 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
             (_HISTORY, {"ok": True, "project": "approved.wiresiftx",
              "rows": [{"id": "42", "source": "manual"}], "nextBefore": None}, "capture_unconfirmed"),
             (_MESSAGE, {**_MESSAGE_REPLY, "id": "43"}, "capture_unconfirmed"),
+            (_HEAD, {**_HEAD_REPLY, "side": "request"}, "capture_unconfirmed"),
+            (_CHUNK, {**_CHUNK_REPLY, "bodyBase64": "!!"}, "capture_unconfirmed"),
+            (_CHUNK, {**_CHUNK_REPLY, "nextOffset": 3}, "capture_unconfirmed"),
         ):
             with self.subTest(fields=fields, reply=reply):
                 client = Mock(spec=CaptureClient, alive=True)

@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from threading import Event as ThreadEvent, Thread
 from time import monotonic, sleep
 from unittest import TestCase, skipUnless
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import UUID
 
 from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, request_through_proxy, serve_origin
@@ -74,6 +74,31 @@ class DesktopCaptureTest(TestCase):
         self.addCleanup(temporary.cleanup)
         self.diagnostic_path = Path(temporary.name) / "diagnostics.sqlite3"
         self.helper = [sys.executable, "-c", _HELPER, str(self.diagnostic_path.with_name("preferences.json"))]
+
+    def test_live_snapshot_history_scroll_and_resources(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "scroll.wiresift"
+            with closing(Project(path)) as project:
+                ids = [project.append(replace(EXCHANGE, url=f"https://fixture.invalid/resource/{number}"))
+                       for number in range(120)]
+                session = Mock()
+                session.read_project_snapshot.side_effect = lambda operation: operation(project)
+                latest = desktop_capture._read_capture_project(session, path, {"action": "history"})
+                self.assertEqual([row["id"] for row in latest["rows"]], [str(value) for value in ids[119:69:-1]])
+                older = desktop_capture._read_capture_project(session, path, {
+                    "action": "history", "before": latest["nextBefore"],
+                })
+                self.assertEqual([row["id"] for row in older["rows"]], [str(value) for value in ids[69:19:-1]])
+                newer = desktop_capture._read_capture_project(session, path, {
+                    "action": "history", "after": older["rows"][0]["id"], "through": latest["rows"][0]["id"],
+                })
+                self.assertEqual([row["id"] for row in newer["rows"]], [str(value) for value in ids[119:69:-1]])
+                self.assertEqual(desktop_capture._read_capture_project(session, path, {
+                    "action": "history", "before": "70", "after": "71",
+                }), {"ok": False, "error": "invalid_request"})
+                resources = desktop_capture._read_capture_project(session, path, {"action": "resources"})
+                self.assertTrue(resources["ok"], resources)
+                self.assertEqual(len(resources["rows"]), 120)
 
     def test_writer_failure_rejects_start_before_binding(self):
         with TemporaryDirectory() as folder:
@@ -387,6 +412,13 @@ class DesktopCaptureTest(TestCase):
                     while _exchange(child, {"action": "captureStatus"})["capture"]["saved"] < 1:
                         self.assertLess(monotonic(), deadline)
                         sleep(0.02)
+                    head = _exchange(child, {"action": "messageHead", "id": "1", "side": "response"})
+                    self.assertTrue(head["headComplete"])
+                    self.assertTrue(head["firstLine"].startswith("HTTP/1.1 201"))
+                    chunk = _exchange(child, {"action": "messageChunk", "id": "1", "side": "response",
+                                              "offset": 0, "limit": 32768})
+                    self.assertEqual(b64decode(chunk["bodyBase64"]), RESPONSE_BODY)
+                    self.assertTrue(chunk["complete"])
                     self.assertEqual(_exchange(child, {"action": "workbenchLoad"}), {"ok": True, "snapshot": ""})
                     prepared = _exchange(child, {"action": "replayPrepare", "id": "1"})
                     self.assertEqual(prepared["id"], "1")

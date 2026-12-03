@@ -1,5 +1,7 @@
 """Run the bundled desktop workspace in GTK and WebKitGTK on Linux."""
 
+from base64 import b64decode
+from binascii import Error as Base64Error
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, suppress
 from dataclasses import dataclass, field
@@ -49,6 +51,7 @@ _ASSETS = {
     "comparison.js": "text/javascript",
     "decoder.js": "text/javascript",
     "traffic-statistics.js": "text/javascript",
+    "variations.js": "text/javascript",
 }
 _POLICY = (
     "default-src 'none'; script-src wiresift:; style-src 'unsafe-inline' wiresift:; "
@@ -103,7 +106,7 @@ _REQUEST_KEYS = {
     _ENCRYPTED_COPY: {"action", "locale"},
     "diagnostics": {"action"}, "setLocale": {"action", "locale"},
     "setPreference": {"action", "key", "value"},
-    "history": {"action", "query", "before", "scopeOnly", "statusClass", "bookmarkedOnly", "source"},
+    "history": {"action", "query", "before", "after", "through", "scopeOnly", "statusClass", "bookmarkedOnly", "source"},
     "historyFilters": {"action"},
     "historyFilterSave": {"action", "name", "query", "statusClass", "bookmarkedOnly"},
     "historyFilterDelete": {"action", "id"},
@@ -112,7 +115,9 @@ _REQUEST_KEYS = {
     "resourceReportPreview": RESOURCE_REPORT_PREVIEW_FIELDS | RESOURCE_SUMMARY_OPTIONAL_FIELDS,
     "resourceReportSave": {*RESOURCE_REPORT_SAVE_FIELDS, *RESOURCE_SUMMARY_OPTIONAL_FIELDS, "locale"},
     "searchMessages": {*SEARCH_REQUEST_FIELDS, "before"},
-    "message": {"action", "id"}, "annotate": {"action", "id", "note", "bookmarked"},
+    "message": {"action", "id"}, "messageHead": {"action", "id", "side"},
+    "messageChunk": {"action", "id", "side", "offset", "limit"},
+    "annotate": {"action", "id", "note", "bookmarked"},
     "replay": {"action", "id", "attempt", "headers", *_REPLAY_FIELDS},
     "cancelReplay": {"action", "attempt"},
     "workbenchLoad": {"action"}, "workbenchSave": {"action", "snapshot"},
@@ -519,6 +524,12 @@ def _parse_request(raw: str | None) -> dict | None:
         query = fields.get("query", "")
         if before is not None and not _valid_identifier(before):
             return None
+        if action == "history":
+            after, through = fields.get("after"), fields.get("through")
+            if ((after is not None and not _valid_identifier(after))
+                    or (through is not None and not _valid_identifier(through))
+                    or (before is not None and after is not None)):
+                return None
         if "scopeOnly" in fields and type(fields["scopeOnly"]) is not bool:
             return None
         if not _valid_history_text(query, HISTORY_FILTER_QUERY_LIMIT):
@@ -528,8 +539,15 @@ def _parse_request(raw: str | None) -> dict | None:
             return None
         if "source" in fields and fields["source"] not in ("recorded", "har"):
             return None
-    elif action in ("message", "annotate", "replay"):
+    elif action in ("message", "messageHead", "messageChunk", "annotate", "replay"):
         if not _valid_identifier(fields.get("id")):
+            return None
+        if action in ("messageHead", "messageChunk") and (fields.keys() != allowed
+                or fields.get("side") not in ("request", "response")):
+            return None
+        if action == "messageChunk" and (type(fields.get("offset")) is not int
+                or not 0 <= fields["offset"] <= 2**53 - 1
+                or type(fields.get("limit")) is not int or not 1 <= fields["limit"] <= 32 * 1024):
             return None
         if action == "annotate" and (
             not valid_annotation_note(fields.get("note")) or type(fields.get("bookmarked")) is not bool
@@ -855,6 +873,31 @@ def _verify_capture_read(result: dict, fields: dict) -> dict:
                 or not isinstance(rows, list) or type(omitted) is not int or omitted < 0 or len(rows) + omitted > 200
                 or (result["nextBefore"] is not None and not _valid_identifier(result["nextBefore"]))
                 or any(not isinstance(row, dict) for row in rows)):
+            return _failure("capture_unconfirmed")
+    elif fields["action"] == "messageHead":
+        headers = result.get("headers")
+        if (result.keys() != {"ok", "id", "side", "firstLine", "headers", "headComplete"}
+                or result.get("id") != fields["id"] or result.get("side") != fields["side"]
+                or not isinstance(result.get("firstLine"), str) or type(result.get("headComplete")) is not bool
+                or not isinstance(headers, list) or any(
+                    not isinstance(row, dict) or row.keys() != {"name", "value"}
+                    or not isinstance(row["name"], str) or not isinstance(row["value"], str)
+                    for row in headers)):
+            return _failure("capture_unconfirmed")
+    elif fields["action"] == "messageChunk":
+        encoded = result.get("bodyBase64")
+        if (result.keys() != {"ok", "id", "side", "offset", "nextOffset", "availableBytes", "totalBytes", "complete", "bodyBase64"}
+                or result.get("id") != fields["id"] or result.get("side") != fields["side"]
+                or result.get("offset") != fields["offset"]
+                or type(result.get("nextOffset")) is not int or type(result.get("availableBytes")) is not int
+                or type(result.get("totalBytes")) is not int or type(result.get("complete")) is not bool
+                or not fields["offset"] <= result["nextOffset"] <= result["availableBytes"] <= result["totalBytes"] <= 2**53 - 1
+                or result["nextOffset"] - fields["offset"] > fields["limit"] or not isinstance(encoded, str)):
+            return _failure("capture_unconfirmed")
+        try:
+            if len(b64decode(encoded, validate=True)) != result["nextOffset"] - fields["offset"]:
+                return _failure("capture_unconfirmed")
+        except (ValueError, Base64Error):
             return _failure("capture_unconfirmed")
     elif (result.keys() - {"details"} != {"ok", "id", "method", "url", "status", "request", "response", "annotation"}
             or result["id"] != fields["id"] or not isinstance(result["request"], dict)

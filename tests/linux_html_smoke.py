@@ -174,6 +174,14 @@ class WorkspaceSmoke:
             "project name and committed history rows",
         )
 
+    def scroll_history_older(self) -> None:
+        self.js("""(() => {
+            const history = document.querySelector('#history-scroll');
+            history.scrollTop = history.scrollHeight;
+            history.dispatchEvent(new Event('scroll'));
+            return true;
+        })()""")
+
     def inspect(self, exchange_id: int) -> None:
         self.search("inventory")
         selector = f'#history-rows tr[data-row-id="{exchange_id}"] .row-button'
@@ -244,8 +252,9 @@ class WorkspaceSmoke:
             self.click("#compare-set-baseline")
             self.wait_js(f"document.querySelector('#compare-baseline').textContent.includes('{reference_id}')",
                          "announced baseline")
-            self.click("#older")
-            self.wait_project(path, 25)
+            assert self.js("document.querySelector('#older').hidden && document.querySelector('#newer').hidden")
+            self.scroll_history_older()
+            self.wait_project(path, 75)
             selected_button = f'#history-rows tr[data-row-id="{selected_id}"] .row-button'
             self.click(selected_button)
             self.wait_js("!document.querySelector('#compare-open').disabled", "loaded selected comparison exchange")
@@ -322,7 +331,7 @@ class WorkspaceSmoke:
             assert self.js(f"""document.querySelector('#comparison-panel').hidden &&
                             document.querySelector('#search').value === 'comparison' &&
                             document.querySelector('#history-scroll').scrollTop === {history} &&
-                            document.querySelector('#newer').matches(':enabled') &&
+                            document.querySelector('#newer').hidden &&
                             document.activeElement === document.querySelector({json.dumps(selected_button)})""")
             self.search("clipped-summary")
             self.wait_project(path, 2)
@@ -675,6 +684,62 @@ class WorkspaceSmoke:
                 assert ("x-fixture", marker) in tuple((name.lower(), value) for name, value in exchange.request_headers)
         return str(rows[0].id)
 
+    def check_history_scrolling(self, folder: Path) -> None:
+        path = folder / "Continuous history.wiresift"
+        with closing(Project(path)) as project:
+            project.append_http_batch(
+                replace(_EXCHANGE, url=f"http://fixture.invalid/scroll/{number}") for number in range(1, 306)
+            )
+        self.choose(path)
+        self.wait_project(path, 50)
+        assert self.js("document.querySelector('#older').hidden && document.querySelector('#newer').hidden")
+        assert self.js("document.querySelector('#page-count').textContent === ''")
+        self.js("""(() => {
+            const last = document.querySelector('#history-rows tr:last-child .row-button');
+            last.focus();
+            last.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+            return true;
+        })()""")
+        self.wait_js("document.querySelector('#history-rows tr[data-selected=true]')?.dataset.rowId === '255'",
+                     "keyboard movement across loaded history rows")
+
+        def bounds():
+            return self.js("""(() => {
+                const rows = [...document.querySelectorAll('#history-rows tr[data-row-id]')];
+                return [rows[0]?.dataset.rowId, rows.at(-1)?.dataset.rowId, rows.length];
+            })()""")
+
+        maximum = 0
+        for _ in range(10):
+            first, last, count = bounds()
+            maximum = max(maximum, count)
+            if last == "1":
+                break
+            self.scroll_history_older()
+            self.wait(lambda: bounds()[1] != last, "older history rows while scrolling")
+        else:
+            raise AssertionError("The oldest captured request was not reachable by scrolling")
+        assert maximum <= 200
+        self.click('#history-rows tr[data-row-id="1"] .row-button')
+        self.wait_js("document.querySelector('#request-message').textContent.includes('/scroll/1')", "oldest request details")
+
+        for _ in range(10):
+            first, last, count = bounds()
+            maximum = max(maximum, count)
+            if first == "305":
+                break
+            self.js("""(() => {
+                const history = document.querySelector('#history-scroll');
+                history.scrollTop = 0;
+                history.dispatchEvent(new Event('scroll'));
+                return true;
+            })()""")
+            self.wait(lambda: bounds()[0] != first, "newer history rows while scrolling back")
+        else:
+            raise AssertionError("The newest captured request was not reachable by reverse scrolling")
+        assert maximum <= 200
+        assert self.js("document.querySelector('#request-message').textContent.includes('/scroll/1')")
+
     def check_live_paging(self, folder: Path) -> None:
         path = folder / "Paged capture.wiresift"
         with closing(Project(path)) as project:
@@ -684,8 +749,9 @@ class WorkspaceSmoke:
         self.wait_project(path, 50)
         with serve_origin() as origin:
             port = self.start_capture()
-            self.click("#older")
-            self.wait_project(path, 1)
+            self.scroll_history_older()
+            self.wait_project(path, 51)
+            self.click('#history-rows tr[data-row-id="1"] .row-button')
             assert self.history_selection() == ["", "1"]
 
             marker = "capture-while-viewing-older"
@@ -834,6 +900,7 @@ class WorkspaceSmoke:
             self.click(row)
             self.wait_js(large_exchange, "the captured exchange is present after a fresh project open")
 
+        self.check_history_scrolling(folder)
         self.check_live_paging(folder)
 
         shutdown = folder / "Close while capturing.wiresift"

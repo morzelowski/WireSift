@@ -128,10 +128,11 @@ extension DesktopCaptureStatus: Decodable {
 // is shared with the main thread, so a pending frame can yield to orderly EOF.
 final class DesktopCaptureProcess: @unchecked Sendable {
     enum Action: String, Sendable {
-        case captureStart, captureStatus, captureStop, history, message, resources, workbenchLoad, replayPrepare
+        case captureStart, captureStatus, captureStop, history, message, messageHead, messageChunk, resources, workbenchLoad, replayPrepare
 
         var readsProject: Bool {
-            self == .history || self == .message || self == .resources || self == .workbenchLoad || self == .replayPrepare
+            self == .history || self == .message || self == .messageHead || self == .messageChunk
+                || self == .resources || self == .workbenchLoad || self == .replayPrepare
         }
     }
 
