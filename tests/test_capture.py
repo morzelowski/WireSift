@@ -121,6 +121,23 @@ class CaptureSessionTest(unittest.TestCase):
             self.wait_for(lambda: session.stopped, "Final diagnostic must drain through project writer")
         self.assertEqual(written, [record])
 
+    def test_final_diagnostic_flush_has_one_total_queue_deadline(self):
+        session = self.session("http://127.0.0.1:8000")
+        session._ports = (1234,)
+        session._writer_started = True
+        record = DiagnosticRecord(
+            datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            Event.CAPTURE_STOPPED,
+        )
+        for _ in range(session._pending.maxsize):
+            session._pending.put_nowait(record)
+        started = time.monotonic()
+        with patch.object(session, "_close_ports", return_value=((), 0)):
+            session._on_listeners_stopped = lambda: [record] * 128
+            session._stop_listeners()
+        self.assertLess(time.monotonic() - started, 3.0)
+        self.assertEqual(session.drain_failure_details(), ([], 128))
+
     @contextmanager
     def start(self, session: CaptureSession):
         try:

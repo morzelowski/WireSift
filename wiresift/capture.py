@@ -351,10 +351,11 @@ class CaptureSession:
         if callback is not None:
             try:
                 records = callback()
+                deadline = time.monotonic() + 1.0
                 for record in records:
                     if not isinstance(record, DiagnosticRecord):
                         raise TypeError("Expected a diagnostic record.")
-                    self._queue_diagnostic(record, wait=2.0)
+                    self._queue_diagnostic(record, wait=max(0.0, deadline - time.monotonic()))
             except Exception:
                 with self._lock:
                     self._diagnostic_drops += 1
