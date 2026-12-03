@@ -39,10 +39,12 @@ class _CaptureDiagnostics:
 
     def record(self, event: Event, count: int = 1, detail: DiagnosticDetail | None = None) -> None:
         try:
-            record = DiagnosticRecord(_utc_text(datetime.now(timezone.utc)), event, self._session, count, detail)
-            self._capture.record_diagnostic(record)
+            self._capture.record_diagnostic(self._new_record(event, count, detail))
         except (OSError, ValueError):
             pass
+
+    def _new_record(self, event: Event, count: int = 1, detail: DiagnosticDetail | None = None) -> DiagnosticRecord:
+        return DiagnosticRecord(_utc_text(datetime.now(timezone.utc)), event, self._session, count, detail)
 
     def record_bind_failure(
         self, path: Path, password: str | None, error: OSError,
@@ -68,7 +70,8 @@ class _CaptureDiagnostics:
         except PROJECT_ERRORS:
             return None
 
-    def observe(self, status: CaptureStatus, *, stopped: bool = False) -> None:
+    def collect(self, status: CaptureStatus, *, stopped: bool = False) -> list[DiagnosticRecord]:
+        records: list[DiagnosticRecord] = []
         details, dropped = self._capture.drain_failure_details()
         for item in details:
             try:
@@ -76,18 +79,28 @@ class _CaptureDiagnostics:
                 if event not in (Event.PROXY_NETWORK_FAILED, Event.TLS_VERIFICATION_FAILED):
                     continue
                 detail = DiagnosticDetail(item["code"], item["stage"], item["host"], item["reason"])
-                self.record(event, detail=detail)
+                records.append(self._new_record(event, detail=detail))
             except (KeyError, TypeError, ValueError):
                 continue
         if dropped:
-            self.record(Event.DIAGNOSTIC_DETAILS_DROPPED, count=dropped)
+            records.append(self._new_record(Event.DIAGNOSTIC_DETAILS_DROPPED, count=dropped))
         for event, total in capture_event_counts(status):
             if event in (Event.PROXY_NETWORK_FAILED, Event.TLS_VERIFICATION_FAILED):
                 continue
             recorded = self._counts.get(event, 0)
             if total > recorded:
-                self.record(event, total - recorded)
+                records.append(self._new_record(event, total - recorded))
                 self._counts[event] = total
+        if stopped:
+            records.append(self._new_record(Event.CAPTURE_STOPPED))
+        return records
+
+    def observe(self, status: CaptureStatus) -> None:
+        for record in self.collect(status):
+            try:
+                self._capture.record_diagnostic(record)
+            except (OSError, ValueError):
+                pass
 
 
 def _read_frame() -> dict | None:
@@ -125,7 +138,7 @@ def _status(state: CaptureStatus, addresses: tuple[str, ...], *, stopped: bool =
 def _stop(session: CaptureSession, diagnostics: _CaptureDiagnostics | None = None) -> bool:
     if diagnostics is not None:
         diagnostics.observe(session.status)
-    session.stop()
+    session.stop(on_listeners_stopped=(lambda: diagnostics.collect(session.status, stopped=True)) if diagnostics else None)
     deadline = monotonic() + _STOP_TIMEOUT
     while not (session.stopped or session.stop_failed) and monotonic() < deadline:
         sleep(0.02)

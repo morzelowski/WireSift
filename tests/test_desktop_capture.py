@@ -170,6 +170,52 @@ class DesktopCaptureTest(TestCase):
             self.assertEqual(session.ports, ())
             self.assertEqual(closed_project_signature(path), signature)
 
+    @skipUnless(Listener is not None, "Requires the native Rust capture runtime")
+    def test_final_listener_failure_is_saved_before_plain_project_closes(self):
+        self._check_final_stop_detail()
+
+    @skipUnless(Listener is not None, "Requires the native Rust capture runtime")
+    def test_final_listener_failure_is_saved_before_encrypted_project_closes(self):
+        try:
+            require_sqlcipher()
+        except ProjectEncryptionUnavailable as error:
+            self.skipTest(str(error))
+        self._check_final_stop_detail("synthetic final capture phrase")
+
+    def _check_final_stop_detail(self, password: str | None = None):
+        with TemporaryDirectory() as folder:
+            suffix = ".wiresiftx" if password else ".wiresift"
+            path = Path(folder).resolve() / f"approved{suffix}"
+            with closing(Project(path, password=password)):
+                pass
+            session = CaptureSession(
+                path, None, http_engine="rust", password=password,
+                project_signature=closed_project_signature(path), desktop_proxy=True, same_device_bind=True,
+            )
+            session.start()
+            diagnostics = desktop_capture._CaptureDiagnostics(session)
+            diagnostics.record(Event.PROXY_STARTED)
+            proxy = session._listeners[0]
+            original_stop = proxy.stop
+
+            def stop_with_final_failure():
+                original_stop()
+                proxy._final_failure_details.append({
+                    "code": "proxy_network_failed", "stage": "client_response_body_write",
+                    "host": "fixture.test", "reason": "broken_pipe",
+                })
+
+            with patch.object(proxy, "stop", side_effect=stop_with_final_failure):
+                self.assertTrue(desktop_capture._stop(session, diagnostics))
+            with closing(Project(path, create=False, read_only=True, password=password)) as project:
+                events = project.recent_diagnostics()
+            self.assertEqual([record.event for record in events], [
+                Event.CAPTURE_STOPPED, Event.PROXY_NETWORK_FAILED, Event.PROXY_STARTED,
+            ])
+            self.assertEqual(events[1].detail.stage, "client_response_body_write")
+            self.assertEqual(events[1].detail.reason, "broken_pipe")
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_live_snapshot_history_scroll_and_resources(self):
         with TemporaryDirectory() as folder:
             path = Path(folder).resolve() / "scroll.wiresift"
@@ -672,8 +718,9 @@ class DesktopCaptureTest(TestCase):
             self.assertNotEqual(stamp, stopped["_projectStamp"])
             self.assertEqual(_stamp(path), stopped["_projectStamp"])
             with closing(Project(path, create=False, read_only=True, password=password)) as project:
-                [began] = project.recent_diagnostics()
-            self.assertEqual(began.event, Event.PROXY_STARTED)
+                [ended, began] = project.recent_diagnostics()
+            self.assertEqual([ended.event, began.event], [Event.CAPTURE_STOPPED, Event.PROXY_STARTED])
+            self.assertEqual(ended.session, began.session)
             self.assertFalse(self.diagnostic_path.exists())
             self.assertEqual(set(path.parent.iterdir()), {path})
             with closing(Project(path, create=False, read_only=True, password=password)) as restored:
