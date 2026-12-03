@@ -206,9 +206,9 @@
     || evidence?.saving === true || harBusy() || api.pending || review.pending || review.report?.saving === true
     || resourceAnalysis.report?.saving === true || mapCompare.pending || historyDisplay.saving || listenerSettings.saving;
   const workspaceLocked = () => workspaceBusy() || captureLocked();
-  const replayLocked = () => workspaceBusy() || variants.running || Boolean(workbench.pending)
-    || Boolean(capture.pending) || capture.uncertain
+  const replayEnvironmentLocked = () => workspaceBusy() || variants.running || Boolean(capture.pending) || capture.uncertain
     || workbench.storage.saving;
+  const replayLocked = () => replayEnvironmentLocked() || Boolean(workbench.pending);
   const readLocked = () => workspaceBusy() || Boolean(capture.pending) || capture.uncertain;
   const bridgeQueue = new Map();
   let nativeReading = false;
@@ -4023,7 +4023,7 @@
       action: "replay", id: sourceId, attempt, origin, method: parsed.method, path: parsed.path,
       contentType: "", headers: parsed.headers, bodyBase64: btoa(byteString(parsed.body)),
     }, () => {
-      if (workbench.pending !== pending || pending.cancelState === "requested" || replayLocked()) return false;
+      if (workbench.pending !== pending || pending.cancelState === "requested" || replayEnvironmentLocked()) return false;
       pending.dispatched = true;
       return true;
     });
