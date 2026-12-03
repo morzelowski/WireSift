@@ -124,7 +124,8 @@ def _create_database(path: Path, fingerprint: str, der: bytes) -> bool:
             connection.commit()
         if not _read_back(staged, fingerprint, der):
             return False
-        with staged.open("rb") as stream:
+        # Windows _commit requires a handle opened with write access.
+        with staged.open("r+b") as stream:
             os.fsync(stream.fileno())
         if not _singleton_unowned(path.parent.parent):
             return False
