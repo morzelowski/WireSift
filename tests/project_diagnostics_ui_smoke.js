@@ -28,7 +28,8 @@ const reasons = ["connection_reset", "client_disconnected", "broken_pipe", "time
   "tls_error", "sni_mismatch", "cancelled", "buffer_overflow", "worker_panic", "connection_refused",
   "header_too_large", "unsupported_http_version", "unsupported_transfer_encoding", "unsupported_upgrade",
   "unsupported_expectation", "address_in_use", "address_unavailable", "permission_denied", "bind_failed",
-  "dns_lookup_failed", "dns_worker_unavailable", "no_addresses", "destination_rejected", "upstream_rejected",
+  "dns_lookup_failed", "dns_worker_unavailable", "no_addresses", "too_many_addresses",
+  "destination_rejected", "upstream_rejected",
   "invalid_server_name", "ca_issue_failed", "certificate_missing", "certificate_unknown_issuer",
   "certificate_expired", "certificate_name_mismatch", "certificate_revoked", "certificate_invalid"];
 for (const locale of ["en", "pl", "de", "fr", "pt-BR"]) {
