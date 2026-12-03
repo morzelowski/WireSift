@@ -139,6 +139,7 @@ class CaptureSession:
         self._discard_records = False
         self._stopping = False
         self._stop_failed = False
+        self._on_listeners_stopped: Callable[[], list[DiagnosticRecord]] | None = None
 
     def start(self) -> int:
         with self._lifecycle:
@@ -203,8 +204,10 @@ class CaptureSession:
         except RuntimeError as error:
             raise OSError("Unable to start the project writer.") from error
 
-    def stop(self) -> None:
+    def stop(self, on_listeners_stopped: Callable[[], list[DiagnosticRecord]] | None = None) -> None:
         with self._lifecycle:
+            if on_listeners_stopped is not None:
+                self._on_listeners_stopped = on_listeners_stopped
             if self._stopping and not self._stop_failed:
                 return
             self._stopping = True
@@ -300,16 +303,19 @@ class CaptureSession:
         with self._lifecycle:
             if not self._ports or self._stopping or self._drained.is_set():
                 return False
+            return self._queue_diagnostic(record)
+
+    def _queue_diagnostic(self, record: DiagnosticRecord, *, wait: float = 0.0) -> bool:
+        with self._lock:
+            self._pending_diagnostics += 1
+        try:
+            self._pending.put(record, timeout=wait)
+        except queue.Full:
             with self._lock:
-                self._pending_diagnostics += 1
-            try:
-                self._pending.put_nowait(record)
-            except queue.Full:
-                with self._lock:
-                    self._pending_diagnostics -= 1
-                    self._diagnostic_drops += 1
-                return False
-            return True
+                self._pending_diagnostics -= 1
+                self._diagnostic_drops += 1
+            return False
+        return True
 
     def _record(self, exchange: BodyChunk | Exchange | RelayConnection) -> None:
         if self._discard_records:
@@ -340,8 +346,20 @@ class CaptureSession:
             self._stop_failed = bool(ports)
             if ports:
                 self._discard_records = True
-            else:
-                self._finish()
+                return
+            callback, self._on_listeners_stopped = self._on_listeners_stopped, None
+        if callback is not None:
+            try:
+                records = callback()
+                for record in records:
+                    if not isinstance(record, DiagnosticRecord):
+                        raise TypeError("Expected a diagnostic record.")
+                    self._queue_diagnostic(record, wait=2.0)
+            except Exception:
+                with self._lock:
+                    self._diagnostic_drops += 1
+        with self._lifecycle:
+            self._finish()
 
     def _finish(self) -> None:
         self._discard_records = True

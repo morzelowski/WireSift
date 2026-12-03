@@ -1718,7 +1718,7 @@ mod tests {
             counters.failure(FailureDetail::new(
                 "proxy_network_failed",
                 "client_response_body_write",
-                Some("buy-eu.piano.io/path"),
+                Some("example.test/path"),
                 "broken_pipe",
             ));
         }

@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,6 +15,7 @@ import unittest
 from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, SyntheticOrigin, request_through_proxy, serve_origin
 from tests.tls_fixture import local_tls_material, openssl_path, serve_tls_origin
 from wiresift.capture import CaptureSession, HTTP_LISTENER_LIMIT, HTTP_LISTENER_ORIGIN_LIMIT, HttpListenerConfig
+from wiresift.diagnostics import DiagnosticRecord, Event
 from wiresift.model import Exchange
 from wiresift.project import Project
 from wiresift.proxy import normalize_bind_host
@@ -100,6 +102,24 @@ class CaptureSessionTest(unittest.TestCase):
         session.stop()
         self.wait_for(lambda: session.stopped, "All listeners and the writer must stop")
         self.assertEqual(session.ports, ())
+
+    def test_stop_flushes_final_listener_diagnostics_before_writer_closes(self):
+        session = self.session("http://127.0.0.1:8000")
+        record = DiagnosticRecord(
+            datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            Event.CAPTURE_STOPPED,
+        )
+        written = []
+
+        def final_records():
+            self.assertEqual(session.ports, ())
+            return [record]
+
+        with patch.object(Project, "append_diagnostic", side_effect=written.append, create=True):
+            session.start()
+            session.stop(on_listeners_stopped=final_records)
+            self.wait_for(lambda: session.stopped, "Final diagnostic must drain through project writer")
+        self.assertEqual(written, [record])
 
     @contextmanager
     def start(self, session: CaptureSession):
