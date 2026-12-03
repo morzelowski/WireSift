@@ -19,11 +19,14 @@ function section(start, end) {
 assert.match(html, /id="activity-project"/);
 const stages = ["request_head", "request_rejected", "origin_connect", "upstream_auth", "origin_tls", "client_tls", "request_body_read",
   "origin_request_write", "origin_response_head", "client_response_write", "origin_response_body_read",
-  "client_response_body_write", "response_body_write", "response_shutdown", "listener", "capture_lifecycle"];
+  "client_response_body_write", "response_body_write", "response_shutdown", "listener", "listener_bind",
+  "tunnel", "capture_lifecycle"];
 const reasons = ["connection_reset", "client_disconnected", "broken_pipe", "timeout", "unexpected_eof", "invalid_http",
   "io_error", "http_400", "http_403", "http_405", "http_407", "http_408", "http_417",
   "http_431", "http_501", "http_502", "http_503", "http_504", "http_505", "http_error",
-  "tls_error", "sni_mismatch", "cancelled", "buffer_overflow"];
+  "tls_error", "sni_mismatch", "cancelled", "buffer_overflow", "worker_panic", "connection_refused",
+  "header_too_large", "unsupported_http_version", "unsupported_transfer_encoding", "unsupported_upgrade",
+  "unsupported_expectation", "address_in_use", "address_unavailable", "permission_denied", "bind_failed"];
 for (const locale of ["en", "pl", "de", "fr", "pt-BR"]) {
   for (const key of ["activityForProject", "activityOpenProject", "activityFailureCode",
     "activityFailureStage", "activityFailureHost", "activityFailureReason",
