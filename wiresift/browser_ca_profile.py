@@ -12,6 +12,7 @@ import re
 import sqlite3
 import ssl
 import stat
+import sys
 from tempfile import mkstemp
 
 
@@ -121,8 +122,9 @@ def _update_database(path: Path, fingerprint: str, der: bytes) -> bool:
 
 
 def provision_profile_ca(profile: Path, ca_path: Path, fingerprint: str, chromium_version: str) -> bool:
-    """Return true only when the exact public CA has trusted profile metadata."""
-    if (chromium_version not in _SUPPORTED_CHROMIUM or _DIGEST.fullmatch(fingerprint) is None
+    """Return true only for the verified macOS browser and exact trusted CA."""
+    if (sys.platform != "darwin" or chromium_version not in _SUPPORTED_CHROMIUM
+            or _DIGEST.fullmatch(fingerprint) is None
             or not profile.is_absolute() or profile.name != "ca-" + fingerprint
             or profile.parent.name != "Chromium" or profile.parent.parent.name != "WireSift"
             or ca_path != profile / "WireSift-CA.pem"
