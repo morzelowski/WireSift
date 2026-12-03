@@ -179,7 +179,7 @@ impl Route {
         self.connect_selected(endpoint, listener, true).await
     }
 
-    fn gateway_for(&self, endpoint: &Endpoint) -> Option<&Endpoint> {
+    pub(crate) fn gateway_for(&self, endpoint: &Endpoint) -> Option<&Endpoint> {
         if self.rules.is_empty() {
             return self.gateway.as_deref();
         }
@@ -276,7 +276,8 @@ impl Route {
                     ));
                 }
                 let (address, stream) =
-                    connect_via_gateway(&gateways, &destinations, &gateway.host()).await?;
+                    connect_via_gateway(&gateways, &destinations, &gateway.host(), &mut phase)
+                        .await?;
                 return Ok((Some(address), stream, false));
             }
             phase = if matches!(endpoint.host, Host::Dns(_)) {
@@ -466,11 +467,14 @@ async fn connect_via_gateway(
     gateways: &[SocketAddr],
     destinations: &[SocketAddr],
     gateway_host: &str,
+    phase: &mut &'static str,
 ) -> Result<(SocketAddr, BufReader<TcpStream>), RouteFailure> {
     let mut failure = RouteFailure::new(502, "upstream_connect", "http_502", gateway_host);
     for &destination in destinations {
+        *phase = "upstream_connect";
         let mut gateway = BufReader::new(dial(gateways, "upstream_connect", gateway_host).await?);
         let request = format!("CONNECT {destination} HTTP/1.1\r\nHost: {destination}\r\n\r\n");
+        *phase = "upstream_request_write";
         http::write_all(&mut gateway, request.as_bytes(), IDLE_TIMEOUT)
             .await
             .map_err(|error| {
@@ -481,6 +485,7 @@ async fn connect_via_gateway(
                     gateway_host,
                 )
             })?;
+        *phase = "upstream_response_head";
         let response = http::read_response(&mut gateway, "CONNECT", IDLE_TIMEOUT)
             .await
             .map_err(|error| {
@@ -826,6 +831,39 @@ mod tests {
             (502, "upstream_auth", "http_407", Some("127.0.0.1"))
         );
         gateway.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stalled_gateway_response_reports_response_head_timeout() {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let gateway = tokio::spawn(async move {
+            let mut client = BufReader::new(listener.accept().await.unwrap().0);
+            let request = http::read_request(&mut client, IDLE_TIMEOUT)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.method, "CONNECT");
+            std::future::pending::<()>().await;
+        });
+        let route = Route::new(Some(("127.0.0.1", port)), "system", &[], &[]).unwrap();
+        let endpoint = Endpoint::gateway("127.0.0.1", 18443).unwrap();
+        let error = route
+            .connect(&endpoint, socket("127.0.0.1:0"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (
+                error.status,
+                error.stage,
+                error.reason,
+                error.host.as_deref()
+            ),
+            (504, "upstream_response_head", "timeout", Some("127.0.0.1"))
+        );
+        gateway.abort();
     }
 
     fn socket(address: &str) -> SocketAddr {
@@ -1186,8 +1224,9 @@ mod tests {
                 incoming.write_all(response).await.unwrap();
             }
         });
+        let mut phase = "upstream_connect";
         let (destination, mut received) =
-            connect_via_gateway(&[gateway], &[ipv4, ipv6], "gateway.test")
+            connect_via_gateway(&[gateway], &[ipv4, ipv6], "gateway.test", &mut phase)
                 .await
                 .unwrap();
         assert_eq!(destination, ipv6);

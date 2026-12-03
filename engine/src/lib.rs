@@ -463,6 +463,7 @@ impl Routing {
             String,
             Option<String>,
             BufReader<TcpStream>,
+            Option<String>,
         ),
         ForwardError,
     > {
@@ -483,6 +484,18 @@ impl Routing {
                 .connect_http(&endpoint, listener)
                 .await
                 .map_err(ForwardError::route)?;
+            let gateway_host = if proxied {
+                Some(
+                    route
+                        .gateway_for(&endpoint)
+                        .ok_or_else(|| {
+                            ForwardError::status(502, "upstream_connect", &endpoint.host())
+                        })?
+                        .host(),
+                )
+            } else {
+                None
+            };
             let origin = Origin {
                 scheme: "http",
                 host: endpoint.host(),
@@ -492,7 +505,13 @@ impl Routing {
             };
             let target = origin_form(path);
             let wire_target = proxied.then(|| format!("http://{}{target}", origin.authority()));
-            return Ok((Cow::Owned(origin), target, wire_target, upstream));
+            return Ok((
+                Cow::Owned(origin),
+                target,
+                wire_target,
+                upstream,
+                gateway_host,
+            ));
         }
         let (origin, target) = match self {
             Self::Fixed(origin) => (Cow::Borrowed(origin.as_ref()), origin.target(request)?),
@@ -529,7 +548,7 @@ impl Routing {
                 &host,
             )
         })?;
-        Ok((origin, target, None, BufReader::new(upstream)))
+        Ok((origin, target, None, BufReader::new(upstream), None))
     }
 }
 
@@ -848,7 +867,7 @@ async fn handle(
     let mut response_started = false;
     let request_host = request_host(&request).unwrap_or_default().to_owned();
     let result = timeout_at(deadline, async {
-        let (origin, target, wire_target, upstream) =
+        let (origin, target, wire_target, upstream, gateway_host) =
             routing.connect_http(&request, listener_endpoint).await?;
         request.target = target;
         if let Some(tls) = &origin.tls {
@@ -863,6 +882,7 @@ async fn handle(
                         &origin,
                         request,
                         wire_target.as_deref(),
+                        gateway_host.as_deref(),
                         &mut response_started,
                         Some(metadata),
                         true,
@@ -903,6 +923,7 @@ async fn handle(
                 &origin,
                 request,
                 wire_target.as_deref(),
+                gateway_host.as_deref(),
                 &mut response_started,
                 None,
                 true,
@@ -1188,6 +1209,7 @@ async fn handle_inspected_connect<R, W>(
                 &origin,
                 request,
                 None,
+                None,
                 &mut response_started,
                 Some(metadata.clone()),
                 false,
@@ -1379,6 +1401,7 @@ async fn forward<R, W, S>(
     origin: &Origin,
     request: http::RequestHead,
     wire_target: Option<&str>,
+    gateway_host: Option<&str>,
     response_started: &mut bool,
     tls: Option<TlsMetadata>,
     close_client: bool,
@@ -1391,6 +1414,17 @@ where
 {
     let capture_id = NEXT_CAPTURE_ID.fetch_add(1, Relaxed);
     let authority = origin.authority();
+    let upstream_name = gateway_host.unwrap_or(&origin.host);
+    let request_write_stage = if gateway_host.is_some() {
+        "upstream_request_write"
+    } else {
+        "origin_request_write"
+    };
+    let response_head_stage = if gateway_host.is_some() {
+        "upstream_response_head"
+    } else {
+        "origin_response_head"
+    };
     let request_close = connection_close(&request.headers);
     let mut request_headers = end_to_end(request.headers, true);
     request_headers.push(header("Host", authority.as_bytes()));
@@ -1414,7 +1448,7 @@ where
     .await
     .map_err(|error| {
         let status = upstream_status(&error);
-        ForwardError::http(error, "origin_request_write", status, &origin.host)
+        ForwardError::http(error, request_write_stage, status, upstream_name)
     })?;
     if close_client || request_close {
         request_headers.push(header("Connection", b"close"));
@@ -1433,44 +1467,54 @@ where
     )
     .await
     .map_err(|error| {
-        let stage = if error.is_body_write() {
-            "origin_request_write"
+        let body_write = error.is_body_write();
+        let stage = if body_write {
+            request_write_stage
         } else {
             "request_body_read"
         };
         let status = request_body_status(&error);
-        ForwardError::http(error, stage, status, &origin.host)
+        ForwardError::http(
+            error,
+            stage,
+            status,
+            if body_write {
+                upstream_name
+            } else {
+                &origin.host
+            },
+        )
     })?;
     timeout(IDLE_TIMEOUT, upstream.flush())
         .await
         .map_err(|_| ForwardError {
             code: "proxy_network_failed",
             status: 504,
-            stage: "origin_request_write",
+            stage: request_write_stage,
             reason: "timeout",
-            host: origin.host.clone(),
+            host: upstream_name.to_owned(),
         })?
         .map_err(|error| ForwardError {
             code: "proxy_network_failed",
             status: 502,
-            stage: "origin_request_write",
+            stage: request_write_stage,
             reason: io_reason(error.kind()),
-            host: origin.host.clone(),
+            host: upstream_name.to_owned(),
         })?;
 
     let response = http::read_response(&mut upstream, &request.method, IDLE_TIMEOUT)
         .await
         .map_err(|error| {
             let status = upstream_status(&error);
-            ForwardError::http(error, "origin_response_head", status, &origin.host)
+            ForwardError::http(error, response_head_stage, status, upstream_name)
         })?;
-    if wire_target.is_some() && response.status == 407 {
+    if gateway_host.is_some() && response.status == 407 {
         return Err(ForwardError {
             code: "proxy_network_failed",
             status: 502,
             stage: "upstream_auth",
             reason: "http_407",
-            host: origin.host.clone(),
+            host: upstream_name.to_owned(),
         });
     }
     let keep_alive = !request_close
@@ -1530,13 +1574,25 @@ where
     )
     .await
     .map_err(|error| {
-        let stage = if error.is_body_write() {
+        let body_write = error.is_body_write();
+        let stage = if body_write {
             "client_response_body_write"
+        } else if gateway_host.is_some() {
+            "upstream_response_body_read"
         } else {
             "origin_response_body_read"
         };
         let status = upstream_status(&error);
-        ForwardError::http(error, stage, status, &origin.host)
+        ForwardError::http(
+            error,
+            stage,
+            status,
+            if body_write {
+                &origin.host
+            } else {
+                upstream_name
+            },
+        )
     })?;
     if close_client || !keep_alive {
         timeout(IDLE_TIMEOUT, writer.shutdown())
@@ -2171,6 +2227,57 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn http_gateway_response_failure_identifies_gateway_stage_and_host() {
+        let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_port = gateway.local_addr().unwrap().port();
+        let service = tokio::spawn(async move {
+            let mut connection = BufReader::new(gateway.accept().await.unwrap().0);
+            let request = http::read_request(&mut connection, IDLE_TIMEOUT)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.target, "http://example.test/resource");
+            // Closing before the upstream response must identify this gateway.
+        });
+        let (mut capture, _records) = Capture::start_desktop_proxy_inspecting(
+            "127.0.0.1:0".parse().unwrap(),
+            Some(("127.0.0.1", gateway_port)),
+            "system",
+            &[],
+            &[],
+            None,
+        )
+        .unwrap();
+        let mut client = BufReader::new(
+            TcpStream::connect((Ipv4Addr::LOCALHOST, capture.port))
+                .await
+                .unwrap(),
+        );
+        client
+            .write_all(b"GET http://example.test/resource HTTP/1.1\r\nHost: example.test\r\n\r\n")
+            .await
+            .unwrap();
+        assert_eq!(
+            http::read_response(&mut client, "GET", IDLE_TIMEOUT)
+                .await
+                .unwrap()
+                .status,
+            502
+        );
+        service.await.unwrap();
+        capture.stop();
+        let (details, dropped) = capture.counters.drain_failure_details(64);
+        assert_eq!(dropped, 0);
+        assert!(
+            details
+                .iter()
+                .any(|detail| detail.stage == "upstream_response_head"
+                    && detail.host.as_deref() == Some("127.0.0.1")
+                    && detail.reason == "unexpected_eof")
+        );
     }
 
     #[tokio::test]
