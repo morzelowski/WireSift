@@ -27,7 +27,10 @@ from .ca_store import ca_status, ensure_ca
 from .diagnostics import DiagnosticLog, MAX_EVENTS, diagnostics_path
 from .har_import import HAR_ENTRY_LIMIT, HAR_SOURCE_PATH_BYTES, HarInvalid, HarLimit, HarSourceChanged, read_har
 from .http_evidence import evidence_document, har_evidence_document
-from .listener_settings import DnsOverride, InvalidListenerSettings, NetworkSettings, _upstream_host, listener_network_settings, selected_upstream
+from .listener_settings import (
+    DnsOverride, InvalidListenerSettings, NetworkSettings, NEW_PROJECT_LISTENER_SETTINGS,
+    _upstream_host, listener_network_settings, selected_upstream,
+)
 from .message_preview import inline_http_message_text, visible_text
 from .message_search import parse_search_request, search_messages
 from .model import Annotation, HttpExchangePreview, HttpMessagePreview, SavedHistoryFilter
@@ -1135,6 +1138,10 @@ def create_project(path: Path) -> dict:
             staged = Path(scratch) / "project.wiresift"
             with closing(Project(staged)):
                 pass
+            save_closed_listener_settings(
+                staged, NEW_PROJECT_LISTENER_SETTINGS,
+                expected_stamp=":".join(map(str, closed_project_signature(staged))),
+            )
             with closing(Project(staged, create=False, read_only=True)):
                 identity = closed_project_signature(staged)[:4]
             with staged.open("r+b") as file:

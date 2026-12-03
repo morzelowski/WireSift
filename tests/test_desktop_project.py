@@ -33,8 +33,9 @@ from wiresift.desktop_project import (
     save_organizer_project, save_scope_project, save_workbench_project,
 )
 from wiresift.listener_settings import (
-    DEFAULT_LISTENER_SETTINGS, DNS_OVERRIDE_LIMIT, LISTENER_SETTINGS_BYTES, UPSTREAM_RULE_LIMIT, DnsOverride,
-    NetworkSettings, UpstreamRule, encode_listener_settings, listener_network_settings, selected_upstream,
+    DEFAULT_LISTENER_SETTINGS, NEW_PROJECT_LISTENER_SETTINGS, DNS_OVERRIDE_LIMIT, LISTENER_SETTINGS_BYTES,
+    UPSTREAM_RULE_LIMIT, DnsOverride, NetworkSettings, UpstreamRule, encode_listener_settings,
+    listener_network_settings, selected_upstream,
 )
 from wiresift.model import Annotation, BodyChunk, ImportedHarExchange
 from wiresift.project import (
@@ -791,7 +792,8 @@ class DesktopProjectTest(unittest.TestCase):
         load = {"action": "listenerSettingsLoad"}
         self.assertEqual(read_project(self.path, load), {"ok": False, "error": "invalid_request"})
         self.assertEqual(read_project(self.path, load, expected_stamp=stamp),
-                         {"ok": True, "settings": DEFAULT_LISTENER_SETTINGS})
+                         {"ok": True, "settings": NEW_PROJECT_LISTENER_SETTINGS})
+        self.assertTrue(listener_network_settings(NEW_PROJECT_LISTENER_SETTINGS).tls_inspection)
         valid = {"version": 1, "listeners": [{"bindHost": "0.0.0.0", "port": 8081},
                                             {"bindHost": "2001:db8::1", "port": 0}], "autoStart": True,
                  "network": {"dnsPreference": "ipv4", "upstream": {"host": "Gateway.example.", "port": 3128}}}
@@ -834,6 +836,11 @@ class DesktopProjectTest(unittest.TestCase):
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
     def test_tls_inspection_is_opt_in_for_existing_listener_documents(self) -> None:
+        with closing(Project(self.path)):
+            pass
+        stamp = ":".join(map(str, closed_project_signature(self.path)))
+        self.assertEqual(read_project(self.path, {"action": "listenerSettingsLoad"}, expected_stamp=stamp),
+                         {"ok": True, "settings": DEFAULT_LISTENER_SETTINGS})
         legacy = {"version": 1, "listeners": [{"bindHost": "127.0.0.1", "port": 8080}], "autoStart": False,
                   "network": {"dnsPreference": "system", "upstream": None}}
         self.assertEqual(listener_network_settings(json.dumps(legacy)), NetworkSettings())
@@ -970,6 +977,20 @@ class DesktopProjectTest(unittest.TestCase):
         with closing(Project(destination, create=False, read_only=True, password="synthetic copy fixture")) as copy:
             self.assertEqual(copy.listener_settings(), settings)
         self.assertEqual(set(source.parent.iterdir()), {source, destination})
+
+    def test_new_project_https_default_survives_encrypted_copy(self) -> None:
+        self.require_cipher()
+        created = create_project(self.path)
+        self.assertTrue(created["ok"], created)
+        destination = self.path.with_suffix(".wiresiftx")
+        create_encrypted_copy(
+            self.path, destination, source_password=None, destination_password="synthetic HTTPS default fixture",
+            expected_source_signature=closed_project_signature(self.path),
+        )
+        with closing(Project(destination, create=False, read_only=True,
+                             password="synthetic HTTPS default fixture")) as copied:
+            self.assertEqual(copied.listener_settings(), NEW_PROJECT_LISTENER_SETTINGS)
+            self.assertTrue(listener_network_settings(copied.listener_settings()).tls_inspection)
 
     def test_organizer_keeps_copies_when_metadata_moves_and_drops_unreferenced_exchange(self) -> None:
         captured = b"synthetic initial captured response"

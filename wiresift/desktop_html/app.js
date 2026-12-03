@@ -7303,11 +7303,15 @@
       : browserLauncher.pending === "acknowledge" ? "confirming" : browserLauncher.pending ? "opening"
       : outcome === "browserOpened" ? "opened" : outcome === "browserCaSetupRequired" ? "setup"
         : outcome ? "error" : "ready";
-    const label = { opening: "browserOpening", confirming: "browserCaAcknowledging", opened: "browserOpened",
+    const tunnelOnly = listenerSettings.network.tlsInspection !== true;
+    const label = { opening: "browserOpening", confirming: "browserCaAcknowledging",
+      opened: tunnelOnly ? "browserHttpsTunnelOnly" : "browserOpened",
       setup: "browserCaSetupRequired", error: outcome,
       stopped: "browser_requires_capture" }[phase];
     const status = $("browser-status");
-    const text = label ? tr(label, { sha256: browserLauncher.caSha256, caImportPath: browserLauncher.caImportPath }) : "";
+    const text = label ? tr(label, { sha256: browserLauncher.caSha256, caImportPath: browserLauncher.caImportPath })
+      + (phase === "setup" ? ` ${tr("browserCaImportSteps")}` : "")
+      : phase === "ready" && tunnelOnly ? tr("browserHttpsTunnelOnly") : "";
     if (status.textContent !== text) status.textContent = text;
     status.hidden = !text;
     status.dataset.state = phase;

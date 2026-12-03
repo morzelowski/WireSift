@@ -118,7 +118,7 @@ final class DesktopBrowser {
             "--no-first-run",
             "--no-default-browser-check",
             "--new-window",
-            caSetupRequired ? "chrome://certificate-manager" : "about:blank",
+            caSetupRequired ? "chrome://certificate-manager/localcerts/usercerts" : "about:blank",
         ]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice

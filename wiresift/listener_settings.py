@@ -12,6 +12,11 @@ DNS_OVERRIDE_LIMIT = 16
 UPSTREAM_RULE_LIMIT = 16
 LISTENER_SETTINGS_BYTES = 16384
 DEFAULT_LISTENER_SETTINGS = '{"version":1,"listeners":[{"bindHost":"127.0.0.1","port":8080}],"autoStart":false}'
+# Keep the legacy fallback above unchanged: projects created before HTTPS inspection
+# was enabled by default must retain their original network behavior.
+NEW_PROJECT_LISTENER_SETTINGS = ('{"version":1,"listeners":[{"bindHost":"127.0.0.1","port":8080}],'
+                                 '"autoStart":false,"network":{"dnsPreference":"system","upstream":null,'
+                                 '"tlsInspection":true,"dnsOverrides":[]}}')
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _NUMERIC_LABEL = re.compile(r"(?:[0-9]+|0x[0-9a-f]+)")
 _ROUTE_PATTERN = re.compile(r"[a-z0-9.*?-]+")

@@ -218,7 +218,7 @@ internal sealed class DesktopBrowser(Func<string?, DirectoryInfo> createProfile)
             var command = new StringBuilder($"\"{Executable}\" \"--user-data-dir={profile.FullName}\" " +
                 $"--proxy-server=http://{proxy} --proxy-bypass-list=<-loopback> --disable-background-networking " +
                 "--incognito --no-first-run --no-default-browser-check --new-window " +
-                (caSetupRequired ? "chrome://certificate-manager" : "about:blank"));
+                (caSetupRequired ? "chrome://certificate-manager/localcerts/usercerts" : "about:blank"));
             var startup = new StartupInformation { Size = (uint)Marshal.SizeOf<StartupInformation>() };
             if (!CreateProcess(Executable, command, 0, 0, false, CreateSuspended, 0, InstallDirectory,
                 in startup, out var created)) throw new Win32Exception();
