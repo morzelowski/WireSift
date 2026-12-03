@@ -102,7 +102,12 @@ final class DesktopBrowser {
         }
         guard let executable else { throw POSIXError(.ENOENT) }
         let profile = try Self.makeProfile(caFingerprint: caFingerprint)
-        let caSetupRequired = caFingerprint != nil && !Self.caAcknowledged(caFingerprint, in: profile)
+        let caTrusted = if let caFingerprint {
+            await trustCA(profile: profile, fingerprint: caFingerprint)
+        } else { false }
+        try Task.checkCancellation()
+        // A prior acknowledgment is only a user assertion; recheck real profile trust on every launch.
+        let caSetupRequired = caFingerprint != nil && !caTrusted
         let id = UUID()
         let process = Process()
         process.executableURL = executable
@@ -185,6 +190,34 @@ final class DesktopBrowser {
     private func reap(_ id: UUID) async {
         guard session?.id == id else { return }
         session = nil
+    }
+
+    private func trustCA(profile: URL, fingerprint: String) async -> Bool {
+        let browserBundle = bundle.appendingPathComponent("Contents/Helpers/Chromium.app", isDirectory: true)
+        guard let version = Bundle(url: browserBundle)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              version == "157.0.8103.78" else { return false }
+        let child = Process()
+        child.executableURL = htmlRuntime(bundle: bundle)
+        child.arguments = ["--desktop-browser-ca-trust", profile.path,
+                           profile.appendingPathComponent("WireSift-CA.pem").path, fingerprint, version]
+        child.currentDirectoryURL = child.executableURL?.deletingLastPathComponent()
+        child.environment = ProcessInfo.processInfo.environment.filter { key, _ in
+            !key.hasPrefix("PYTHON") && !key.hasPrefix("DYLD_") && !key.hasPrefix("_PYI_")
+        }
+        child.standardInput = FileHandle.nullDevice
+        child.standardError = FileHandle.nullDevice
+        let output = Pipe()
+        child.standardOutput = output
+        do { try child.run() } catch { return false }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(8)
+        while child.isRunning && clock.now < deadline && !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        if child.isRunning { kill(child.processIdentifier, SIGKILL) }
+        child.waitUntilExit()
+        guard !Task.isCancelled, child.terminationReason == .exit, child.terminationStatus == 0 else { return false }
+        return output.fileHandleForReading.readDataToEndOfFile() == Data(fingerprint.utf8)
     }
 
     private static func makeProfile(caFingerprint: String?) throws -> URL {
