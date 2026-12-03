@@ -108,7 +108,9 @@ def launch_chromium(
              "--disable-background-networking",
              "--new-window",
              start_url],
-            env=_client_environment(address), shell=False, close_fds=True,
+            # Keep the browser independent of the desktop's current directory,
+            # which may be a project or build volume. Its profile is writable.
+            cwd=profile.name, env=_client_environment(address), shell=False, close_fds=True,
         )
     except BaseException:
         try:

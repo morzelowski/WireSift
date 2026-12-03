@@ -3,6 +3,7 @@
 from contextlib import closing, contextmanager
 from functools import partial
 from http.server import BaseHTTPRequestHandler
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -209,6 +210,24 @@ def record_project(path: Path, origin: str, executable: Path):
                 else:
                     error.add_note(f"Synthetic GET 200 visible in WireSift history: {navigation_seen}.")
                 if sys.platform == "win32":
+                    error.add_note(f"Chromium process {process.pid} exit status: {process.poll()}.")
+                    try:
+                        details = subprocess.run(
+                            ["pwsh", "-NoProfile", "-Command", (
+                                "Get-CimInstance Win32_Process -Filter 'ProcessId="
+                                f"{process.pid}' | Select-Object ProcessId,ParentProcessId,SessionId "
+                                "| ConvertTo-Json -Compress"
+                            )], capture_output=True, text=True, timeout=5,
+                        )
+                    except (OSError, subprocess.TimeoutExpired) as diagnostic_error:
+                        error.add_note(f"Chromium process details unavailable: {type(diagnostic_error).__name__}.")
+                    else:
+                        try:
+                            values = json.loads(details.stdout) if details.returncode == 0 else None
+                            metadata = {name: int(values[name]) for name in ("ProcessId", "ParentProcessId", "SessionId")}
+                        except (TypeError, ValueError, KeyError):
+                            metadata = None
+                        error.add_note(f"Chromium process identifiers: {metadata}; CIM exit status: {details.returncode}.")
                     try:
                         local_state = (browser.profile / "Local State").is_file()
                         preferences = (browser.profile / "Default" / "Preferences").is_file()

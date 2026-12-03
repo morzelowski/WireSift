@@ -146,8 +146,8 @@ internal sealed class DesktopCaptureProcess(IReadOnlyList<CaptureListener> liste
                 var settled = await CloseAsync().ConfigureAwait(false);
                 if (!settled.Orderly) return Failure("capture_unconfirmed");
                 if (action == "captureStart" && code == "capture_start_failed" &&
-                    reply.Count == 3 && ProjectBridge.String(reply["_projectStamp"]) is { Length: > 0 and <= 160 } stamp)
-                    return new CaptureResult(ProjectBridge.Failure(code), stamp);
+                    reply.Count == 3 && ProjectBridge.String(reply["_projectStamp"]) is { Length: > 0 and <= 160 } failureStamp)
+                    return new CaptureResult(ProjectBridge.Failure(code), failureStamp);
                 return Failure(code!);
             }
             return await UnconfirmedAsync().ConfigureAwait(false);

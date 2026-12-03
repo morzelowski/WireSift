@@ -136,6 +136,7 @@ class ClientLaunchTests(TestCase):
                      "--new-window", "http://127.0.0.1:8000/"],
                 )
                 self.assertIs(spawn.call_args.kwargs["shell"], False)
+                self.assertEqual(spawn.call_args.kwargs["cwd"], str(browser.profile))
                 self.assertEqual(spawn.call_args.kwargs["env"]["HTTP_PROXY"], "http://127.0.0.1:43210")
                 self.assertTrue(browser.profile.is_dir())
                 self.assertFalse(browser.clean_up())
