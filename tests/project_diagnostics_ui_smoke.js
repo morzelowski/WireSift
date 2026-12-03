@@ -18,7 +18,8 @@ function section(start, end) {
 
 assert.match(html, /id="activity-project"/);
 const stages = ["request_head", "request_rejected", "origin_connect", "dns_resolution", "upstream_connect",
-  "upstream_request_write", "upstream_response_head", "upstream_auth", "origin_tls", "client_tls", "request_body_read",
+  "upstream_request_write", "upstream_response_head", "upstream_response_body_read", "upstream_auth",
+  "origin_tls", "client_tls", "request_body_read",
   "origin_request_write", "origin_response_head", "client_response_write", "origin_response_body_read",
   "client_response_body_write", "response_body_write", "response_shutdown", "listener", "listener_bind",
   "tunnel", "capture_lifecycle"];

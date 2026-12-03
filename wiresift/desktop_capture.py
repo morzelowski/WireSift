@@ -20,7 +20,7 @@ from .diagnostics import DiagnosticDetail, DiagnosticRecord, Event, _utc_text, c
 from .listener_settings import HTTP_LISTENER_LIMIT, listener_endpoints, listener_network_settings
 from .native_proxy import NativeProxyUnavailable
 from .project import (
-    ENCRYPTED_PROJECT_SUFFIX, PROJECT_ERRORS, Project, ProjectBusyError, ProjectChangedError,
+    ENCRYPTED_PROJECT_SUFFIX, PROJECT_ERRORS, DiagnosticSaveUnconfirmed, Project, ProjectBusyError, ProjectChangedError,
     ProjectEncryptionUnavailable, ProjectUnlockError, closed_project_signature, save_closed_diagnostic,
 )
 
@@ -68,7 +68,7 @@ class _CaptureDiagnostics:
                 ), approved_signature=approved_signature, password=password,
             )
             return ":".join(map(str, settled))
-        except ProjectChangedError:
+        except (ProjectChangedError, DiagnosticSaveUnconfirmed):
             raise
         except PROJECT_ERRORS:
             return None
@@ -260,6 +260,8 @@ def main() -> None:
         _error("project_changed")
     except ProjectUnlockError:
         _error("unlock_failed")
+    except DiagnosticSaveUnconfirmed:
+        _error("capture_unconfirmed")
     except ProjectEncryptionUnavailable:
         _error("encryption_unavailable")
     except BrokenPipeError:

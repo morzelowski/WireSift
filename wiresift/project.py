@@ -153,6 +153,10 @@ class AnnotationSaveUnconfirmed(OSError):
     """An annotation commit was attempted but the settled snapshot could not be verified."""
 
 
+class DiagnosticSaveUnconfirmed(OSError):
+    """A diagnostic commit was attempted but the settled project could not be verified."""
+
+
 class WorkbenchSaveUnconfirmed(OSError):
     """A Workbench commit was attempted but the settled snapshot could not be verified."""
 
@@ -2075,7 +2079,7 @@ def save_closed_diagnostic(
     return _save_closed_project(
         path.resolve(strict=True), ":".join(map(str, approved_signature)), password,
         store,
-        length_limit=_PREVIEW_LENGTH_LIMIT, unconfirmed=OSError,
+        length_limit=_PREVIEW_LENGTH_LIMIT, unconfirmed=DiagnosticSaveUnconfirmed,
     )
 
 

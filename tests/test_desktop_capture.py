@@ -27,7 +27,8 @@ from wiresift.diagnostics import DiagnosticDetail, DiagnosticRecord, Event
 from wiresift.listener_settings import NetworkSettings, UpstreamRule
 from wiresift.native_proxy import NativeProxyUnavailable
 from wiresift.project import (
-    PROJECT_ERRORS, Project, ProjectBusyError, ProjectChangedError, ProjectFormatError, closed_project_signature,
+    PROJECT_ERRORS, DiagnosticSaveUnconfirmed, Project, ProjectBusyError, ProjectChangedError,
+    ProjectFormatError, closed_project_signature,
     save_closed_diagnostic, save_closed_listener_settings, save_closed_scope,
 )
 from wiresift.project_cipher import ProjectEncryptionUnavailable, require_sqlcipher
@@ -160,6 +161,30 @@ class DesktopCaptureTest(TestCase):
                 )
             with closing(Project(path, create=False, read_only=True)) as project:
                 self.assertEqual(project.recent_diagnostics(), [])
+
+    def test_unconfirmed_bind_diagnostic_invalidates_selected_project(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "approved.wiresift"
+            with closing(Project(path)):
+                pass
+            start = {"action": "captureStart", "bindHost": "127.0.0.1", "port": 0,
+                     "_projectPath": str(path), "_projectStamp": _stamp(path)}
+            session = Mock()
+            session.start.side_effect = OSError(errno.EADDRINUSE, "synthetic bind failure")
+            session.status = CaptureStatus()
+            session.stopped = True
+            with (patch.object(sys, "argv", ["desktop_capture"]),
+                  patch.object(desktop_capture, "_read_frame", return_value=start),
+                  patch.object(desktop_capture, "ensure_ca"),
+                  patch.object(desktop_capture, "ca_directory", return_value=Path(folder)),
+                  patch.object(desktop_capture, "CaptureSession", return_value=session),
+                  patch.object(desktop_capture, "save_closed_diagnostic",
+                               side_effect=DiagnosticSaveUnconfirmed("synthetic unconfirmed write")),
+                  patch.object(desktop_capture, "_error") as error,
+                  patch.object(desktop_capture, "_reply") as reply):
+                desktop_capture.main()
+            error.assert_called_once_with("capture_unconfirmed")
+            reply.assert_not_called()
 
     def test_capture_diagnostic_rechecks_project_identity_before_commit(self):
         with TemporaryDirectory() as folder:
