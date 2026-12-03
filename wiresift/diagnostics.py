@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import stat
 import threading
@@ -27,6 +28,9 @@ PAGE_BYTES = 4096
 MAX_PAGES = 256
 MAX_EVENTS = 1024
 _SEVERITIES = frozenset({"info", "warning", "error"})
+_DETAIL_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
+_DETAIL_REASON = re.compile(r"[a-z][a-z0-9_]{0,255}\Z")
+_DETAIL_HOST = re.compile(r"[A-Za-z0-9.:[\]-]{1,255}\Z")
 
 
 class Event(StrEnum):
@@ -59,6 +63,7 @@ class Event(StrEnum):
     RELAY_NETWORK_FAILED = ("relay_network_failed", "warning", "relay")
     LISTENER_DROPPED = ("listener_dropped", "warning", "capture")
     QUEUE_DROPPED = ("queue_dropped", "warning", "capture")
+    DIAGNOSTIC_DETAILS_DROPPED = ("diagnostic_details_dropped", "warning", "capture")
     CAPTURE_STOPPED = ("capture_stopped", "info", "capture")
 
 
@@ -101,6 +106,24 @@ def _check_value(event: Event, session: str | None, count: int) -> None:
 
 
 @dataclass(frozen=True)
+class DiagnosticDetail:
+    """Bounded failure context without URLs, headers, payloads, or raw OS errors."""
+
+    code: str | None = None
+    stage: str | None = None
+    host: str | None = None
+    reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if not any((self.code, self.stage, self.host, self.reason)):
+            raise ValueError("Empty diagnostics detail.")
+        if any(value is not None and (type(value) is not str or pattern.fullmatch(value) is None)
+               for value, pattern in ((self.code, _DETAIL_CODE), (self.stage, _DETAIL_CODE),
+                                      (self.host, _DETAIL_HOST), (self.reason, _DETAIL_REASON))):
+            raise ValueError("Invalid diagnostics detail.")
+
+
+@dataclass(frozen=True)
 class DiagnosticRecord:
     """A fixed-schema observation safe to render in the report preview."""
 
@@ -108,9 +131,12 @@ class DiagnosticRecord:
     event: Event
     session: str | None = None
     count: int = 1
+    detail: DiagnosticDetail | None = None
 
     def __post_init__(self) -> None:
         _check_value(self.event, self.session, self.count)
+        if self.detail is not None and type(self.detail) is not DiagnosticDetail:
+            raise ValueError("Invalid diagnostics detail.")
         if type(self.time_utc) is not str or len(self.time_utc) != 24 or not self.time_utc.endswith("Z"):
             raise ValueError("Invalid diagnostics timestamp.")
         try:

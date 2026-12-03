@@ -353,13 +353,6 @@ internal sealed class MainForm : Form
         try
         {
             if (closed || (closeRequested && !writing)) return;
-            if (request.Action == "diagnostics")
-            {
-                var lifetimeToken = lifetime.Token;
-                var log = await Task.Run(() => ProjectBridge.RunAsync(request, null, lifetimeToken), lifetimeToken);
-                Reply(request.Id, log.Value);
-                return;
-            }
             if (request.Action == "browserOpen")
             {
                 Reply(request.Id, await OpenBrowserAsync(request.Fields["listenerIndex"].GetInt32()));

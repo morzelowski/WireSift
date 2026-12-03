@@ -20,7 +20,7 @@ from time import monotonic
 from .ca_store import ca_status
 from .capture import HttpListenerConfig
 from .desktop_capture import _capture_listeners
-from .diagnostics import MAX_EVENTS, DiagnosticRecord, Event
+from .diagnostics import MAX_EVENTS, DiagnosticDetail, DiagnosticRecord, Event
 from .html_preferences import load_preferences, preference_directory, save_preference, valid_preference
 from .linux_browser import DesktopBrowser, browser_proxy
 from .linux_capture import HISTORY_COMMAND_LIMIT, LIVE_READ_ACTIONS, CaptureClient
@@ -74,7 +74,7 @@ _CAPTURE_ERRORS = {
 }
 _CAPTURE_READ_ERRORS = {
     "busy", "invalid_request", "not_found", "project_read_failed", "project_changed", "invalid_scope", "scope_load_failed",
-    "workbench_load_failed", "listener_settings_load_failed",
+    "workbench_load_failed", "listener_settings_load_failed", "diagnostics_unavailable",
 }
 _REPLAY_FIELDS = {"origin", "method", "path", "contentType", "bodyBase64"}
 _LARGE_WORKSPACE_ACTIONS = {"workbenchLoad", "workbenchSave", "organizerLoad", "organizerSave"}
@@ -155,6 +155,7 @@ _ERRORS = {
     "history_filters_failed", "history_filter_name_conflict", "history_filter_limit",
     "history_filter_save_failed", "history_filter_save_unconfirmed",
     "ca_unavailable", "ca_invalid", "ca_missing", "ca_export_failed", "ca_exists", "ca_export_unconfirmed",
+    "diagnostics_unavailable",
 }
 _COMMAND_LIMIT = 8192
 _ANNOTATION_LIMIT = 32768
@@ -648,31 +649,27 @@ def _exchange_project(arguments: tuple[str, ...], data: bytes, reply_limit: int,
     return stdout
 
 
-def _run_diagnostics() -> dict:
-    unavailable = _failure("diagnostics_unavailable")
+def _valid_diagnostics_reply(result: object) -> bool:
+    if (not isinstance(result, dict) or result.keys() != {"ok", "events"} or result["ok"] is not True
+            or not isinstance(events := result["events"], list) or len(events) > MAX_EVENTS):
+        return False
     try:
-        arguments = _helper_arguments("wiresift.desktop_project", "--desktop-diagnostics")
-        result = json.loads(_exchange_project(arguments, b'{"action":"diagnostics"}', _REPLY_LIMIT))
-        if not isinstance(result, dict):
-            return unavailable
-        if result.keys() == {"ok", "error"} and result["ok"] is False and result["error"] == "invalid_request":
-            return _failure("invalid_request")
-        if (result.keys() != {"ok", "events"} or result["ok"] is not True
-                or not isinstance(events := result["events"], list) or len(events) > MAX_EVENTS):
-            return unavailable
         for row in events:
-            if not isinstance(row, dict) or row.keys() != {"timeUtc", "event", "module", "severity", "session", "count"}:
-                return unavailable
-            count = row["count"]
-            code = row["event"]
-            if not _valid_identifier(count) or not isinstance(code, str):
-                return unavailable
-            record = DiagnosticRecord(row["timeUtc"], Event(code), row["session"], int(count))
+            if not isinstance(row, dict) or row.keys() - {"detail"} != {
+                "timeUtc", "event", "module", "severity", "session", "count"
+            } or not _valid_identifier(row["count"]):
+                return False
+            detail = row.get("detail")
+            if detail is not None:
+                if not isinstance(detail, dict) or detail.keys() != {"code", "stage", "host", "reason"}:
+                    return False
+                detail = DiagnosticDetail(**detail)
+            record = DiagnosticRecord(row["timeUtc"], Event(row["event"]), row["session"], int(row["count"]), detail)
             if row["module"] != record.module or row["severity"] != record.severity:
-                return unavailable
-        return result
-    except (OSError, ValueError, RecursionError, subprocess.SubprocessError):
-        return unavailable
+                return False
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
 
 
 def _run_project(
@@ -684,7 +681,7 @@ def _run_project(
     action = fields["action"]
     encrypted_copy = action == _ENCRYPTED_COPY
     large_workspace = action in _LARGE_WORKSPACE_ACTIONS
-    if selection.stamp is None and (large_workspace or action in _HISTORY_FILTER_ACTIONS
+    if selection.stamp is None and (large_workspace or action == "diagnostics" or action in _HISTORY_FILTER_ACTIONS
                                     or action == "replay" or action in _SCOPE_ACTIONS
                                     or action in _LISTENER_SETTINGS_ACTIONS
                                     or action in _CA_ACTIONS
@@ -754,7 +751,7 @@ def _run_project(
         if encrypted_copy:
             stdout = _exchange_project(arguments, data, reply_limit, timeout=_COPY_TIMEOUT, terminate_grace=2)
         elif (large_workspace or action in _HISTORY_FILTER_ACTIONS or action in _REVIEW_REPORT_ACTIONS
-              or action in _RESOURCE_ANALYSIS_ACTIONS or action in ("passiveReview", "searchMessages")):
+              or action in _RESOURCE_ANALYSIS_ACTIONS or action in ("passiveReview", "searchMessages", "diagnostics")):
             stdout = _exchange_project(arguments, data, reply_limit)
         elif replay is not None:
             stdout = replay.execute(arguments, data)
@@ -849,7 +846,10 @@ def _verify_capture_read(result: dict, fields: dict) -> dict:
     if not result["ok"]:
         code = result.get("error")
         return _failure(code if isinstance(code, str) and code in _CAPTURE_READ_ERRORS else "capture_unconfirmed")
-    if fields["action"] == "history":
+    if fields["action"] == "diagnostics":
+        if not _valid_diagnostics_reply(result):
+            return _failure("diagnostics_unavailable")
+    elif fields["action"] == "history":
         if not _valid_history_reply(result, fields.get("source")):
             return _failure("capture_unconfirmed")
     elif fields["action"] == "workbenchLoad":
@@ -1472,9 +1472,6 @@ class DesktopWindow:
                 self._start_capture_worker(self._selected)
         elif self._pending is not None:
             self._send_reply(context, reply, _failure("busy"))
-        elif fields["action"] == "diagnostics":
-            self._pending = _Request(fields, context, reply.ref())
-            self._start_worker(None)
         elif fields["action"] == "replay" and self._capture is not None:
             if self._selected is None or self._selected.stamp is None:
                 self._send_reply(context, reply, _failure("capture_unconfirmed"))
@@ -1853,8 +1850,6 @@ class DesktopWindow:
         if request.action == _TEMPORARY_PROJECT:
             fields = {"action": "open" if self._temporary_ready else "create"}
             future = self._executor.submit(_run_project, selection, fields)
-        elif request.action == "diagnostics":
-            future = self._executor.submit(_run_diagnostics)
         elif selection is None:
             self._complete(_failure("no_project"))
             return
@@ -1977,9 +1972,6 @@ class DesktopWindow:
         except Exception:
             result = _failure(_default_error(request.action))
         action = request.action
-        if action == "diagnostics":
-            self._complete(result)
-            return False
         if selection is None:
             self._complete(_failure("no_project"))
             return False
@@ -2001,6 +1993,9 @@ class DesktopWindow:
             elif action == "apiCompare" and error == "api_source_changed" and source_digest is not None:
                 self._api_approval = None
             self._complete(_failure(error))
+            return False
+        if action == "diagnostics":
+            self._complete(result if _valid_diagnostics_reply(result) else _failure(fallback))
             return False
         if action in _REVIEW_REPORT_ACTIONS:
             self._complete(_verify_review_report(result, request.fields))

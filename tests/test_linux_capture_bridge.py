@@ -17,7 +17,7 @@ from wiresift.capture import HttpListenerConfig
 from wiresift.html_preferences import load_preferences
 from wiresift.linux_browser import DesktopBrowser
 from wiresift.linux_capture import CaptureClient
-from wiresift.linux_html import DesktopWindow, _PAGE_URI, _Selection, _parse_request, _run_capture, _run_diagnostics, _run_project
+from wiresift.linux_html import DesktopWindow, _PAGE_URI, _Selection, _parse_request, _run_capture, _run_project, _valid_diagnostics_reply
 from wiresift.listener_settings import DEFAULT_LISTENER_SETTINGS, LISTENER_SETTINGS_BYTES
 from wiresift.project import Project, closed_project_signature
 from wiresift.resource_report import resource_report_receipt
@@ -1117,13 +1117,20 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
             window._complete.assert_called_once_with(expected)
             self.assertIs(window._selected, _SELECTION)
 
-    def test_diagnostics_use_independent_worker_without_project_context(self):
-        for running, selected in ((False, False), (True, True), (True, False)):
-            with self.subTest(running=running, selected=selected):
-                window = self._dispatch({"action": "diagnostics"}, running=running, selected=selected)
-                window._start_capture_worker.assert_not_called()
-                window._start_worker.assert_called_once_with(None)
-                window._send_reply.assert_not_called()
+    def test_diagnostics_use_only_the_selected_project(self):
+        window = self._dispatch({"action": "diagnostics"}, running=False, selected=True)
+        window._start_worker.assert_called_once_with(_SELECTION)
+        window._start_capture_worker.assert_not_called()
+
+        window = self._dispatch({"action": "diagnostics"}, running=True, selected=True)
+        window._start_capture_worker.assert_called_once_with(_SELECTION)
+        window._start_worker.assert_not_called()
+
+        for running, expected in ((False, "no_project"), (True, "capture_unconfirmed")):
+            window = self._dispatch({"action": "diagnostics"}, running=running, selected=False)
+            window._start_worker.assert_not_called()
+            window._start_capture_worker.assert_not_called()
+            self.assertEqual(window._send_reply.call_args.args[-1], {"ok": False, "error": expected})
 
         window = self._dispatch({"action": "diagnostics", "path": "/synthetic/forbidden"})
         window._start_worker.assert_not_called()
@@ -1142,15 +1149,14 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
         ]
         bad.extend(({"ok": True, "events": [event] * 1025}, {**good, "_projectStamp": "synthetic"}))
         for reply in (good, *bad):
-            with self.subTest(reply_size=len(reply.get("events", []))), patch(
-                "wiresift.linux_html._exchange_project", return_value=json.dumps(reply).encode() + b"\n",
-            ) as exchange:
-                expected = good if reply is good else {"ok": False, "error": "diagnostics_unavailable"}
-                self.assertEqual(_run_diagnostics(), expected)
-                arguments, command, bound = exchange.call_args.args
-                self.assertEqual(arguments[-2:], ("wiresift.desktop_project", "--desktop-diagnostics"))
-                self.assertEqual(json.loads(command), {"action": "diagnostics"})
-                self.assertEqual(bound, 512 * 1024)
+            with self.subTest(reply_size=len(reply.get("events", []))):
+                self.assertEqual(_valid_diagnostics_reply(reply), reply is good)
+        with patch("wiresift.linux_html._exchange_project", return_value=json.dumps(good).encode() + b"\n") as exchange:
+            self.assertEqual(_run_project(_SELECTION, {"action": "diagnostics"}), good)
+            arguments, command, bound = exchange.call_args.args
+            self.assertEqual(arguments[-3:], ("--desktop-project-read", str(_SELECTION.path), _SELECTION.stamp))
+            self.assertEqual(json.loads(command), {"action": "diagnostics", "_passphrase": _SELECTION.passphrase})
+            self.assertEqual(bound, 512 * 1024)
 
     def test_valid_read_replies_and_typed_failures_keep_the_process(self):
         for fields, reply in (

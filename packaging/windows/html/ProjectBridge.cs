@@ -34,7 +34,7 @@ internal sealed record BridgeRequest(
 {
     internal bool SelectsProject => Action is "open" or "create" or "createTemporary";
     internal bool ControlsCapture => Action is "captureStart" or "captureStatus" or "captureStop";
-    internal bool ReadsCapture => Action is "history" or "message" or "messageHead" or "messageChunk" or "resources" or "workbenchLoad" or "replayPrepare";
+    internal bool ReadsCapture => Action is "history" or "message" or "messageHead" or "messageChunk" or "resources" or "workbenchLoad" or "replayPrepare" or "diagnostics";
     internal bool UsesLargeWorkspaceFrame => Action is "workbenchLoad" or "workbenchSave" or "organizerLoad" or "organizerSave";
     internal bool UsesScope => Action is "scopeLoad" or "scopeSave";
     internal bool UsesListenerSettings => Action is "listenerSettingsLoad" or "listenerSettingsSave";
@@ -220,6 +220,7 @@ internal static class ProjectBridge
         "history_filters_failed", "history_filter_name_conflict", "history_filter_limit",
         "history_filter_save_failed", "history_filter_save_unconfirmed",
         "ca_unavailable", "ca_invalid", "ca_missing", "ca_export_failed", "ca_exists", "ca_export_unconfirmed",
+        "diagnostics_unavailable",
     };
 
     internal static BridgeRequest? Parse(string raw, out int id)
@@ -794,9 +795,9 @@ internal static class ProjectBridge
             "listenerSettingsSave" => "listener_settings_save_failed",
             _ => fallback,
         };
-        if (!diagnostics && selection is null) return Complete(new BridgeResult(Failure("no_project")));
+        if (selection is null) return Complete(new BridgeResult(Failure("no_project")));
         if (selection?.Stamp is null &&
-            (request.Action is "replay" or "passiveReview" or "searchMessages" or "resourceSummary" ||
+            (request.Action is "replay" or "passiveReview" or "searchMessages" or "resourceSummary" or "diagnostics" ||
              request.UsesLargeWorkspaceFrame || request.UsesScope ||
              request.UsesEvidence || request.UsesReviewReport || request.UsesResourceReport || request.UsesHar || request.UsesApi ||
              request.UsesHistoryFilters || request.CopiesProject || request.UsesListenerSettings || request.ManagesCa))
@@ -816,7 +817,7 @@ internal static class ProjectBridge
             return Complete(new BridgeResult(Failure("api_source_changed")));
         if (liveSettings is not null && (request.Action != "replay" || !ValidListenerSettingsFrame(liveSettings)))
             return Complete(new BridgeResult(Failure("replay_failed")));
-        var command = BuildCommand(request, diagnostics || liveSettings is not null ? null : selection?.Passphrase,
+        var command = BuildCommand(request, liveSettings is not null ? null : selection?.Passphrase,
                                    destination: destination, source: source, sourceDigest: sourceDigest,
                                    copyPassphrase: copyPassphrase, liveSettings: liveSettings);
         int limit = request.UsesLargeWorkspaceFrame ? WorkspaceFrameLimit : request.Action switch
@@ -851,8 +852,8 @@ internal static class ProjectBridge
             "historyFilterSave" or "historyFilterDelete" => "history-filter",
             _ => "read",
         };
-        var start = StartHelper(diagnostics ? "--desktop-diagnostics" : $"--desktop-project-{mode}");
-        if (!diagnostics && selection is not null)
+        var start = StartHelper($"--desktop-project-{mode}");
+        if (selection is not null)
         {
             start.ArgumentList.Add(selection.Path);
             if (selection.Stamp is not null) start.ArgumentList.Add(selection.Stamp);
@@ -880,7 +881,7 @@ internal static class ProjectBridge
             if (process.ExitCode == 0 && JsonNode.Parse(await read.ConfigureAwait(false)) is JsonObject result &&
                 result["ok"] is JsonValue success && success.TryGetValue<bool>(out bool ok))
             {
-                if (diagnostics) return new BridgeResult(VerifyDiagnostics(result, ok));
+                if (diagnostics && ok) return new BridgeResult(VerifyDiagnostics(result));
                 if (ok) return Complete(new BridgeResult(result));
                 if ((request.Action is ("searchMessages" or "resourceSummary") || request.UsesResourceReport) && result.Count != 2)
                     return Complete(new BridgeResult(Failure(fallback)));
@@ -911,17 +912,20 @@ internal static class ProjectBridge
         ["relay_config_invalid"] = ("relay", "warning"), ["relay_network_failed"] = ("relay", "warning"),
         ["listener_dropped"] = ("capture", "warning"), ["queue_dropped"] = ("capture", "warning"),
         ["capture_stopped"] = ("capture", "info"),
+        ["diagnostic_details_dropped"] = ("capture", "warning"),
     };
 
-    private static JsonObject VerifyDiagnostics(JsonObject result, bool ok)
+    internal static bool ValidDiagnostics(JsonObject result) => ReferenceEquals(VerifyDiagnostics(result), result);
+
+    private static JsonObject VerifyDiagnostics(JsonObject result)
     {
         var unavailable = Failure("diagnostics_unavailable");
-        if (!ok) return result.Count == 2 && String(result["error"]) == "invalid_request" ? Failure("invalid_request") : unavailable;
-        if (result.Count != 2 || result["events"] is not JsonArray events || events.Count > 1024) return unavailable;
+        if (result.Count != 2 || result["events"] is not JsonArray events || events.Count > 512) return unavailable;
 
         foreach (var item in events)
         {
-            if (item is not JsonObject record || record.Count != 6 || !record.TryGetPropertyValue("session", out var rawSession) ||
+            if (item is not JsonObject record || (record.Count != 6 && record.Count != 7) ||
+                !record.TryGetPropertyValue("session", out var rawSession) ||
                 String(record["event"]) is not { } code || !DiagnosticEvents.TryGetValue(code, out var metadata) ||
                 String(record["severity"]) != metadata.Severity || String(record["module"]) != metadata.Module ||
                 String(record["timeUtc"]) is not { Length: 24 } timestamp ||
@@ -930,8 +934,26 @@ internal static class ProjectBridge
                 return unavailable;
             if (rawSession is not null && (String(rawSession) is not { Length: 36 } session ||
                 !Guid.TryParseExact(session, "D", out var id) || id.ToString("D") != session)) return unavailable;
+            if (record.Count == 7)
+            {
+                if (record["detail"] is not JsonObject detail || detail.Count != 4 ||
+                    !ValidDetailText(detail, "code", 64, false) || !ValidDetailText(detail, "stage", 64, false) ||
+                    !ValidDetailText(detail, "host", 255, true) || !ValidDetailText(detail, "reason", 256, false))
+                    return unavailable;
+            }
         }
         return result;
+    }
+
+    private static bool ValidDetailText(JsonObject detail, string key, int limit, bool host)
+    {
+        if (!detail.TryGetPropertyValue(key, out var value)) return false;
+        if (value is null) return true;
+        var text = String(value);
+        return text is { Length: > 0 } && text.Length <= limit &&
+            text.All(character => host
+                ? character is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '.' or ':' or '[' or ']' or '-'
+                : character is >= 'a' and <= 'z' or >= '0' and <= '9' or '_');
     }
 
     private static async Task WriteInputAsync(Stream input, ArrayBufferWriter<byte> command, CancellationToken cancellation)

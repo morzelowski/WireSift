@@ -11,6 +11,7 @@ from itertools import chain
 from pathlib import Path
 
 from . import project_cipher
+from .diagnostics import MAX_EVENTS, DiagnosticDetail, DiagnosticRecord, Event
 from .listener_settings import DEFAULT_LISTENER_SETTINGS, LISTENER_SETTINGS_BYTES, encode_listener_settings
 from .model import (
     HTTP_METHODS, Annotation, BodyChunk, Exchange, HarProvenance, HistoryRow, HttpBodyChunk, HttpClientSocket, HttpExchangeMetrics,
@@ -27,7 +28,7 @@ from .resource_map import (
 )
 
 APPLICATION_ID = 0x57534946  # WSIF
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 HISTORY_PAGE_SIZE = 500
 HISTORY_FILTER_NAME_LIMIT = 80
 HISTORY_FILTER_QUERY_LIMIT = 1024
@@ -359,6 +360,7 @@ class Project:
             self._create_relay_table()
             self._create_annotation_table()
             self._create_history_filter_table()
+            self._create_diagnostic_table()
             self._add_exchange_columns(_TLS_EXCHANGE_COLUMNS)
             self._add_exchange_columns(_HTTP_CLIENT_SOCKET_COLUMNS)
             self.packet_archive.initialize()
@@ -421,6 +423,22 @@ class Project:
     def _create_history_filter_table(self) -> None:
         self._db.execute(_HISTORY_FILTER_DEFINITION)
 
+    def _create_diagnostic_table(self) -> None:
+        # Diagnostics live in the approved project, including inside SQLCipher projects.
+        self._db.execute("""
+            CREATE TABLE diagnostic_events (
+                id INTEGER PRIMARY KEY,
+                time_utc TEXT NOT NULL CHECK(length(time_utc) = 24),
+                event TEXT NOT NULL CHECK(length(event) BETWEEN 1 AND 64),
+                session TEXT CHECK(session IS NULL OR length(session) = 36),
+                count INTEGER NOT NULL CHECK(count BETWEEN 1 AND 9223372036854775807),
+                code TEXT CHECK(code IS NULL OR length(code) BETWEEN 1 AND 64),
+                stage TEXT CHECK(stage IS NULL OR length(stage) BETWEEN 1 AND 64),
+                host TEXT CHECK(host IS NULL OR length(host) BETWEEN 1 AND 255),
+                reason TEXT CHECK(reason IS NULL OR length(reason) BETWEEN 1 AND 256)
+            )
+        """)
+
     def _add_exchange_columns(self, columns: dict[str, str]) -> None:
         for column, declared_type in columns.items():
             self._db.execute(f"ALTER TABLE exchanges ADD COLUMN {column} {declared_type}")
@@ -461,6 +479,10 @@ class Project:
             ("exchange_id", "capture_token", "direction", "offset", "data"),
         )
         self._validate_history_filter_table()
+        _validate_stored_table(
+            self._db, "diagnostic_events", "id",
+            ("time_utc", "event", "session", "count", "code", "stage", "host", "reason"),
+        )
         self.packet_archive.validate()
 
     def _migrate(self) -> None:
@@ -511,7 +533,43 @@ class Project:
                     self._create_body_chunk_table()
             if version < 9:
                 self._create_history_filter_table()
+            if version < 11:
+                if self._db.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'diagnostic_events'"
+                ).fetchone() is None:
+                    self._create_diagnostic_table()
             self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def append_diagnostic(self, record: DiagnosticRecord) -> None:
+        """Append one bounded event to this project's own rolling diagnostics."""
+        if type(record) is not DiagnosticRecord:
+            raise ValueError("Invalid diagnostics record")
+        detail = record.detail
+        with self._db:
+            self._db.execute(
+                """INSERT INTO diagnostic_events
+                   (time_utc, event, session, count, code, stage, host, reason)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (record.time_utc, record.event.value, record.session, record.count,
+                 detail.code if detail else None, detail.stage if detail else None,
+                 detail.host if detail else None, detail.reason if detail else None),
+            )
+            self._db.execute("""
+                DELETE FROM diagnostic_events WHERE id <= (
+                    SELECT id FROM diagnostic_events ORDER BY id DESC LIMIT 1 OFFSET ?
+                )
+            """, (MAX_EVENTS,))
+
+    def recent_diagnostics(self, *, limit: int = MAX_EVENTS) -> list[DiagnosticRecord]:
+        if type(limit) is not int or not 1 <= limit <= MAX_EVENTS:
+            raise ValueError("Invalid diagnostics limit")
+        rows = self._db.execute(
+            """SELECT time_utc, event, session, count, code, stage, host, reason
+               FROM diagnostic_events ORDER BY id DESC LIMIT ?""", (limit,),
+        ).fetchall()
+        return [DiagnosticRecord(row[0], Event(row[1]), row[2], row[3],
+                                 DiagnosticDetail(*row[4:8]) if any(value is not None for value in row[4:8]) else None)
+                for row in rows]
 
     def append(self, exchange: Exchange) -> int:
         with self._db:

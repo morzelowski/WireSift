@@ -24,7 +24,6 @@ from time import monotonic
 from urllib.parse import unquote_plus, urlsplit
 
 from .ca_store import ca_status, ensure_ca
-from .diagnostics import DiagnosticLog, MAX_EVENTS, diagnostics_path
 from .har_import import HAR_ENTRY_LIMIT, HAR_SOURCE_PATH_BYTES, HarInvalid, HarLimit, HarSourceChanged, read_har
 from .http_evidence import evidence_document, har_evidence_document
 from .listener_settings import (
@@ -63,6 +62,7 @@ _EXTENDED_COMMAND_BYTES = 32768
 _REPLAY_LIVE_COMMAND_BYTES = 48 * 1024
 _PASSPHRASE_BYTES = 1024
 _REPLY_BYTES = 512 * 1024
+_PROJECT_DIAGNOSTIC_REPLY_LIMIT = 512
 _LARGE_DOCUMENT_FRAME_BYTES = 9 * 1024 * 1024
 _WORKBENCH_SAVE_MODE = "--desktop-project-workbench-save"
 _SCOPE_FRAME_BYTES = 256 * 1024
@@ -658,13 +658,26 @@ def _ca_status_reply() -> dict:
     return {"ok": True, "present": False} if status is None else {"ok": True, "present": True, "sha256": status[1]}
 
 
+def project_diagnostics(project: Project) -> dict:
+    """Return only the selected project's bounded operational events."""
+    events = []
+    for record in project.recent_diagnostics(limit=_PROJECT_DIAGNOSTIC_REPLY_LIMIT):
+        row = {"timeUtc": record.time_utc, "event": record.event.value, "module": record.module,
+               "severity": record.severity, "session": record.session, "count": str(record.count)}
+        if record.detail is not None:
+            row["detail"] = {"code": record.detail.code, "stage": record.detail.stage,
+                             "host": record.detail.host, "reason": record.detail.reason}
+        events.append(row)
+    return {"ok": True, "events": events}
+
+
 def read_project(path: Path, command: object, *, expected_stamp: str | None = None) -> dict:
     if not isinstance(command, dict):
         return {"ok": False, "error": "invalid_request"}
     action = command.get("action")
     if action not in ("open", "history", "resources", "message", "messageHead", "messageChunk", "workbenchLoad", "scopeLoad", "listenerSettingsLoad", "organizerLoad",
                       "evidencePreview", "harPreview", "apiCompare", "historyFilters", "passiveReview",
-                      "reviewReportPreview", "searchMessages", "resourceSummary", "resourceReportPreview", "caStatus"):
+                      "reviewReportPreview", "searchMessages", "resourceSummary", "resourceReportPreview", "caStatus", "diagnostics"):
         return {"ok": False, "error": "invalid_request"}
     if action == "history" and not command.keys() <= {
         "action", "query", "before", "after", "through", "scopeOnly", "statusClass", "bookmarkedOnly", "source", "_passphrase",
@@ -680,7 +693,7 @@ def read_project(path: Path, command: object, *, expected_stamp: str | None = No
         return {"ok": False, "error": "invalid_request"}
     if action == "messageChunk" and command.keys() - {"_passphrase"} != {"action", "id", "side", "offset", "limit"}:
         return {"ok": False, "error": "invalid_request"}
-    if action in ("workbenchLoad", "scopeLoad", "listenerSettingsLoad", "organizerLoad", "historyFilters", "caStatus") and (
+    if action in ("workbenchLoad", "scopeLoad", "listenerSettingsLoad", "organizerLoad", "historyFilters", "caStatus", "diagnostics") and (
         expected_stamp is None or not command.keys() <= {"action", "_passphrase"}
     ):
         return {"ok": False, "error": "invalid_request"}
@@ -743,7 +756,22 @@ def read_project(path: Path, command: object, *, expected_stamp: str | None = No
         if expected_stamp is not None and expected_stamp != stamp:
             return {"ok": False, "error": "project_changed"}
         password = _passphrase(command.get("_passphrase")) if encrypted else None
-        with closing(Project(path, create=False, read_only=True, password=password)) as project:
+        try:
+            snapshot = Project(path, create=False, read_only=True, password=password)
+        except ProjectFormatError:
+            if action != "open" or closed_project_signature(path) != before_read:
+                raise
+            # Opening an older project is the approved migration point. Subsequent
+            # reads, including diagnostics, remain immutable and stamp-bound.
+            try:
+                with closing(Project(path, create=False, password=password)):
+                    pass
+            except PROJECT_ERRORS as error:
+                raise ProjectFormatError("The project cannot be migrated") from error
+            before_read = closed_project_signature(path)
+            stamp = ":".join(map(str, before_read))
+            snapshot = Project(path, create=False, read_only=True, password=password)
+        with closing(snapshot) as project:
             if action == "workbenchLoad":
                 result = {"ok": True, "snapshot": project.workbench_snapshot()}
             elif action == "scopeLoad":
@@ -752,6 +780,8 @@ def read_project(path: Path, command: object, *, expected_stamp: str | None = No
                 result = {"ok": True, "settings": project.listener_settings()}
             elif action == "caStatus":
                 result = _ca_status_reply()
+            elif action == "diagnostics":
+                result = project_diagnostics(project)
             elif action == "organizerLoad":
                 document, _ = project.organizer_snapshot()
                 result = {"ok": True, "organizer": document}
@@ -828,6 +858,7 @@ def read_project(path: Path, command: object, *, expected_stamp: str | None = No
                  "organizerLoad": "organizer_load_failed", "evidencePreview": "evidence_preview_failed",
                  "harPreview": "har_import_failed", "apiCompare": "api_compare_failed",
                  "historyFilters": "history_filters_failed", "passiveReview": "passive_review_failed",
+                 "diagnostics": "diagnostics_unavailable",
                  "reviewReportPreview": "review_report_failed", "resourceReportPreview": "resource_report_failed",
                  "searchMessages": "message_search_failed", "resourceSummary": "resource_summary_failed"}.get(action, "project_read_failed")
         return {"ok": False, "error": error}
@@ -1786,26 +1817,6 @@ def _reply_frame(reply: dict) -> bytes:
     return data + b"\n"
 
 
-def _read_diagnostics() -> dict:
-    raw = sys.stdin.buffer.read(_COMMAND_BYTES + 1)
-    try:
-        if len(raw) > _COMMAND_BYTES or json.loads(raw, object_pairs_hook=list) != [("action", "diagnostics")]:
-            return {"ok": False, "error": "invalid_request"}
-    except (ValueError, RecursionError):
-        return {"ok": False, "error": "invalid_request"}
-    try:
-        with closing(DiagnosticLog(diagnostics_path(), read_only=True)) as log:
-            records = log.recent(limit=MAX_EVENTS)
-    except FileNotFoundError:
-        records = []
-    except (OSError, sqlite3.Error, ValueError):
-        return {"ok": False, "error": "diagnostics_unavailable"}
-    return {"ok": True, "events": [{
-        "timeUtc": record.time_utc, "event": record.event.value, "module": record.module,
-        "severity": record.severity, "session": record.session, "count": str(record.count),
-    } for record in records]}
-
-
 def _unique_json_object(fields: list[tuple[str, object]]) -> dict:
     result = dict(fields)
     if len(result) != len(fields):
@@ -1822,9 +1833,6 @@ def main() -> None:
             sys.stdout.write(fingerprint)
             return
         raise SystemExit(1)
-    if sys.argv[1:] == ["--desktop-diagnostics"]:
-        sys.stdout.buffer.write(_reply_frame(_read_diagnostics()))
-        return
     reply = {"ok": False, "error": "invalid_request"}
     extended = {"--desktop-project-annotate": annotate_project, "--desktop-project-replay": replay_project,
                 "--desktop-project-replay-live": replay_live_project,

@@ -3,6 +3,7 @@
 from base64 import b64decode, b64encode
 from contextlib import closing
 from dataclasses import replace
+import errno
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -21,8 +22,8 @@ from tests.http_fixture import REQUEST_BODY, REQUEST_PATH, RESPONSE_BODY, reques
 from tests.test_project import EXCHANGE
 from wiresift import desktop_capture
 from wiresift.desktop_project import read_project, save_workbench_project
-from wiresift.capture import HTTP_LISTENER_LIMIT, CaptureSession, HttpListenerConfig
-from wiresift.diagnostics import DiagnosticLog, Event
+from wiresift.capture import HTTP_LISTENER_LIMIT, CaptureSession, CaptureStatus, HttpListenerConfig
+from wiresift.diagnostics import Event
 from wiresift.listener_settings import NetworkSettings, UpstreamRule
 from wiresift.native_proxy import NativeProxyUnavailable
 from wiresift.project import (
@@ -74,6 +75,49 @@ class DesktopCaptureTest(TestCase):
         self.addCleanup(temporary.cleanup)
         self.diagnostic_path = Path(temporary.name) / "diagnostics.sqlite3"
         self.helper = [sys.executable, "-c", _HELPER, str(self.diagnostic_path.with_name("preferences.json"))]
+
+    def test_failure_details_are_project_events_without_generic_duplicates(self):
+        capture = Mock()
+        capture.drain_failure_details.return_value = ([{
+            "code": "proxy_network_failed", "stage": "response_body_write",
+            "host": "fixture.test", "reason": "client_disconnected",
+        }], 2)
+        diagnostics = desktop_capture._CaptureDiagnostics(capture)
+        diagnostics.observe(CaptureStatus(failed=3, queue_drops=1))
+        records = [call.args[0] for call in capture.record_diagnostic.call_args_list]
+        self.assertEqual([record.event for record in records], [
+            Event.PROXY_NETWORK_FAILED, Event.DIAGNOSTIC_DETAILS_DROPPED, Event.QUEUE_DROPPED,
+        ])
+        self.assertEqual(records[0].detail.stage, "response_body_write")
+        self.assertEqual(records[0].detail.host, "fixture.test")
+        self.assertEqual(records[1].count, 2)
+        self.assertEqual(records[2].count, 1)
+
+    def test_live_diagnostics_read_uses_capture_writer_project(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "approved.wiresift"
+            with closing(Project(path)) as project:
+                session = Mock()
+                session.read_project_snapshot.side_effect = lambda operation: operation(project)
+                reply = desktop_capture._read_capture_project(session, path, {"action": "diagnostics"})
+                self.assertEqual(reply, {"ok": True, "events": []})
+                session.read_project_snapshot.assert_called_once()
+                self.assertEqual(desktop_capture._read_capture_project(session, path, {
+                    "action": "diagnostics", "path": "/other.wiresift",
+                }), {"ok": False, "error": "invalid_request"})
+
+    def test_bind_failure_before_writer_start_is_saved_in_project(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "approved.wiresift"
+            with closing(Project(path)):
+                pass
+            diagnostics = desktop_capture._CaptureDiagnostics(Mock())
+            diagnostics.record_bind_failure(path, None, OSError(errno.EADDRINUSE, "synthetic bind failure"))
+            with closing(Project(path, create=False, read_only=True)) as project:
+                [record] = project.recent_diagnostics()
+            self.assertEqual(record.event, Event.PROXY_BIND_FAILED)
+            self.assertEqual(record.detail.reason, "address_in_use")
+            self.assertFalse(self.diagnostic_path.exists())
 
     def test_live_snapshot_history_scroll_and_resources(self):
         with TemporaryDirectory() as folder:
@@ -300,11 +344,12 @@ class DesktopCaptureTest(TestCase):
             listener.listen()
             port = listener.getsockname()[1]
             self._reject(path, _stamp(path), "127.0.0.1", "capture_start_failed", port=port)
-        with closing(DiagnosticLog(self.diagnostic_path, read_only=True)) as log:
-            [diagnostic] = log.recent()
-        self.assertEqual(diagnostic.event, Event.PROXY_BIND_FAILED)
-        self.assertEqual(str(UUID(diagnostic.session)), diagnostic.session)
-        self.assertNotIn(path.name.encode("utf-8"), self.diagnostic_path.read_bytes())
+            with closing(Project(path, create=False, read_only=True)) as project:
+                [diagnostic] = project.recent_diagnostics()
+            self.assertEqual(diagnostic.event, Event.PROXY_BIND_FAILED)
+            self.assertEqual(str(UUID(diagnostic.session)), diagnostic.session)
+            self.assertEqual(diagnostic.detail.stage, "listener_bind")
+            self.assertFalse(self.diagnostic_path.exists())
 
     @skipUnless(Listener is not None, "Requires the native Rust capture runtime")
     def test_multiple_listener_status_and_stop_keep_all_endpoints_in_order(self):
@@ -508,9 +553,9 @@ class DesktopCaptureTest(TestCase):
                     ready = _exchange(child, start)
                     self.assertTrue(ready["ok"], ready)
                     self.assertEqual(ready["capture"]["state"], "running")
-                    with closing(DiagnosticLog(self.diagnostic_path, read_only=True)) as log:
-                        [start_event] = log.recent()
-                    self.assertEqual(start_event.event, Event.PROXY_STARTED)
+                    started = _exchange(child, {"action": "diagnostics"})
+                    self.assertTrue(started["ok"], started)
+                    self.assertEqual(started["events"][0]["event"], Event.PROXY_STARTED.value)
                     host, port = ready["capture"]["address"].rsplit(":", 1)
                     self.assertEqual(host, "127.0.0.1")
                     self.assertEqual(request_through_proxy(int(port), origin), (201, RESPONSE_BODY))
@@ -538,10 +583,10 @@ class DesktopCaptureTest(TestCase):
             })
             self.assertNotEqual(stamp, stopped["_projectStamp"])
             self.assertEqual(_stamp(path), stopped["_projectStamp"])
-            with closing(DiagnosticLog(self.diagnostic_path, read_only=True)) as log:
-                [ended, began] = log.recent()
-            self.assertEqual([ended.event, began.event], [Event.CAPTURE_STOPPED, Event.PROXY_STARTED])
-            self.assertEqual(ended.session, began.session)
+            with closing(Project(path, create=False, read_only=True, password=password)) as project:
+                [began] = project.recent_diagnostics()
+            self.assertEqual(began.event, Event.PROXY_STARTED)
+            self.assertFalse(self.diagnostic_path.exists())
             self.assertEqual(set(path.parent.iterdir()), {path})
             with closing(Project(path, create=False, read_only=True, password=password)) as restored:
                 row = restored.history()[0]

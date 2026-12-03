@@ -6,16 +6,13 @@ import sqlite3
 import stat
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
-from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
 
-from wiresift.desktop_project import main as desktop_project_main
 from wiresift.diagnostics import DiagnosticLog, Event, MAX_PAGES, export_diagnostics
 
 
@@ -61,60 +58,6 @@ class DiagnosticsTests(TestCase):
         if os.name == "posix":
             self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
             self.assertEqual(stat.S_IMODE(report.stat().st_mode), 0o600)
-
-    def desktop_diagnostics(self, command: bytes, *options: str, configuration_error: Exception | None = None) -> dict:
-        input_pipe = SimpleNamespace(buffer=BytesIO(command))
-        output_pipe = SimpleNamespace(buffer=BytesIO())
-        with patch("wiresift.l10n.configuration_path", return_value=self.path.with_name("preferences.json"),
-                   side_effect=configuration_error), \
-                patch("wiresift.desktop_project.sys.stdin", input_pipe), \
-                patch("wiresift.desktop_project.sys.stdout", output_pipe), \
-                patch("wiresift.desktop_project.sys.argv", ["WireSift", "--desktop-diagnostics", *options]):
-            desktop_project_main()
-        frame = output_pipe.buffer.getvalue()
-        self.assertTrue(frame.endswith(b"\n"))
-        return json.loads(frame)
-
-    def test_desktop_view_reads_the_fixed_store_without_mutating_it(self):
-        command = b'{"action":"diagnostics"}'
-        self.assertEqual(self.desktop_diagnostics(command), {"ok": True, "events": []})
-        self.assertFalse(self.directory.exists())
-        session = str(uuid4())
-        with closing(DiagnosticLog(self.path)) as log:
-            log.record(Event.PROXY_STARTED, session=session)
-            log.record(Event.WRITER_FAILED, count=2**63 - 1)
-            records = log.recent()
-        content = self.path.read_bytes()
-        self.assertEqual(self.desktop_diagnostics(command), {"ok": True, "events": [{
-            "timeUtc": records[0].time_utc, "event": "writer_failed", "module": "storage",
-            "severity": "error", "session": None, "count": "9223372036854775807",
-        }, {
-            "timeUtc": records[1].time_utc, "event": "proxy_started", "module": "proxy",
-            "severity": "info", "session": session, "count": "1",
-        }]})
-        self.assertEqual(self.path.read_bytes(), content)
-        self.assertEqual(list(self.directory.iterdir()), [self.path])
-
-    def test_desktop_view_reports_unavailable_when_home_cannot_be_resolved(self):
-        self.assertEqual(self.desktop_diagnostics(b'{"action":"diagnostics"}', configuration_error=RuntimeError()),
-                         {"ok": False, "error": "diagnostics_unavailable"})
-        self.assertFalse(self.directory.exists())
-
-    def test_desktop_view_rejects_modified_wire_commands_and_unrelated_files(self):
-        command = b'{"action":"diagnostics"}'
-        for value in (
-            b'{"action":"diagnostics","path":"/unapproved"}', b'[["action","diagnostics"]]',
-            b'{"action":"diagnostics","action":"diagnostics"}', b'{"action":true}', b'\xff',
-            command + b" " * 8192,
-        ):
-            self.assertEqual(self.desktop_diagnostics(value), {"ok": False, "error": "invalid_request"})
-        self.assertEqual(self.desktop_diagnostics(command, str(self.path)), {"ok": False, "error": "invalid_request"})
-        self.directory.mkdir(mode=0o700)
-        descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(descriptor, "wb") as file:
-            file.write(b"Unrelated local file")
-        self.assertEqual(self.desktop_diagnostics(command), {"ok": False, "error": "diagnostics_unavailable"})
-        self.assertEqual(self.path.read_bytes(), b"Unrelated local file")
 
     def test_rollover_preserves_only_recent_rows(self):
         with patch("wiresift.diagnostics.MAX_EVENTS", 3), closing(DiagnosticLog(self.path)) as log:

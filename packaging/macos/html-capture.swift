@@ -128,11 +128,11 @@ extension DesktopCaptureStatus: Decodable {
 // is shared with the main thread, so a pending frame can yield to orderly EOF.
 final class DesktopCaptureProcess: @unchecked Sendable {
     enum Action: String, Sendable {
-        case captureStart, captureStatus, captureStop, history, message, messageHead, messageChunk, resources, workbenchLoad, replayPrepare
+        case captureStart, captureStatus, captureStop, history, message, messageHead, messageChunk, resources, workbenchLoad, replayPrepare, diagnostics
 
         var readsProject: Bool {
             self == .history || self == .message || self == .messageHead || self == .messageChunk
-                || self == .resources || self == .workbenchLoad || self == .replayPrepare
+                || self == .resources || self == .workbenchLoad || self == .replayPrepare || self == .diagnostics
         }
     }
 
@@ -171,7 +171,7 @@ final class DesktopCaptureProcess: @unchecked Sendable {
     private static let workspaceReplyLimit = 9 * 1024 * 1024
     private static let readErrors: Set<String> = [
         "busy", "invalid_request", "not_found", "project_read_failed", "invalid_scope", "scope_load_failed",
-        "workbench_load_failed", "listener_settings_load_failed",
+        "workbench_load_failed", "listener_settings_load_failed", "diagnostics_unavailable",
     ]
     private static let startupErrors: Set<String> = [
         "capture_unavailable", "capture_start_failed", "project_busy", "project_changed",

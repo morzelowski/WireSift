@@ -54,6 +54,7 @@ private let backendErrors: Set<String> = [
     "history_filter_save_failed", "history_filter_save_unconfirmed",
     "message_search_failed", "resource_summary_failed", "resource_report_failed",
     "ca_unavailable", "ca_invalid", "ca_missing", "ca_export_failed", "ca_exists", "ca_export_unconfirmed",
+    "diagnostics_unavailable",
 ]
 
 private func failure(_ code: String) -> [String: Any] {
@@ -142,7 +143,7 @@ private func diagnosticReply(_ result: [String: Any]) -> [String: Any] {
         return Set(result.keys) == ["ok", "error"] && result["error"] as? String == "invalid_request"
             ? failure("invalid_request") : unavailable
     }
-    guard Set(result.keys) == ["ok", "events"], let rows = result["events"] as? [[String: Any]], rows.count <= 1024 else {
+    guard Set(result.keys) == ["ok", "events"], let rows = result["events"] as? [[String: Any]], rows.count <= 512 else {
         return unavailable
     }
     // Expose only fixed code/module/severity tuples and opaque identifiers.
@@ -154,11 +155,14 @@ private func diagnosticReply(_ result: [String: Any]) -> [String: Any] {
         "relay_config_invalid": ("relay", "warning"), "relay_network_failed": ("relay", "warning"),
         "listener_dropped": ("capture", "warning"), "queue_dropped": ("capture", "warning"),
         "capture_stopped": ("capture", "info"),
+        "diagnostic_details_dropped": ("capture", "warning"),
     ]
     let timestamp = ISO8601DateFormatter()
     timestamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     for row in rows {
-        guard Set(row.keys) == ["timeUtc", "event", "module", "severity", "session", "count"],
+        let keys = Set(row.keys)
+        guard keys == ["timeUtc", "event", "module", "severity", "session", "count"] ||
+              keys == ["timeUtc", "event", "module", "severity", "session", "count", "detail"],
               let code = row["event"] as? String, let (module, severity) = events[code],
               row["module"] as? String == module, row["severity"] as? String == severity,
               let time = row["timeUtc"] as? String, time.utf8.count == 24,
@@ -167,6 +171,20 @@ private func diagnosticReply(_ result: [String: Any]) -> [String: Any] {
         if !(row["session"] is NSNull) {
             guard let session = row["session"] as? String, session.utf8.count == 36,
                   let id = UUID(uuidString: session), id.uuidString.lowercased() == session else { return unavailable }
+        }
+        if let rawDetail = row["detail"] {
+            guard let detail = rawDetail as? [String: Any],
+                  Set(detail.keys) == ["code", "stage", "host", "reason"] else { return unavailable }
+            for key in ["code", "stage", "host", "reason"] {
+                if detail[key] is NSNull { continue }
+                guard let value = detail[key] as? String, !value.isEmpty,
+                      value.utf8.count <= (key == "host" ? 255 : key == "reason" ? 256 : 64),
+                      value.utf8.allSatisfy({ byte in
+                          key == "host" ? ((48...57).contains(byte) || (65...90).contains(byte) ||
+                                           (97...122).contains(byte) || [46, 58, 91, 93, 45].contains(byte))
+                                        : ((97...122).contains(byte) || (48...57).contains(byte) || byte == 95)
+                      }) else { return unavailable }
+            }
         }
     }
     return result
@@ -887,7 +905,6 @@ private final class ProjectCommand: @unchecked Sendable {
         process.executableURL = runtime
         let option: String
         switch request.action {
-        case .diagnostics: option = "--desktop-diagnostics"
         case .create: option = "--desktop-project-create"
         case .projectEncryptedCopy: option = "--desktop-project-encrypted-copy"
         case .annotate: option = "--desktop-project-annotate"
@@ -1863,7 +1880,6 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
         }
         guard !terminating, !confirmingTemporaryDiscard, !recoveringRenderer,
               command == nil, !picking, !captureBusy else { return (failure("busy"), nil) }
-        if request.action == .diagnostics { return (await respond(to: request), nil) }
         if let action = request.action.captureAction, !action.readsProject || capture != nil {
             return (await handleCapture(request, action: action), nil)
         }
@@ -2056,6 +2072,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
             guard let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
                 return failure("project_read_failed")
             }
+            if action == .diagnostics { return diagnosticReply(reply) }
             if action == .history {
                 return request.acceptsHistoryPage(reply) ? reply : failure("project_read_failed")
             }
@@ -2732,13 +2749,6 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
             if error == "project_changed" { project = nil }
             return failure(error)
         }
-        if request.action == .diagnostics {
-            guard !terminating, generation == rendererGeneration, case let .response(raw) = outcome,
-                  let result = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] else {
-                return failure("diagnostics_unavailable")
-            }
-            return diagnosticReply(result)
-        }
         guard !terminating, generation == rendererGeneration else { return failure("project_read_failed") }
         let updating = request.action.updatesProject
         let defaultError: String
@@ -2763,6 +2773,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
         case .caStatus: defaultError = "ca_unavailable"
         case .caEnsure: defaultError = "ca_invalid"
         case .caExport: defaultError = "ca_export_unconfirmed"
+        case .diagnostics: defaultError = "diagnostics_unavailable"
         default: defaultError = request.action.workspaceWriteUnconfirmed ?? "project_read_failed"
         }
         if request.action == .replay {
@@ -2799,6 +2810,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
             if request.action == .apiCompare && !request.apiChoose && code == "api_source_changed" { approvedAPI = nil }
             return failure(code)
         }
+        if request.action == .diagnostics { return diagnosticReply(result) }
         if request.action.managesCA {
             return caReply(result, request: request, error: defaultError)
         }

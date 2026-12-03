@@ -1,10 +1,11 @@
 """Own a Rust same-device HTTP capture session for a desktop window over private stdio."""
 
 from contextlib import closing
+from datetime import datetime, timezone
+import errno
 from functools import partial
 import json
 from pathlib import Path
-import sqlite3
 import sys
 from time import monotonic, sleep
 from uuid import uuid4
@@ -15,7 +16,7 @@ from .desktop_project import (
     _history, _history_request, _history_selectors, _id, _message_chunk, _message_head, _passphrase,
     _reply_frame, _resources, _scope_only, _selected_exchange,
 )
-from .diagnostics import DiagnosticLog, Event, capture_event_counts, diagnostics_path
+from .diagnostics import DiagnosticDetail, DiagnosticRecord, Event, _utc_text, capture_event_counts
 from .listener_settings import HTTP_LISTENER_LIMIT, listener_endpoints, listener_network_settings
 from .native_proxy import NativeProxyUnavailable
 from .project import (
@@ -26,41 +27,61 @@ from .project import (
 _FRAME_LIMIT = 8192
 _HISTORY_FRAME_LIMIT = 32 * 1024
 _STOP_TIMEOUT = 4
-_DIAGNOSTICS_TIMEOUT = 0.05
 
 
 class _CaptureDiagnostics:
     """Best-effort operational events for one validated capture session."""
 
-    def __init__(self) -> None:
+    def __init__(self, capture: CaptureSession) -> None:
+        self._capture = capture
         self._session = str(uuid4())
         self._counts: dict[Event, int] = {}
-        self._log: DiagnosticLog | None = None
-        self._disabled = False
 
-    def record(self, event: Event, count: int = 1) -> None:
-        if self._disabled:
-            return
+    def record(self, event: Event, count: int = 1, detail: DiagnosticDetail | None = None) -> None:
         try:
-            if self._log is None:
-                self._log = DiagnosticLog(diagnostics_path(), timeout=_DIAGNOSTICS_TIMEOUT)
-            self._log.record(event, session=self._session, count=count)
-        except (OSError, sqlite3.Error, ValueError):
-            self._disabled = True
+            record = DiagnosticRecord(_utc_text(datetime.now(timezone.utc)), event, self._session, count, detail)
+            self._capture.record_diagnostic(record)
+        except (OSError, ValueError):
+            pass
+
+    def record_bind_failure(self, path: Path, password: str | None, error: OSError) -> None:
+        # A listener may fail before the project writer accepts any queued events.
+        underlying = error.__cause__ if isinstance(error.__cause__, OSError) else error
+        reason = {
+            errno.EADDRINUSE: "address_in_use",
+            errno.EADDRNOTAVAIL: "address_unavailable",
+            errno.EACCES: "permission_denied",
+        }.get(underlying.errno, "bind_failed")
+        try:
+            with closing(Project(path, create=False, password=password)) as project:
+                project.append_diagnostic(DiagnosticRecord(
+                    _utc_text(datetime.now(timezone.utc)), Event.PROXY_BIND_FAILED,
+                    self._session, detail=DiagnosticDetail(
+                        code="proxy_bind_failed", stage="listener_bind", reason=reason),
+                ))
+        except PROJECT_ERRORS:
+            pass
 
     def observe(self, status: CaptureStatus, *, stopped: bool = False) -> None:
+        details, dropped = self._capture.drain_failure_details()
+        for item in details:
+            try:
+                event = Event(item["code"])
+                if event not in (Event.PROXY_NETWORK_FAILED, Event.TLS_VERIFICATION_FAILED):
+                    continue
+                detail = DiagnosticDetail(item["code"], item["stage"], item["host"], item["reason"])
+                self.record(event, detail=detail)
+            except (KeyError, TypeError, ValueError):
+                continue
+        if dropped:
+            self.record(Event.DIAGNOSTIC_DETAILS_DROPPED, count=dropped)
         for event, total in capture_event_counts(status):
+            if event in (Event.PROXY_NETWORK_FAILED, Event.TLS_VERIFICATION_FAILED):
+                continue
             recorded = self._counts.get(event, 0)
-            if total > recorded and (not recorded or stopped):
+            if total > recorded:
                 self.record(event, total - recorded)
                 self._counts[event] = total
-
-    def close(self) -> None:
-        if self._log is not None:
-            try:
-                self._log.close()
-            except sqlite3.Error:
-                pass
 
 
 def _read_frame() -> dict | None:
@@ -96,15 +117,13 @@ def _status(state: CaptureStatus, addresses: tuple[str, ...], *, stopped: bool =
 
 
 def _stop(session: CaptureSession, diagnostics: _CaptureDiagnostics | None = None) -> bool:
+    if diagnostics is not None:
+        diagnostics.observe(session.status)
     session.stop()
     deadline = monotonic() + _STOP_TIMEOUT
     while not (session.stopped or session.stop_failed) and monotonic() < deadline:
         sleep(0.02)
     stopped = session.stopped
-    if diagnostics is not None:
-        diagnostics.observe(session.status, stopped=stopped)
-        if stopped:
-            diagnostics.record(Event.CAPTURE_STOPPED)
     return stopped
 
 
@@ -175,7 +194,7 @@ def main() -> None:
             desktop_proxy=True, network=network, ca_directory=ca_path,
         )
         del password
-        diagnostics = _CaptureDiagnostics()
+        diagnostics = _CaptureDiagnostics(session)
         try:
             session.start()
         except (ProjectBusyError, ProjectChangedError, ProjectEncryptionUnavailable, ProjectUnlockError):
@@ -184,7 +203,7 @@ def main() -> None:
             status = session.status
             diagnostics.observe(status)
             if isinstance(error, OSError) and not status.writer_failed:
-                diagnostics.record(Event.PROXY_BIND_FAILED)
+                diagnostics.record_bind_failure(path, password, error)
             raise
         started = True
         diagnostics.record(Event.PROXY_STARTED)
@@ -209,12 +228,8 @@ def main() -> None:
     except PROJECT_ERRORS:
         _error("capture_start_failed")
     finally:
-        try:
-            if session is not None and not session.stopped:
-                _stop(session, diagnostics if started else None)
-        finally:
-            if diagnostics is not None:
-                diagnostics.close()
+        if session is not None and not session.stopped:
+            _stop(session, diagnostics if started else None)
 
 
 def _read_capture_project(session: CaptureSession, path: Path, command: dict) -> dict:
@@ -255,6 +270,9 @@ def _read_capture_project(session: CaptureSession, path: Path, command: dict) ->
                 if project.get_exchange_preview(exchange_id) is None:
                     return {"ok": False, "error": "not_found"}
                 return {"ok": True, "id": str(exchange_id), "settings": project.listener_settings()}
+        elif command == {"action": "diagnostics"}:
+            from .desktop_project import project_diagnostics
+            operation = project_diagnostics
         else:
             raise ValueError("Invalid capture read request")
     except ValueError:
@@ -283,7 +301,9 @@ def _serve_running(session: CaptureSession, addresses: tuple[str, ...], path: Pa
             status = session.status
             diagnostics.observe(status)
             _reply(ok=True, capture=_status(status, addresses))
-        elif command.get("action") in ("history", "message", "messageHead", "messageChunk", "resources", "workbenchLoad", "replayPrepare"):
+        elif command.get("action") in ("history", "message", "messageHead", "messageChunk", "resources", "workbenchLoad", "replayPrepare", "diagnostics"):
+            if command["action"] == "diagnostics":
+                diagnostics.observe(session.status)
             reply = _read_capture_project(session, path, command)
             _reply(**reply)
             if reply.get("error") == "project_changed":

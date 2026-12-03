@@ -27,6 +27,7 @@ from tests.test_project import EXCHANGE
 from tests.http_fixture import NumericHTTPServer
 from tests.tls_fixture import local_tls_material, openssl_path, serve_tls_origin
 from wiresift import project_cipher
+from wiresift.diagnostics import DiagnosticDetail, DiagnosticRecord, Event
 from wiresift.desktop_project import (
     _REPLY_BYTES, annotate_project, ca_action_project, create_project, read_project, replay_project,
     save_listener_settings_project,
@@ -127,6 +128,65 @@ class DesktopProjectTest(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.path = Path(scratch.name) / "Inventory współpraca.wiresift"
+
+    def test_diagnostics_follow_approved_project_and_stale_stamp(self) -> None:
+        other = self.path.with_name("other.wiresift")
+        record = DiagnosticRecord(
+            "2026-12-03T08:15:00.000Z", Event.PROXY_NETWORK_FAILED,
+            "11111111-1111-1111-1111-111111111111",
+            detail=DiagnosticDetail("proxy_network_failed", "response_body_write", "fixture.test", "client_disconnected"),
+        )
+        with closing(Project(self.path)) as writer:
+            writer.append_diagnostic(record)
+        first_stamp = ":".join(map(str, closed_project_signature(self.path)))
+        with closing(Project(other)):
+            pass
+        second_stamp = ":".join(map(str, closed_project_signature(other)))
+        command = {"action": "diagnostics"}
+        self.assertEqual(read_project(self.path, command), {"ok": False, "error": "invalid_request"})
+        self.assertEqual(read_project(other, command, expected_stamp=second_stamp), {"ok": True, "events": []})
+        self.assertEqual(read_project(self.path, command, expected_stamp="stale"),
+                         {"ok": False, "error": "project_changed"})
+        self.assertEqual(read_project(self.path, command, expected_stamp=first_stamp), {"ok": True, "events": [{
+            "timeUtc": record.time_utc, "event": record.event.value, "module": "proxy", "severity": "warning",
+            "session": record.session, "count": "1", "detail": {
+                "code": "proxy_network_failed", "stage": "response_body_write", "host": "fixture.test",
+                "reason": "client_disconnected",
+            },
+        }]})
+        self.assertEqual(set(self.path.parent.iterdir()), {self.path, other})
+
+    def test_open_migrates_v10_before_diagnostics_read(self) -> None:
+        with closing(Project(self.path)) as project:
+            project._db.execute("DROP TABLE diagnostic_events")
+            project._db.execute("PRAGMA user_version = 10")
+        opened = read_project(self.path, {"action": "open"})
+        self.assertTrue(opened["ok"], opened)
+        self.assertEqual(read_project(self.path, {"action": "diagnostics"}, expected_stamp=opened["_projectStamp"]),
+                         {"ok": True, "events": []})
+        with closing(Project(self.path, create=False, read_only=True)) as project:
+            self.assertEqual(project._db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_encrypted_diagnostics_remain_inside_project_after_v10_migration(self) -> None:
+        self.require_cipher()
+        encrypted = self.path.with_suffix(".wiresiftx")
+        password = "synthetic diagnostics passphrase"
+        with closing(Project(encrypted, password=password)) as project:
+            project._db.execute("DROP TABLE diagnostic_events")
+            project._db.execute("PRAGMA user_version = 10")
+        opened = read_project(encrypted, {"action": "open", "_passphrase": password})
+        self.assertTrue(opened["ok"], opened)
+        record = DiagnosticRecord("2026-12-03T08:15:00.000Z", Event.PROXY_NETWORK_FAILED,
+                                  detail=DiagnosticDetail(reason="client_disconnected", host="private.fixture.test"))
+        with closing(Project(encrypted, create=False, password=password)) as project:
+            project.append_diagnostic(record)
+        stamp = ":".join(map(str, closed_project_signature(encrypted)))
+        rows = read_project(encrypted, {"action": "diagnostics", "_passphrase": password}, expected_stamp=stamp)
+        self.assertTrue(rows["ok"], rows)
+        self.assertEqual(rows["events"][0]["detail"]["host"], "private.fixture.test")
+        self.assertNotIn(b"private.fixture.test", encrypted.read_bytes())
+        self.assertEqual(list(encrypted.parent.iterdir()), [encrypted])
 
     def test_message_head_and_chunk_read_full_recorded_body(self) -> None:
         body = bytes(range(256)) * 300

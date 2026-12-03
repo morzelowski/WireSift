@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from .capture import HttpListenerConfig
 
-LIVE_READ_ACTIONS = frozenset({"history", "message", "messageHead", "messageChunk", "resources", "workbenchLoad", "replayPrepare"})
+LIVE_READ_ACTIONS = frozenset({"history", "message", "messageHead", "messageChunk", "resources", "workbenchLoad", "replayPrepare", "diagnostics"})
 HISTORY_COMMAND_LIMIT = 32 * 1024
 
 _FRAME_LIMIT = 8192

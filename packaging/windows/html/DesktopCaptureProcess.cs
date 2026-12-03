@@ -135,7 +135,7 @@ internal sealed class DesktopCaptureProcess(IReadOnlyList<CaptureListener> liste
             var code = ProjectBridge.String(reply["error"]);
             if (action == "captureStop" && code == "capture_stop_failed" && Alive)
                 return Failure(code);
-            if (request.ReadsCapture && code is ("busy" or "invalid_request" or "not_found" or "project_read_failed" or
+            if (request.ReadsCapture && code is ("busy" or "invalid_request" or "not_found" or "project_read_failed" or "diagnostics_unavailable" or
                                                 "invalid_scope" or "scope_load_failed" or "workbench_load_failed" or "replay_failed") && Alive)
                 return Failure(code);
             if ((request.ReadsCapture && code == "project_changed") ||
@@ -170,6 +170,7 @@ internal sealed class DesktopCaptureProcess(IReadOnlyList<CaptureListener> liste
 
     private static bool ValidRead(BridgeRequest request, JsonObject reply)
     {
+        if (request.Action == "diagnostics") return ProjectBridge.ValidDiagnostics(reply);
         if (request.Action == "workbenchLoad")
             return reply.Count == 2 && ProjectBridge.ValidWorkbenchSnapshotFrame(ProjectBridge.String(reply["snapshot"]));
         if (request.Action == "replayPrepare")
