@@ -29,7 +29,9 @@ use http::{Framing, Header, HttpError};
 
 const ACTIVE_LIMIT: usize = 16;
 const CONNECTION_LIMIT: usize = 32;
-const TUNNEL_LIMIT: usize = 32;
+// A browser can open dozens of concurrent HTTPS origins on one page. Keep a
+// finite per-listener cap without rejecting normal multi-origin page loads.
+const TUNNEL_LIMIT: usize = 128;
 const EVENT_LIMIT: usize = 32;
 const QUEUE_TIMEOUT: Duration = Duration::from_secs(2);
 const STOP_DRAIN_GRACE: Duration = Duration::from_secs(2);
@@ -645,7 +647,8 @@ async fn handle(
         };
         if let Some(inspection) = inspection {
             drop(http_permit);
-            let Ok(_tunnel_permit) = slots.tunnels.try_acquire() else {
+            let Ok(Ok(_tunnel_permit)) = timeout(QUEUE_TIMEOUT, slots.tunnels.acquire()).await
+            else {
                 return reject(&mut writer, counters, 503).await;
             };
             return handle_inspected_connect(
@@ -663,7 +666,7 @@ async fn handle(
             .await;
         }
         drop(http_permit);
-        let Ok(_tunnel_permit) = slots.tunnels.try_acquire() else {
+        let Ok(Ok(_tunnel_permit)) = timeout(QUEUE_TIMEOUT, slots.tunnels.acquire()).await else {
             return reject(&mut writer, counters, 503).await;
         };
         return handle_connect(
@@ -840,6 +843,11 @@ async fn handle_inspected_connect<R, W>(
     }
     let client_tls = match timeout(IDLE_TIMEOUT, acceptor.accept(join(reader, writer))).await {
         Ok(Ok(stream)) => stream,
+        Ok(Err(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
+            // The browser closed before completing its TLS handshake. There is
+            // no peer certificate or HTTP request to classify as a failure.
+            return;
+        }
         _ => {
             counters.tls_failed.fetch_add(1, Relaxed);
             return;
@@ -1637,11 +1645,12 @@ mod tests {
     async fn busy_desktop_tunnels_leave_capacity_for_local_http() {
         use tokio::io::AsyncReadExt;
 
-        timeout(Duration::from_secs(8), async {
+        timeout(Duration::from_secs(15), async {
             let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let gateway_port = gateway.local_addr().unwrap().port();
             let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let authority = origin.local_addr().unwrap();
+            let (release_tunnel, released_tunnel) = oneshot::channel::<()>();
             let gateway = tokio::spawn(async move {
                 let mut connections = Vec::new();
                 for _ in 0..TUNNEL_LIMIT {
@@ -1658,6 +1667,19 @@ mod tests {
                         .unwrap();
                     connections.push(request);
                 }
+                released_tunnel.await.unwrap();
+                drop(connections.remove(0));
+                let mut queued = BufReader::new(gateway.accept().await.unwrap().0);
+                let head = http::read_request(&mut queued, IDLE_TIMEOUT)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(head.method, "CONNECT");
+                queued
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .await
+                    .unwrap();
+                connections.push(queued);
                 let mut local = BufReader::new(gateway.accept().await.unwrap().0);
                 let head = http::read_request(&mut local, IDLE_TIMEOUT)
                     .await
@@ -1709,6 +1731,20 @@ mod tests {
                     .status,
                 503
             );
+
+            let mut queued = BufReader::new(TcpStream::connect(address).await.unwrap());
+            queued.write_all(connect).await.unwrap();
+            assert!(timeout(Duration::from_millis(50), http::read_response(&mut queued, "CONNECT", IDLE_TIMEOUT)).await.is_err());
+            drop(tunnels.remove(0));
+            release_tunnel.send(()).unwrap();
+            assert_eq!(
+                http::read_response(&mut queued, "CONNECT", IDLE_TIMEOUT)
+                    .await
+                    .unwrap()
+                    .status,
+                200
+            );
+            tunnels.push(queued);
 
             let server = tokio::spawn(async move {
                 let mut stream = BufReader::new(origin.accept().await.unwrap().0);
@@ -1797,25 +1833,30 @@ mod tests {
                 stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nOK").await.unwrap();
             }
             stream.shutdown().await.unwrap();
+            drop(stream);
+            let (socket, _) = origin_listener.accept().await.unwrap();
+            let _tls = origin_acceptor.accept(socket).await.unwrap();
         });
         let gateway_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway_port = gateway_listener.local_addr().unwrap().port();
         let gateway = tokio::spawn(async move {
-            let (socket, _) = gateway_listener.accept().await.unwrap();
-            let mut proxy = BufReader::new(socket);
-            let request = http::read_request(&mut proxy, IDLE_TIMEOUT)
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(request.target, "93.184.216.34:9443");
-            let mut origin = TcpStream::connect(origin_address).await.unwrap();
-            proxy
-                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                .await
-                .unwrap();
-            tokio::io::copy_bidirectional(&mut proxy, &mut origin)
-                .await
-                .unwrap();
+            for _ in 0..2 {
+                let (socket, _) = gateway_listener.accept().await.unwrap();
+                let mut proxy = BufReader::new(socket);
+                let request = http::read_request(&mut proxy, IDLE_TIMEOUT)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(request.target, "93.184.216.34:9443");
+                let mut origin = TcpStream::connect(origin_address).await.unwrap();
+                proxy
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .await
+                    .unwrap();
+                tokio::io::copy_bidirectional(&mut proxy, &mut origin)
+                    .await
+                    .unwrap();
+            }
         });
         let inspection = Inspection {
             ca: ca::LocalCa::load(&scratch.0.join("browser")).unwrap(),
@@ -1898,8 +1939,30 @@ mod tests {
             assert_eq!(exchange.tls.unwrap().peer_sha256.len(), 64);
         }
         browser_tls.shutdown().await.unwrap();
-        capture.stop();
+        drop(browser_tls);
+
+        let mut abandoned = BufReader::new(
+            TcpStream::connect((Ipv4Addr::LOCALHOST, capture.port))
+                .await
+                .unwrap(),
+        );
+        abandoned
+            .write_all(b"CONNECT 93.184.216.34:9443 HTTP/1.1\r\nHost: 93.184.216.34:9443\r\n\r\n")
+            .await
+            .unwrap();
+        assert_eq!(
+            http::read_response(&mut abandoned, "CONNECT", IDLE_TIMEOUT)
+                .await
+                .unwrap()
+                .status,
+            200
+        );
+        drop(abandoned);
         gateway.await.unwrap();
         origin_server.await.unwrap();
+        capture.stop();
+        assert_eq!(capture.counters.tls_failed.load(Relaxed), 0);
+        assert_eq!(capture.counters.failed.load(Relaxed), 0);
+        assert!(next_exchange(&mut records).await.is_none());
     }
 }

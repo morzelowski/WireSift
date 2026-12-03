@@ -349,7 +349,13 @@ async fn read_head<R: AsyncBufRead + Unpin>(
     let mut wire = Vec::new();
     loop {
         let start = wire.len();
-        if !read_wire_line(reader, &mut wire, limit, idle).await? {
+        // TLS peers may close without close_notify. With no message bytes read,
+        // this is an idle connection closing rather than a malformed header.
+        let line = match read_wire_line(reader, &mut wire, limit, idle).await {
+            Err(HttpError::UnexpectedEof) if wire.is_empty() => return Ok(None),
+            result => result?,
+        };
+        if !line {
             return if start == 0 {
                 Ok(None)
             } else {
@@ -498,7 +504,7 @@ fn parse_chunk_size(line: &[u8]) -> Result<u64, HttpError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::BufReader;
+    use tokio::io::{AsyncReadExt, BufReader};
 
     const IDLE: Duration = Duration::from_secs(1);
 
@@ -531,6 +537,30 @@ mod tests {
             Err(HttpError::UnexpectedEof)
         ));
         assert!(read_request(&mut &b""[..], IDLE).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn abrupt_idle_tls_close_is_not_a_bad_request() {
+        struct AbruptEof;
+        impl tokio::io::AsyncRead for AbruptEof {
+            fn poll_read(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                _buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<io::Result<()>> {
+                std::task::Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()))
+            }
+        }
+
+        let mut idle = BufReader::new(AbruptEof);
+        assert!(read_request(&mut idle, IDLE).await.unwrap().is_none());
+
+        let partial = (&b"GET / HTTP/1.1\r\n"[..]).chain(AbruptEof);
+        let mut partial = BufReader::new(partial);
+        assert!(matches!(
+            read_request(&mut partial, IDLE).await,
+            Err(HttpError::UnexpectedEof)
+        ));
     }
 
     #[test]
