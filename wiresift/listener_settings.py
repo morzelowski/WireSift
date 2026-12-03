@@ -8,7 +8,8 @@ from ipaddress import IPv4Address, IPv6Address, ip_address
 from .proxy import normalize_bind_host
 
 HTTP_LISTENER_LIMIT = 8
-LISTENER_SETTINGS_BYTES = 2048
+DNS_OVERRIDE_LIMIT = 16
+LISTENER_SETTINGS_BYTES = 8192
 DEFAULT_LISTENER_SETTINGS = '{"version":1,"listeners":[{"bindHost":"127.0.0.1","port":8080}],"autoStart":false}'
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _NUMERIC_LABEL = re.compile(r"(?:[0-9]+|0x[0-9a-f]+)")
@@ -19,14 +20,23 @@ class InvalidListenerSettings(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class DnsOverride:
+    hostname: str
+    address: str
+    enabled: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class NetworkSettings:
     dns_preference: str = "system"
     upstream: tuple[str, int] | None = None
     tls_inspection: bool = False
+    dns_overrides: tuple[DnsOverride, ...] = ()
 
     @property
     def configured(self) -> bool:
-        return self.dns_preference != "system" or self.upstream is not None or self.tls_inspection
+        return (self.dns_preference != "system" or self.upstream is not None or self.tls_inspection
+                or any(rule.enabled for rule in self.dns_overrides))
 
 
 _DEFAULT_NETWORK_SETTINGS = NetworkSettings()
@@ -82,9 +92,40 @@ def _upstream_host(host: object) -> str:
     raise InvalidListenerSettings("Invalid upstream proxy address")
 
 
+def _dns_overrides(value: object) -> tuple[DnsOverride, ...]:
+    if not isinstance(value, list) or len(value) > DNS_OVERRIDE_LIMIT:
+        raise InvalidListenerSettings("Invalid DNS override count")
+    rules = []
+    names = set()
+    for rule in value:
+        if not isinstance(rule, dict) or rule.keys() != {"hostname", "address", "enabled"}:
+            raise InvalidListenerSettings("Invalid DNS override fields")
+        hostname, address, enabled = rule["hostname"], rule["address"], rule["enabled"]
+        if not isinstance(hostname, str) or not hostname.isascii() or not 1 <= len(hostname) <= 253:
+            raise InvalidListenerSettings("Invalid DNS override hostname")
+        canonical = hostname.lower().removesuffix(".")
+        labels = canonical.split(".")
+        if (not all(_DNS_LABEL.fullmatch(label) for label in labels) or labels[-1].isdigit()
+                or all(_NUMERIC_LABEL.fullmatch(label) for label in labels) or canonical in names):
+            raise InvalidListenerSettings("Invalid or duplicate DNS override hostname")
+        if type(enabled) is not bool or not isinstance(address, str) or "%" in address:
+            raise InvalidListenerSettings("Invalid DNS override value")
+        try:
+            ip = ip_address(address)
+        except ValueError:
+            raise InvalidListenerSettings("Invalid DNS override IP address") from None
+        if (ip.is_unspecified or ip.is_multicast
+                or isinstance(ip, IPv4Address) and not 1 <= ip.packed[0] < 240
+                or isinstance(ip, IPv6Address) and ip.ipv4_mapped is not None):
+            raise InvalidListenerSettings("Invalid DNS override IP address")
+        names.add(canonical)
+        rules.append(DnsOverride(canonical, str(ip), enabled))
+    return tuple(rules)
+
+
 def _parse_network(fields: object) -> NetworkSettings:
     required = {"dnsPreference", "upstream"}
-    if not isinstance(fields, dict) or not required <= fields.keys() <= required | {"tlsInspection"}:
+    if not isinstance(fields, dict) or not required <= fields.keys() <= required | {"tlsInspection", "dnsOverrides"}:
         raise InvalidListenerSettings("Invalid network settings fields")
     preference, upstream = fields["dnsPreference"], fields["upstream"]
     if preference not in ("system", "ipv4", "ipv6"):
@@ -92,12 +133,14 @@ def _parse_network(fields: object) -> NetworkSettings:
     tls_inspection = fields.get("tlsInspection", False)
     if type(tls_inspection) is not bool:
         raise InvalidListenerSettings("Invalid TLS inspection setting")
+    dns_overrides = _dns_overrides(fields.get("dnsOverrides", []))
     if upstream is None:
-        return NetworkSettings(preference, tls_inspection=tls_inspection)
+        return NetworkSettings(preference, tls_inspection=tls_inspection, dns_overrides=dns_overrides)
     if (not isinstance(upstream, dict) or upstream.keys() != {"host", "port"}
             or type(upstream["port"]) is not int or not 1 <= upstream["port"] <= 65535):
         raise InvalidListenerSettings("Invalid upstream proxy endpoint")
-    return NetworkSettings(preference, (_upstream_host(upstream["host"]), upstream["port"]), tls_inspection)
+    return NetworkSettings(preference, (_upstream_host(upstream["host"]), upstream["port"]),
+                           tls_inspection, dns_overrides)
 
 
 def _parse_listener_settings(document: object) -> tuple[bytes, NetworkSettings]:

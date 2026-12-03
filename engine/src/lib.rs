@@ -402,6 +402,7 @@ impl Capture {
         bind_address: SocketAddr,
         upstream: Option<(&str, u16)>,
         dns_preference: &str,
+        dns_overrides: &[(String, String)],
         ca_directory: Option<&Path>,
     ) -> io::Result<(Self, mpsc::Receiver<CaptureEvent>)> {
         let inspection = ca_directory
@@ -410,7 +411,7 @@ impl Capture {
             .map(Arc::new);
         Self::start_routed(
             Routing::Desktop {
-                route: public_web::Route::new(upstream, dns_preference)?,
+                route: public_web::Route::new(upstream, dns_preference, dns_overrides)?,
                 inspection,
             },
             bind_address,
@@ -1562,6 +1563,7 @@ mod tests {
                 "127.0.0.1:0".parse().unwrap(),
                 Some(("127.0.0.1", gateway_port)),
                 "system",
+                &[],
                 None,
             )
             .unwrap();
@@ -1702,7 +1704,8 @@ mod tests {
             client: tls::ClientFactory::load(Some(origin_ca.public_path())).unwrap(),
             certificates: Mutex::new(HashMap::new()),
         };
-        let route = public_web::Route::new(Some(("127.0.0.1", gateway_port)), "system").unwrap();
+        let route =
+            public_web::Route::new(Some(("127.0.0.1", gateway_port)), "system", &[]).unwrap();
         let (mut capture, mut records) = Capture::start_routed(
             Routing::Desktop {
                 route,

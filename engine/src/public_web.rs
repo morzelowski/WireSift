@@ -1,5 +1,6 @@
 //! Resolve and connect request-selected HTTP proxy destinations.
 
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::{Arc, OnceLock};
@@ -51,10 +52,15 @@ impl DnsPreference {
 pub(crate) struct Route {
     preference: DnsPreference,
     gateway: Option<Arc<Endpoint>>,
+    dns_overrides: Arc<HashMap<String, IpAddr>>,
 }
 
 impl Route {
-    pub(crate) fn new(upstream: Option<(&str, u16)>, dns_preference: &str) -> io::Result<Self> {
+    pub(crate) fn new(
+        upstream: Option<(&str, u16)>,
+        dns_preference: &str,
+        overrides: &[(String, String)],
+    ) -> io::Result<Self> {
         let preference = match dns_preference {
             "system" => DnsPreference::System,
             "ipv4" => DnsPreference::Ipv4,
@@ -70,9 +76,33 @@ impl Route {
             .map(|(host, port)| Endpoint::gateway(host, port))
             .transpose()?
             .map(Arc::new);
+        if overrides.len() > 16 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Too many DNS overrides",
+            ));
+        }
+        let mut dns_overrides = HashMap::with_capacity(overrides.len());
+        for (hostname, address) in overrides {
+            let name = dns_name(hostname).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "Invalid DNS override hostname")
+            })?;
+            let ip = address.parse::<IpAddr>().map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "Invalid DNS override address")
+            })?;
+            if !is_connectable_address(SocketAddr::new(ip, 1))
+                || dns_overrides.insert(name, ip).is_some()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Invalid or duplicate DNS override",
+                ));
+            }
+        }
         Ok(Self {
             preference,
             gateway,
+            dns_overrides: Arc::new(dns_overrides),
         })
     }
 
@@ -119,24 +149,28 @@ impl Route {
                 checked_addresses([SocketAddr::new(*address, endpoint.port)], allowed)?
             }
             Host::Dns(name) => {
-                let permit = DNS_PERMITS
-                    .get_or_init(|| Arc::new(Semaphore::new(DNS_WORKERS)))
-                    .clone()
-                    .acquire_owned()
-                    .await
-                    .map_err(|_| 502u16)?;
-                let name = name.clone();
-                let port = endpoint.port;
-                // Keep the permit until the system resolver finishes, even after cancellation.
-                tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    let answers = (name.as_str(), port)
-                        .to_socket_addrs()
+                if let Some(address) = self.dns_overrides.get(name) {
+                    checked_addresses([SocketAddr::new(*address, endpoint.port)], allowed)?
+                } else {
+                    let permit = DNS_PERMITS
+                        .get_or_init(|| Arc::new(Semaphore::new(DNS_WORKERS)))
+                        .clone()
+                        .acquire_owned()
+                        .await
                         .map_err(|_| 502u16)?;
-                    checked_addresses(answers, allowed)
-                })
-                .await
-                .map_err(|_| 502u16)??
+                    let name = name.clone();
+                    let port = endpoint.port;
+                    // Keep the permit until the system resolver finishes, even after cancellation.
+                    tokio::task::spawn_blocking(move || {
+                        let _permit = permit;
+                        let answers = (name.as_str(), port)
+                            .to_socket_addrs()
+                            .map_err(|_| 502u16)?;
+                        checked_addresses(answers, allowed)
+                    })
+                    .await
+                    .map_err(|_| 502u16)??
+                }
             }
         };
         self.preference.order(&mut addresses);
@@ -256,10 +290,7 @@ impl Endpoint {
         let host = match host.parse::<IpAddr>() {
             Ok(ip) if is_connectable_address(SocketAddr::new(ip, port)) => Host::Ip(ip),
             Ok(_) => return Err(invalid()),
-            Err(_) if valid_dns_labels(host.strip_suffix('.').unwrap_or(host)) => {
-                Host::Dns(host.to_ascii_lowercase())
-            }
-            Err(_) => return Err(invalid()),
+            Err(_) => Host::Dns(dns_name(host).map_err(|_| invalid())?),
         };
         Ok(Self { host, port })
     }
@@ -505,7 +536,7 @@ mod tests {
     fn gateway_settings_and_dns_family_preference() {
         for gateway in ["proxy", "proxy.corp.", "127.0.0.1", "::1"] {
             assert!(
-                Route::new(Some((gateway, 3128)), "system").is_ok(),
+                Route::new(Some((gateway, 3128)), "system", &[]).is_ok(),
                 "{gateway}"
             );
         }
@@ -520,12 +551,24 @@ mod tests {
             "224.0.0.1",
         ] {
             assert!(
-                Route::new(Some((gateway, 3128)), "system").is_err(),
+                Route::new(Some((gateway, 3128)), "system", &[]).is_err(),
                 "{gateway}"
             );
         }
-        assert!(Route::new(Some(("proxy", 0)), "system").is_err());
-        assert!(Route::new(None, "other").is_err());
+        assert!(Route::new(Some(("proxy", 0)), "system", &[]).is_err());
+        assert!(Route::new(None, "other", &[]).is_err());
+
+        for overrides in [
+            vec![("host.invalid".to_owned(), "0.0.0.0".to_owned())],
+            vec![("host.invalid".to_owned(), "224.0.0.1".to_owned())],
+            vec![("127.0.0.1".to_owned(), "127.0.0.1".to_owned())],
+            vec![
+                ("host.invalid".to_owned(), "127.0.0.1".to_owned()),
+                ("HOST.invalid".to_owned(), "127.0.0.2".to_owned()),
+            ],
+        ] {
+            assert!(Route::new(None, "system", &overrides).is_err());
+        }
 
         let a = socket("[2001:4860:4860::8888]:443");
         let b = socket("[2606:4700:4700::1111]:443");
@@ -543,6 +586,21 @@ mod tests {
         let mut fallback = [c, d];
         DnsPreference::Ipv6.order(&mut fallback);
         assert_eq!(fallback, [c, d]);
+    }
+
+    #[tokio::test]
+    async fn dns_override_bypasses_system_lookup_and_retains_requested_port() {
+        let route = Route::new(
+            None,
+            "system",
+            &[("service.invalid".into(), "127.0.0.1".into())],
+        )
+        .unwrap();
+        let endpoint =
+            Endpoint::for_request("SERVICE.invalid:9443", "service.invalid:9443", 80, false)
+                .unwrap();
+        let addresses = route.resolve(&endpoint, |_| true).await.unwrap();
+        assert_eq!(addresses, vec![socket("127.0.0.1:9443")]);
     }
 
     #[tokio::test]
@@ -614,7 +672,7 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let route = Route::new(Some(("127.0.0.1", gateway.port())), "system").unwrap();
+        let route = Route::new(Some(("127.0.0.1", gateway.port())), "system", &[]).unwrap();
         let endpoint = Endpoint::gateway("127.0.0.1", target_port).unwrap();
         let (connected, _) = route
             .connect(&endpoint, socket("127.0.0.1:0"))

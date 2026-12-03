@@ -30,7 +30,7 @@ from tests.http_fixture import (
 )
 from tests.tls_fixture import local_tls_material, openssl_path, serve_tls_origin
 from wiresift.capture import CaptureSession
-from wiresift.listener_settings import NetworkSettings
+from wiresift.listener_settings import DnsOverride, NetworkSettings
 from wiresift.model import HttpClientSocket
 from wiresift.native_proxy import NativeProxy, NativeProxyUnavailable
 from wiresift.project import Project, ProjectEncryptionUnavailable
@@ -90,6 +90,38 @@ class NativeCaptureBridgeTests(unittest.TestCase):
         legacy.from_desktop_proxy.assert_not_called()
         legacy.from_request.assert_not_called()
         legacy.from_local_interfaces.assert_not_called()
+
+    def test_dns_overrides_require_capability_and_pass_only_enabled_rules(self):
+        native = SimpleNamespace(port=4321, receive=lambda: None, stop=lambda: None, counts=lambda: (0, 0, 0, 0))
+        modern = SimpleNamespace(SUPPORTS_NETWORK_SETTINGS=True, SUPPORTS_DNS_OVERRIDES=True,
+                                 from_desktop_proxy=Mock(return_value=native))
+        network = NetworkSettings(dns_overrides=(DnsOverride("active.example", "127.0.0.1"),
+                                                 DnsOverride("inactive.example", "::1", False)))
+        with patch.dict(sys.modules, {"wiresift._native_capture": SimpleNamespace(Listener=modern)}):
+            proxy = NativeProxy(None, lambda _: None, desktop_proxy=True, network=network)
+            try:
+                self.assertEqual(proxy.start(), 4321)
+            finally:
+                proxy.stop()
+        modern.from_desktop_proxy.assert_called_once_with(
+            0, "127.0.0.1", upstream_host=None, upstream_port=None, dns_preference="system",
+            dns_overrides=[("active.example", "127.0.0.1")],
+        )
+        modern.SUPPORTS_DNS_OVERRIDES = False
+        with patch.dict(sys.modules, {"wiresift._native_capture": SimpleNamespace(Listener=modern)}):
+            with self.assertRaises(NativeProxyUnavailable):
+                NativeProxy(None, lambda _: None, desktop_proxy=True, network=network)
+
+        disabled = NetworkSettings(dns_overrides=(DnsOverride("inactive.example", "::1", False),))
+        self.assertFalse(disabled.configured)
+        legacy = SimpleNamespace(from_request=Mock(return_value=native))
+        with patch.dict(sys.modules, {"wiresift._native_capture": SimpleNamespace(Listener=legacy)}):
+            proxy = NativeProxy(None, lambda _: None, desktop_proxy=True, network=disabled)
+            try:
+                self.assertEqual(proxy.start(), 4321)
+            finally:
+                proxy.stop()
+        legacy.from_request.assert_called_once_with(0, "127.0.0.1")
 
     def test_tls_inspection_requires_new_engine_and_passes_private_ca_directory(self):
         ca_directory = Path("/private/fixture/inspection-ca")
@@ -289,6 +321,22 @@ class NativeCaptureProjectTests(unittest.TestCase):
             self.assertEqual(set(records), {first + REQUEST_PATH, second + REQUEST_PATH})
             for origin in (first, second):
                 self.assert_exchange(reopened.get(records[origin + REQUEST_PATH]), origin)
+
+    def test_native_desktop_proxy_uses_project_dns_override_for_http(self):
+        with serve_origin() as origin:
+            mapped_origin = origin.replace("127.0.0.1", "fixture.invalid")
+            network = NetworkSettings(dns_overrides=(DnsOverride("fixture.invalid", "127.0.0.1"),))
+            with self.capture(None, http_engine="rust", desktop_proxy=True, network=network) as (session, port):
+                self.assertEqual(request_through_proxy(port, mapped_origin), (201, RESPONSE_BODY))
+                self.wait_for(lambda: session.status.saved == 1, "The overridden exchange was not saved")
+        self.assertEqual((session.status.failed, session.status.skipped), (0, 0))
+        with closing(Project(self.path, create=False, read_only=True)) as reopened:
+            (row,) = reopened.history("fixture.invalid")
+            self.assertEqual(row.url, mapped_origin + REQUEST_PATH)
+            first_line, headers, complete = reopened.get_exchange_message_head(row.id, "request")
+            self.assertTrue(complete)
+            self.assertEqual(first_line, f"POST {REQUEST_PATH} HTTP/1.1")
+            self.assertIn(("Host", f"fixture.invalid:{origin.rsplit(':', 1)[1]}"), headers)
 
     def test_stop_drains_completed_exchange_while_another_connection_is_idle(self):
         with serve_origin() as origin, closing(socket.socket()) as idle:

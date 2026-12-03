@@ -159,7 +159,7 @@ _ERRORS = {
 _COMMAND_LIMIT = 8192
 _ANNOTATION_LIMIT = 32768
 _REPLAY_LIMIT = 32768
-_REPLAY_LIVE_LIMIT = 40 * 1024
+_REPLAY_LIVE_LIMIT = 48 * 1024
 _REPLY_LIMIT = 512 * 1024
 _COPY_TIMEOUT = 300
 _REVIEW_DOCUMENT_LIMIT = 256 * 1024
@@ -443,7 +443,7 @@ def _parse_request(raw: str | None) -> dict | None:
         if fields.keys() != allowed:
             return None
     elif action in _LISTENER_SETTINGS_ACTIONS:
-        if (fields.keys() != allowed or not _fits_utf8(raw, _COMMAND_LIMIT)
+        if (fields.keys() != allowed or not _fits_utf8(raw, _ANNOTATION_LIMIT if action == "listenerSettingsSave" else _COMMAND_LIMIT)
                 or len(json.loads(raw, object_pairs_hook=list)) != len(allowed)
                 or (action == "listenerSettingsSave" and not _fits_utf8(fields["settings"], LISTENER_SETTINGS_BYTES))):
             return None
@@ -749,7 +749,7 @@ def _run_project(
             return _failure("invalid_request")
         reply_limit = _WORKSPACE_FRAME_LIMIT if large_workspace else (
             _HISTORY_FILTER_FRAME_LIMIT if action == "historyFilters"
-            else _COMMAND_LIMIT if action in _LISTENER_SETTINGS_ACTIONS else _REPLY_LIMIT
+            else _ANNOTATION_LIMIT if action in _LISTENER_SETTINGS_ACTIONS else _REPLY_LIMIT
         )
         if encrypted_copy:
             stdout = _exchange_project(arguments, data, reply_limit, timeout=_COPY_TIMEOUT, terminate_grace=2)

@@ -31,7 +31,10 @@ from wiresift.desktop_project import (
     save_listener_settings_project,
     save_organizer_project, save_scope_project, save_workbench_project,
 )
-from wiresift.listener_settings import DEFAULT_LISTENER_SETTINGS, LISTENER_SETTINGS_BYTES, NetworkSettings, listener_network_settings
+from wiresift.listener_settings import (
+    DEFAULT_LISTENER_SETTINGS, DNS_OVERRIDE_LIMIT, LISTENER_SETTINGS_BYTES, DnsOverride, NetworkSettings,
+    encode_listener_settings, listener_network_settings,
+)
 from wiresift.model import Annotation, BodyChunk, ImportedHarExchange
 from wiresift.project import (
     APPLICATION_ID, NOTE_LIMIT, SCHEMA_VERSION, WORKBENCH_SNAPSHOT_LIMIT, Project, closed_project_signature,
@@ -809,6 +812,36 @@ class DesktopProjectTest(unittest.TestCase):
         legacy["network"]["tlsInspection"] = True
         self.assertEqual(listener_network_settings(json.dumps(legacy)), NetworkSettings(tls_inspection=True))
 
+    def test_dns_overrides_validate_and_reopen_from_project(self) -> None:
+        stamp = create_project(self.path)["_projectStamp"]
+        settings = {"version": 1, "listeners": [{"bindHost": "127.0.0.1", "port": 8080}],
+                    "autoStart": False, "network": {"dnsPreference": "system", "upstream": None,
+                    "dnsOverrides": [{"hostname": "Fixture.Example.", "address": "127.0.0.1", "enabled": True},
+                                     {"hostname": "other.example", "address": "::1", "enabled": False}]}}
+        document = json.dumps(settings)
+        self.assertEqual(listener_network_settings(document).dns_overrides,
+                         (DnsOverride("fixture.example", "127.0.0.1"), DnsOverride("other.example", "::1", False)))
+        saved = save_listener_settings_project(self.path, {"action": "listenerSettingsSave", "settings": document},
+                                               expected_stamp=stamp)
+        self.assertTrue(saved["ok"], saved)
+        self.assertEqual(read_project(self.path, {"action": "listenerSettingsLoad"},
+                                      expected_stamp=saved["_projectStamp"])["settings"], document)
+        for invalid_rules in (
+            [{"hostname": "fixture.example", "address": "127.0.0.1", "enabled": True},
+             {"hostname": "FIXTURE.EXAMPLE.", "address": "::1", "enabled": False}],
+            [{"hostname": "fixture.example", "address": "not-an-ip", "enabled": True}],
+            [{"hostname": "127.0.0.1", "address": "127.0.0.1", "enabled": True}],
+            [{"hostname": "fixture.example", "address": "0.0.0.0", "enabled": True}],
+            [{"hostname": "fixture.example", "address": "ff02::1", "enabled": True}],
+            [{"hostname": "fixture.example", "address": "127.0.0.1", "enabled": 1}],
+            [{"hostname": f"fixture-{number}.example", "address": "127.0.0.1", "enabled": True}
+             for number in range(DNS_OVERRIDE_LIMIT + 1)],
+        ):
+            with self.subTest(invalid_rules=invalid_rules):
+                settings["network"]["dnsOverrides"] = invalid_rules
+                with self.assertRaises(ValueError):
+                    encode_listener_settings(json.dumps(settings))
+
     def test_ca_actions_require_an_approved_project_and_export_only_public_pem(self) -> None:
         stamp = create_project(self.path)["_projectStamp"]
         public = self.path.with_name("source-cert.pem")
@@ -1252,6 +1285,31 @@ class DesktopProjectTest(unittest.TestCase):
         self.assertTrue(reply["ok"], reply)
         self.assertEqual(gateway.records[-1], "127.0.0.1:8088")
         self.assertEqual(origin.records[-1][0], "POST /local-gateway-check HTTP/1.1")
+
+    def test_replay_uses_saved_hostname_override_and_preserves_http_host(self) -> None:
+        origin = self.replay_origin()
+        with closing(Project(self.path)) as project:
+            source_id = str(project.append(EXCHANGE))
+        stamp = read_project(self.path, {"action": "open"})["_projectStamp"]
+        settings = json.dumps({
+            "version": 1, "listeners": [{"bindHost": "127.0.0.1", "port": 8080}], "autoStart": False,
+            "network": {"dnsPreference": "system", "upstream": None,
+                        "dnsOverrides": [{"hostname": "unresolved.invalid", "address": "127.0.0.1",
+                                          "enabled": True}]},
+        })
+        saved = save_listener_settings_project(self.path, {"action": "listenerSettingsSave", "settings": settings},
+                                               expected_stamp=stamp)
+        self.assertTrue(saved["ok"], saved)
+        with patch("wiresift.desktop_project.socket.getaddrinfo", wraps=socket.getaddrinfo) as lookup:
+            reply = replay_project(self.path, {
+                "action": "replay", "id": source_id, "origin": f"http://unresolved.invalid:{origin.server_port}",
+                "method": "POST", "path": "/mapped", "contentType": "", "bodyBase64": "", "headers": [],
+            }, expected_stamp=saved["_projectStamp"])
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(origin.records[0][0], "POST /mapped HTTP/1.1")
+        self.assertIn(("Host", f"unresolved.invalid:{origin.server_port}"), origin.records[0][1])
+        lookup.assert_called_once_with("127.0.0.1", origin.server_port, socket.AF_UNSPEC, socket.SOCK_STREAM,
+                                       flags=socket.AI_NUMERICHOST)
 
     def test_replay_retries_alternate_numeric_destination_after_gateway_502(self) -> None:
         origin = self.replay_origin()

@@ -46,6 +46,9 @@ impl Listener {
     #[classattr]
     const SUPPORTS_TLS_INSPECTION: bool = true;
 
+    #[classattr]
+    const SUPPORTS_DNS_OVERRIDES: bool = true;
+
     #[new]
     #[pyo3(signature = (scheme, host, port, listen_port, ca_file=None, *, bind_host=None))]
     fn new(
@@ -84,7 +87,7 @@ impl Listener {
     }
 
     #[staticmethod]
-    #[pyo3(signature = (port, bind_host, upstream_host=None, upstream_port=None, dns_preference="system", *, inspect_tls=false, ca_directory=None))]
+    #[pyo3(signature = (port, bind_host, upstream_host=None, upstream_port=None, dns_preference="system", *, inspect_tls=false, ca_directory=None, dns_overrides=None))]
     #[expect(
         clippy::too_many_arguments,
         reason = "the Python bridge exposes listener and route options directly"
@@ -98,6 +101,7 @@ impl Listener {
         dns_preference: &str,
         inspect_tls: bool,
         ca_directory: Option<PathBuf>,
+        dns_overrides: Option<Vec<(String, String)>>,
     ) -> PyResult<Self> {
         let address = bind_address(Some(bind_host), port)?;
         let upstream = match (upstream_host, upstream_port) {
@@ -118,12 +122,14 @@ impl Listener {
                 ));
             }
         };
+        let dns_overrides = dns_overrides.unwrap_or_default();
         let (capture, records) = py
             .detach(|| {
                 Capture::start_desktop_proxy_inspecting(
                     address,
                     upstream,
                     dns_preference,
+                    &dns_overrides,
                     directory,
                 )
             })

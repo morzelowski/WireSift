@@ -27,7 +27,7 @@ from .ca_store import ca_status, ensure_ca
 from .diagnostics import DiagnosticLog, MAX_EVENTS, diagnostics_path
 from .har_import import HAR_ENTRY_LIMIT, HAR_SOURCE_PATH_BYTES, HarInvalid, HarLimit, HarSourceChanged, read_har
 from .http_evidence import evidence_document, har_evidence_document
-from .listener_settings import InvalidListenerSettings, NetworkSettings, _upstream_host, listener_network_settings
+from .listener_settings import DnsOverride, InvalidListenerSettings, NetworkSettings, _upstream_host, listener_network_settings
 from .message_preview import inline_http_message_text, visible_text
 from .message_search import parse_search_request, search_messages
 from .model import Annotation, HttpExchangePreview, HttpMessagePreview, SavedHistoryFilter
@@ -57,7 +57,7 @@ from .resource_summary import parse_resource_summary_request, summarize_resource
 _PAGE_SIZE = 50
 _COMMAND_BYTES = 8192
 _EXTENDED_COMMAND_BYTES = 32768
-_REPLAY_LIVE_COMMAND_BYTES = 40 * 1024
+_REPLAY_LIVE_COMMAND_BYTES = 48 * 1024
 _PASSPHRASE_BYTES = 1024
 _REPLY_BYTES = 512 * 1024
 _LARGE_DOCUMENT_FRAME_BYTES = 9 * 1024 * 1024
@@ -1513,11 +1513,17 @@ def _replay_headers(
     return tuple(headers)
 
 
-def _replay_addresses(host: str, port: int, preference: str) -> list[tuple[int, int, tuple, str]]:
+def _replay_addresses(host: str, port: int, preference: str,
+                      overrides: tuple[DnsOverride, ...] = ()) -> list[tuple[int, int, tuple, str]]:
     """Resolve once on this machine, preserving the selected family preference."""
     addresses = []
     seen = set()
-    for family, kind, protocol, _, sockaddr in socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_STREAM):
+    mapped = next((rule.address for rule in overrides if rule.enabled
+                   and rule.hostname == host.lower().removesuffix(".")), None)
+    lookup = (socket.getaddrinfo(mapped, port, socket.AF_UNSPEC, socket.SOCK_STREAM,
+                                 flags=socket.AI_NUMERICHOST) if mapped else
+              socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_STREAM))
+    for family, kind, protocol, _, sockaddr in lookup:
         if family not in (socket.AF_INET, socket.AF_INET6) or kind != socket.SOCK_STREAM:
             continue
         address = ip_address(sockaddr[0])
@@ -1574,10 +1580,10 @@ def _send_replay(
     deadline = started + _REPLAY_TIMEOUT
     use_gateway = False
     try:
-        destinations = _replay_addresses(host, port, network.dns_preference)
+        destinations = _replay_addresses(host, port, network.dns_preference, network.dns_overrides)
         use_gateway = network.upstream is not None
         if use_gateway:
-            gateways = _replay_addresses(*network.upstream, network.dns_preference)
+            gateways = _replay_addresses(*network.upstream, network.dns_preference, network.dns_overrides)
             if any(candidate[3] == gateway[3] and candidate[2][1] == gateway[2][1]
                    for candidate in destinations for gateway in gateways):
                 return {"ok": False, "error": "replay_invalid_destination"}

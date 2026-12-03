@@ -329,6 +329,24 @@
                   <option value="ipv6" data-i18n="networkDnsIPv6">Prefer IPv6</option>
                 </select>
                 <p id="network-dns-help" class="muted" data-i18n="networkDnsHelp">WireSift resolves destination names with the system resolver and checks each address. If needed, it tries the other IP version.</p>
+                <div class="network-dns-overrides">
+                  <h4 id="network-dns-overrides-title" data-i18n="networkDnsOverrides">Hostname resolution overrides</h4>
+                  <p class="muted" data-i18n="networkDnsOverridesHelp">Map a hostname to a numeric IP address for this project. The request keeps its original hostname.</p>
+                  <div id="network-dns-overrides" class="network-dns-list" role="list" aria-labelledby="network-dns-overrides-title"></div>
+                  <div class="network-dns-editor">
+                    <label><span data-i18n="networkDnsHostname">Hostname</span>
+                      <input id="network-dns-hostname" type="text" maxlength="254" autocomplete="off" autocapitalize="off" spellcheck="false" disabled>
+                    </label>
+                    <label><span data-i18n="networkDnsAddress">IP address</span>
+                      <input id="network-dns-address" type="text" maxlength="45" autocomplete="off" autocapitalize="off" spellcheck="false" disabled>
+                    </label>
+                    <div class="network-dns-actions">
+                      <button id="network-dns-add" type="button" data-i18n="networkDnsAdd" disabled>Add override</button>
+                      <button id="network-dns-cancel" type="button" data-i18n="cancel" hidden>Cancel</button>
+                    </div>
+                  </div>
+                  <p id="network-dns-error" class="network-field-error" role="status" aria-live="polite"></p>
+                </div>
               </div>
             </section>
             <section class="surface settings-card" aria-labelledby="network-tls-title">

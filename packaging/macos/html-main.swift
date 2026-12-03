@@ -10,12 +10,12 @@ private let responseLimit = 512 * 1024
 private let commandLimit = 8192
 private let annotationCommandLimit = 32 * 1024
 private let replayCommandLimit = 32 * 1024
-private let replayLiveCommandLimit = 40 * 1024
+private let replayLiveCommandLimit = 48 * 1024
 private let workspaceDocumentLimit = 4 * 1024 * 1024
 private let workspaceFrameLimit = 9 * 1024 * 1024
 private let scopeSnapshotLimit = 96 * 1024
 private let scopeFrameLimit = 256 * 1024
-private let listenerSettingsLimit = 2048
+private let listenerSettingsLimit = 8192
 private let noteLimit = 4096
 private let evidenceDocumentLimit = 16 * 1024
 private let reviewDocumentLimit = 256 * 1024
@@ -1047,7 +1047,7 @@ private final class ProjectCommand: @unchecked Sendable {
         switch request.action {
         case .workbenchLoad, .organizerLoad, .organizerSave: limit = workspaceFrameLimit
         case .historyFilters: limit = historyFilterFrameLimit
-        case .listenerSettingsLoad, .listenerSettingsSave: limit = commandLimit
+        case .listenerSettingsLoad, .listenerSettingsSave: limit = annotationCommandLimit
         default: limit = responseLimit
         }
         while waitForIO(fd, event: Int16(POLLIN), deadline: deadline) {
@@ -1529,7 +1529,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
                                           {action: 'listenerSettingsLoad', settings: listenerSettings},
                                           {action: 'listenerSettingsSave'},
                                           {action: 'listenerSettingsSave', settings: {}},
-                                          {action: 'listenerSettingsSave', settings: 'é'.repeat(1025)},
+                                          {action: 'listenerSettingsSave', settings: 'é'.repeat(4097)},
                                           {action: 'listenerSettingsSave', settings: listenerSettings, _projectStamp: 'unexpected'},
                                           {action: 'annotate', id: '1', note: '', bookmarked: 1},
                                           {action: 'annotate', id: '1', note: ''.padEnd(4097, 'a'), bookmarked: false},

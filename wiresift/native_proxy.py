@@ -40,6 +40,8 @@ class NativeProxy:
             raise ValueError("Network settings require native desktop proxy routing.")
         if network.tls_inspection and ca_directory is None:
             raise ValueError("TLS inspection requires a local CA directory.")
+        self._active_dns_overrides = tuple((rule.hostname, rule.address) for rule in network.dns_overrides
+                                           if rule.enabled)
         if self._origin is None:
             desktop_listener = getattr(Listener, "from_desktop_proxy", None) if desktop_proxy else None
             if network.configured and (not callable(desktop_listener)
@@ -47,6 +49,8 @@ class NativeProxy:
                 raise NativeProxyUnavailable("The installed Rust engine does not support desktop network settings.")
             if network.tls_inspection and not getattr(Listener, "SUPPORTS_TLS_INSPECTION", False):
                 raise NativeProxyUnavailable("The installed Rust engine does not support TLS inspection.")
+            if self._active_dns_overrides and not getattr(Listener, "SUPPORTS_DNS_OVERRIDES", False):
+                raise NativeProxyUnavailable("The installed Rust engine does not support DNS overrides.")
             if callable(desktop_listener):
                 self._request_listener = desktop_listener
             elif ip_address(self._bind_host).is_loopback:
@@ -97,6 +101,8 @@ class NativeProxy:
             if self._network.configured:
                 host, port = self._network.upstream or (None, None)
                 options = {"upstream_host": host, "upstream_port": port, "dns_preference": self._network.dns_preference}
+                if self._active_dns_overrides:
+                    options["dns_overrides"] = list(self._active_dns_overrides)
                 if self._network.tls_inspection:
                     options.update(inspect_tls=True, ca_directory=self._ca_directory)
                 return self._request_listener(self._port, self._bind_host, **options)

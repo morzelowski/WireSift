@@ -241,6 +241,7 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
             {**save, "settings": settings.ljust(LISTENER_SETTINGS_BYTES + 1)},
         ):
             self.assertIsNone(_parse_request(json.dumps(invalid)))
+        self.assertIsNotNone(_parse_request(json.dumps({**save, "settings": settings.ljust(LISTENER_SETTINGS_BYTES)})))
         self.assertIsNone(_parse_request('{"action":"listenerSettingsLoad","action":"listenerSettingsLoad"}'))
         for action in (load, save):
             window = self._dispatch(action, running=True)
@@ -262,6 +263,30 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
             window._operation_ready(window._pending, selection, Mock(result=lambda: saved))
             self.assertEqual(window._send_reply.call_args.args[-1], {"ok": True, "settings": settings})
             self.assertEqual(_run_project(window._selected, load), {"ok": True, "settings": settings})
+
+    def test_listener_settings_roundtrip_at_maximum_document_size(self):
+        document = json.dumps({
+            "version": 1,
+            "listeners": [{"bindHost": "127.0.0.1", "port": 8080}],
+            "autoStart": False,
+            "network": {"dnsPreference": "system", "upstream": None,
+                        "dnsOverrides": [{"hostname": "fixture.invalid", "address": "127.0.0.1",
+                                          "enabled": True}]},
+        }, separators=(",", ":"))
+        settings = document.ljust(LISTENER_SETTINGS_BYTES)
+        self.assertEqual(len(settings.encode("utf-8")), LISTENER_SETTINGS_BYTES)
+        save = {"action": "listenerSettingsSave", "settings": settings}
+        self.assertIsNotNone(_parse_request(json.dumps(save)))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "max-listener-settings.wiresift"
+            with closing(Project(path)):
+                pass
+            stamp = ":".join(map(str, closed_project_signature(path)))
+            saved = _run_project(_Selection(path, stamp), save)
+            self.assertTrue(saved["ok"], saved)
+            self.assertEqual(saved["settings"], settings)
+            reopened = _run_project(_Selection(path, saved["_projectStamp"]), {"action": "listenerSettingsLoad"})
+            self.assertEqual(reopened, {"ok": True, "settings": settings})
 
     def test_listener_settings_reject_mismatched_replies_before_advancing_selection(self):
         load = {"action": "listenerSettingsLoad"}

@@ -126,12 +126,12 @@ internal static class ProjectBridge
     internal const int ExtendedReadCommandLimit = 32 * 1024;
     private const int MutationLimit = 32768;
     private const int ReplayLimit = 32768;
-    private const int LiveReplayLimit = 40 * 1024;
+    private const int LiveReplayLimit = 48 * 1024;
     private const int WorkspaceSnapshotLimit = 4 * 1024 * 1024;
     internal const int WorkspaceFrameLimit = 9 * 1024 * 1024;
     private const int ScopeSnapshotLimit = 96 * 1024;
     private const int ScopeFrameLimit = 256 * 1024;
-    private const int ListenerSettingsLimit = 2048;
+    private const int ListenerSettingsLimit = 8192;
     private const int EvidenceDocumentLimit = 16 * 1024;
     private const int HarEntryLimit = 200;
     private const int ApiRowLimit = 384;
