@@ -148,6 +148,27 @@ class CaptureSessionTest(unittest.TestCase):
             for origin, port in zip((first, second), active, strict=True):
                 self.assertEqual(exchanges[origin + REQUEST_PATH].client_socket.listener_endpoint, f"127.0.0.1:{port}")
 
+    def test_stop_after_parallel_client_completions_persists_every_full_message(self):
+        count = 64
+        with serve_origin() as origin:
+            session = self.session(origin)
+            port = session.start()
+            with ThreadPoolExecutor(max_workers=4) as clients:
+                responses = list(clients.map(
+                    lambda index: request_through_proxy(port, origin, fixture=f"load-{index}"), range(count),
+                ))
+            self.stop(session)
+        self.assertEqual(responses, [(201, RESPONSE_BODY)] * count)
+        self.assertEqual((session.status.saved, session.status.failed, session.status.skipped), (count, 0, 0))
+        with closing(Project(self.path, create=False, read_only=True)) as reopened:
+            rows = reopened.history(limit=count)
+            self.assertEqual(len(rows), count)
+            for row in rows:
+                request = reopened.get_exchange_body_chunk(row.id, "request", 0, len(REQUEST_BODY))
+                response = reopened.get_exchange_body_chunk(row.id, "response", 0, len(RESPONSE_BODY))
+                self.assertEqual((request.data, request.complete), (REQUEST_BODY, True))
+                self.assertEqual((response.data, response.complete), (RESPONSE_BODY, True))
+
     def test_request_selected_listener_uses_two_routes_and_checks_authority(self):
         with serve_origin() as first, serve_origin() as second:
             session = self.session(None)

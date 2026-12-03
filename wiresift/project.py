@@ -515,13 +515,19 @@ class Project:
 
     def append(self, exchange: Exchange) -> int:
         with self._db:
-            cursor = self._db.execute(_INSERT_EXCHANGE, _exchange_values(exchange))
-            if exchange.capture_token is not None:
-                self._finalize_body_chunks(cursor.lastrowid, exchange)
-            return cursor.lastrowid
+            return self._insert_exchange(exchange)
+
+    def _insert_exchange(self, exchange: Exchange) -> int:
+        cursor = self._db.execute(_INSERT_EXCHANGE, _exchange_values(exchange))
+        if exchange.capture_token is not None:
+            self._finalize_body_chunks(cursor.lastrowid, exchange)
+        return cursor.lastrowid
 
     def append_body_chunk(self, chunk: BodyChunk) -> None:
         """Stage one bounded body fragment in the project database before the exchange completes."""
+        self.append_recorded_http_batch((chunk,))
+
+    def _insert_body_chunk(self, chunk: BodyChunk) -> None:
         if (not isinstance(chunk.capture_token, str) or not 1 <= len(chunk.capture_token) <= 80
                 or not chunk.capture_token.isascii() or not all(char.isalnum() or char == ':'
                                                                 for char in chunk.capture_token)
@@ -529,24 +535,33 @@ class Project:
                 or chunk.offset < 0 or type(chunk.data) is not bytes
                 or not 1 <= len(chunk.data) <= BODY_CHUNK_BYTES):
             raise ValueError("Invalid captured body chunk")
-        if not getattr(self, "_staging_cleaned", False):
-            with self._db:
-                if self._capture_target is not None:
-                    self._capture_identity()
-                self._db.execute("DELETE FROM exchange_body_chunks WHERE exchange_id IS NULL")
-                if self._capture_target is not None:
-                    self._capture_identity()
-            self._staging_cleaned = True
         direction = 0 if chunk.direction == "request" else 1
+        self._db.execute(
+            "INSERT INTO exchange_body_chunks(capture_token, direction, offset, data) VALUES (?, ?, ?, ?)",
+            (chunk.capture_token, direction, chunk.offset, chunk.data),
+        )
+
+    def append_recorded_http_batch(self, events: Sequence[BodyChunk | Exchange]) -> None:
+        """Commit bounded body fragments and their completed exchanges in arrival order."""
+        if not events:
+            return
+        clean_staging = not getattr(self, "_staging_cleaned", False) and any(
+            isinstance(event, BodyChunk) for event in events
+        )
         with self._db:
             if self._capture_target is not None:
                 self._capture_identity()
-            self._db.execute(
-                "INSERT INTO exchange_body_chunks(capture_token, direction, offset, data) VALUES (?, ?, ?, ?)",
-                (chunk.capture_token, direction, chunk.offset, chunk.data),
-            )
+            if clean_staging:
+                self._db.execute("DELETE FROM exchange_body_chunks WHERE exchange_id IS NULL")
+            for event in events:
+                if isinstance(event, BodyChunk):
+                    self._insert_body_chunk(event)
+                else:
+                    self._insert_exchange(event)
             if self._capture_target is not None:
                 self._capture_identity()
+        if clean_staging:
+            self._staging_cleaned = True
 
     def discard_staged_body_chunks(self) -> None:
         """Remove fragments of exchanges that never completed before settling a capture."""
@@ -590,9 +605,7 @@ class Project:
                     self._capture_identity()
                 if any(exchange.capture_token is not None for exchange in exchanges):
                     for exchange in exchanges:
-                        cursor = self._db.execute(_INSERT_EXCHANGE, _exchange_values(exchange))
-                        if exchange.capture_token is not None:
-                            self._finalize_body_chunks(cursor.lastrowid, exchange)
+                        self._insert_exchange(exchange)
                 else:
                     # Preserve the fast bounded batch path for imports and older producers.
                     for start in range(0, len(exchanges), _SQL_BATCH_LIMIT):

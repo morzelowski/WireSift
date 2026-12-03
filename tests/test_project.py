@@ -130,6 +130,25 @@ class ProjectTest(unittest.TestCase):
                 reader.get_exchange_body_chunk(new_id, "response", len(body) + 1, 1024)
             self.assertIsNone(reader.get_exchange_body_chunk(new_id + 1, "response", 0, 1))
 
+    def test_recorded_http_batch_commits_complete_bodies_and_rolls_back_together(self) -> None:
+        token = "0123456789abcdef0123456789abcdef"
+        request, response = b"synthetic-request", b"synthetic-response"
+        saved = replace(EXCHANGE, request_preview=request, request_bytes=len(request),
+                        response_preview=response, response_bytes=len(response), capture_token=token)
+        events = (BodyChunk(token, "request", 0, request), BodyChunk(token, "response", 0, response))
+        with closing(Project(self.path)) as writer:
+            with self.assertRaises(sqlite3.IntegrityError):
+                writer.append_recorded_http_batch((*events, replace(saved, response_bytes=0)))
+            self.assertEqual(writer.history(), [])
+            self.assertEqual(writer._db.execute("SELECT COUNT(*) FROM exchange_body_chunks").fetchone()[0], 0)
+            writer.append_recorded_http_batch((*events, saved))
+        with closing(Project(self.path, create=False, read_only=True)) as reader:
+            row = reader.history()[0]
+            self.assertEqual(reader.get_exchange_body_chunk(row.id, "request", 0, len(request)).data, request)
+            body = reader.get_exchange_body_chunk(row.id, "response", 0, len(response))
+            self.assertEqual((body.data, body.available_bytes, body.total_bytes, body.complete),
+                             (response, len(response), len(response), True))
+
     def test_recorded_body_chunks_use_project_encryption(self) -> None:
         try:
             project_cipher.require_sqlcipher()

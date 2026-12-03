@@ -31,6 +31,7 @@ PENDING_LIMIT = 16
 QUEUE_TIMEOUT = 2.0
 IDLE_TIMEOUT = 5.0
 CONNECTION_LIFETIME = 30.0
+RECORDING_STOP_GRACE = 3.0
 DEFAULT_HTTP_BIND_HOST = "127.0.0.1"
 _TOKEN = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 _LENGTH = re.compile(r"[0-9]{1,19}")
@@ -282,6 +283,7 @@ class _ActiveConnection:
     upstream: socket.socket | None = None
     failed: bool = False
     tls_failed: bool = False
+    recording: bool = False
 
 
 @dataclass(frozen=True)
@@ -400,8 +402,9 @@ class _Server(HTTPServer):
                 except OSError:
                     self.handle_error(request, job.address)
                 finally:
-                    with self._lock:
+                    with self._wake_workers:
                         self._active.pop(request)
+                        self._wake_workers.notify_all()
 
     def _discard_pending_locked(self, now: float) -> None:
         while self._pending and self._pending[0].queue_deadline <= now:
@@ -430,6 +433,10 @@ class _Server(HTTPServer):
         if expired:
             _abort_socket(upstream)
 
+    def track_recording(self, request: socket.socket) -> None:
+        with self._lock:
+            self._active[request].recording = True
+
     def service_actions(self) -> None:
         with self._lock:
             now = time.monotonic()
@@ -449,6 +456,14 @@ class _Server(HTTPServer):
         with self._wake_workers:
             self._closing = True
             self._discard_pending_locked(float("inf"))
+            # A client can finish reading before its response fragments and
+            # exchange have reached the project writer. Let those handlers finish.
+            deadline = time.monotonic() + RECORDING_STOP_GRACE
+            while any(active.recording for active in self._active.values()):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._wake_workers.wait(remaining)
             self._abort_active_locked(float("inf"))
             self._wake_workers.notify_all()
         for worker in self._workers:
@@ -562,6 +577,7 @@ class _Handler(BaseHTTPRequestHandler):
                 has_body = self.command != "HEAD" and response.status not in _BODYLESS_STATUS
                 use_chunked = has_body and (response.chunked or response.length is None)
                 response_started = True
+                self.server.track_recording(self.connection)
                 self.send_response_only(response.status)
                 for name, value in response_headers:
                     self.send_header(name, value)

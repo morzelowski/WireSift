@@ -353,6 +353,28 @@ class CaptureSession:
             batch.append(exchange)
         return batch
 
+    def _recorded_http_batch(self, first: BodyChunk | Exchange) -> list[BodyChunk | Exchange]:
+        # Keep fragments and the exchange that finalizes them in the same bounded
+        # transaction. A commit per fragment cannot keep up on slower filesystems.
+        batch = [first]
+        deadline = time.monotonic() + HTTP_BATCH_WAIT
+        for _ in range(HTTP_BATCH_LIMIT - 1):
+            try:
+                event = self._pending.get_nowait()
+            except queue.Empty:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or self._finished.is_set():
+                    break
+                try:
+                    event = self._pending.get(timeout=remaining)
+                except queue.Empty:
+                    break
+            if isinstance(event, RelayConnection) or (isinstance(event, Exchange) and event.capture_token is None):
+                self._deferred = event
+                break
+            batch.append(event)
+        return batch
+
     def _serve_project_read(self, project: Project) -> None:
         reads = self._project_reads
         if reads is None or self._stopping or self._pending.qsize() >= HTTP_BATCH_LIMIT:
@@ -406,8 +428,16 @@ class CaptureSession:
                         exchange = self._pending.get(timeout=0.1)
                     except queue.Empty:
                         continue
-                batch = self._http_batch(exchange) if isinstance(exchange, Exchange) and exchange.capture_token is None else None
-                count = len(batch) if batch is not None else int(not isinstance(exchange, BodyChunk))
+                legacy_batch = self._http_batch(exchange) if isinstance(exchange, Exchange) and exchange.capture_token is None else None
+                recorded_batch = self._recorded_http_batch(exchange) if isinstance(exchange, BodyChunk) or (
+                    isinstance(exchange, Exchange) and exchange.capture_token is not None
+                ) else None
+                if legacy_batch is not None:
+                    count = len(legacy_batch)
+                elif recorded_batch is not None:
+                    count = sum(isinstance(event, Exchange) for event in recorded_batch)
+                else:
+                    count = 1
                 if project is None:
                     with self._lock:
                         self._failed += count
@@ -415,10 +445,10 @@ class CaptureSession:
                 try:
                     if isinstance(exchange, RelayConnection):
                         project.append_relay(exchange)
-                    elif isinstance(exchange, BodyChunk):
-                        project.append_body_chunk(exchange)
+                    elif recorded_batch is not None:
+                        project.append_recorded_http_batch(recorded_batch)
                     else:
-                        project.append_http_batch(batch if batch is not None else (exchange,))
+                        project.append_http_batch(legacy_batch if legacy_batch is not None else (exchange,))
                 except PROJECT_ERRORS:
                     with self._lock:
                         self._failed += count

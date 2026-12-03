@@ -182,6 +182,7 @@ fi
 ln -s /Applications "$work/image/Applications"
 /usr/bin/hdiutil create -quiet -volname 'WireSift HTML' -srcfolder "$work/image" -format UDZO "$artifact"
 /usr/bin/ditto "$app" "$output_dir/$app_name"
+/usr/bin/codesign --verify --deep --strict "$output_dir/$app_name"
 (cd "$output_dir" && shasum -a 256 "$(basename "$artifact")" > macos-html-SHA256SUMS)
 {
     "$python" -VV

@@ -3,7 +3,9 @@
 import queue
 import socket
 import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.client import HTTPConnection, IncompleteRead
 from http.server import BaseHTTPRequestHandler
@@ -11,7 +13,7 @@ from unittest.mock import patch
 
 from tests.http_fixture import NumericHTTPServer
 from wiresift.model import BodyChunk, Exchange
-from wiresift.proxy import HEADER_LIMIT, PREVIEW_LIMIT, Proxy
+from wiresift.proxy import CHUNK_SIZE, HEADER_LIMIT, PREVIEW_LIMIT, Proxy
 
 
 class _OriginHandler(BaseHTTPRequestHandler):
@@ -142,6 +144,39 @@ class ProxyTests(unittest.TestCase):
                              [sum(len(previous.data) for previous in chunks[direction][:index])
                               for index in range(len(chunks[direction]))])
             self.assertEqual(b"".join(chunk.data for chunk in chunks[direction]), body)
+
+    def test_stop_drains_response_forwarding_before_closing_active_socket(self):
+        self.proxy.stop()
+        entered, release = threading.Event(), threading.Event()
+        events = queue.Queue()
+
+        def record(event):
+            if isinstance(event, BodyChunk) and event.direction == "response" and event.offset == 0:
+                entered.set()
+                release.wait(2)
+            events.put_nowait(event)
+
+        recording = Proxy(self.origin_url, record, record_bodies=True)
+        self.addCleanup(recording.stop)
+        self.port = recording.start()
+        body = b"x" * (CHUNK_SIZE * 2)
+        with ThreadPoolExecutor(max_workers=1) as clients:
+            response = clients.submit(self.request, "POST", "/echo", body=body)
+            self.assertTrue(entered.wait(2), "The first response fragment reached the recorder")
+            stopping = threading.Thread(target=recording.stop)
+            stopping.start()
+            try:
+                deadline = time.monotonic() + 2
+                while not recording._server._closing and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(recording._server._closing)
+            finally:
+                release.set()
+            status, _, received = response.result(timeout=3)
+            self.assertEqual((status, received), (200, body))
+            stopping.join(3)
+            self.assertFalse(stopping.is_alive())
+        self.assertTrue(any(isinstance(events.get_nowait(), Exchange) for _ in range(events.qsize())))
 
     def test_dechunks_response_and_retains_bodyless_head(self):
         status, headers, body = self.request("GET", "/chunked")
