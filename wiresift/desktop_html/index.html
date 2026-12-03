@@ -81,7 +81,6 @@
                 <select id="browser-listener" disabled></select>
               </label>
               <button id="browser-open" type="button" data-i18n="browserOpen" disabled>Open browser</button>
-              <button id="browser-ca-acknowledge" type="button" data-i18n="browserCaAcknowledge" hidden disabled>I imported the CA</button>
               <span id="browser-status" class="muted" role="status" hidden></span>
             </div>
           </div>
@@ -103,6 +102,25 @@
         </div>
         <p id="capture-error" role="alert" hidden></p>
       </div>
+      <section id="browser-ca-setup" class="browser-ca-setup surface" aria-labelledby="browser-ca-setup-title" tabindex="0" hidden>
+        <header class="panel-header"><h2 id="browser-ca-setup-title" data-i18n="browserCaSetupTitle">Finish browser HTTPS setup</h2></header>
+        <div class="browser-ca-setup-content">
+          <p data-i18n="browserCaSetupIntro">The browser opened its certificate settings. Import this public CA certificate into this browser profile to inspect HTTPS requests.</p>
+          <p data-i18n="browserCaImportSteps">In Chromium, choose Installed by you → Trusted certificates → Import. The trust applies to this browser profile.</p>
+          <div class="browser-ca-setup-values">
+            <label for="browser-ca-path"><span data-i18n="browserCaPublicFile">Public CA certificate file</span>
+              <input id="browser-ca-path" type="text" dir="ltr" readonly spellcheck="false" aria-describedby="browser-ca-copy-hint">
+            </label>
+            <label for="browser-ca-fingerprint"><span data-i18n="browserCaFingerprint">SHA-256 fingerprint</span>
+              <input id="browser-ca-fingerprint" type="text" dir="ltr" readonly spellcheck="false" aria-describedby="browser-ca-copy-hint">
+            </label>
+          </div>
+          <p id="browser-ca-copy-hint" class="muted" data-i18n="browserCaCopyHint">Select a value and press Ctrl+C (⌘C on macOS) to copy it.</p>
+          <p data-i18n="browserCaUnverified">Confirm only after importing. This records your confirmation; it does not verify browser trust. Visit an HTTPS page and check HTTP history.</p>
+          <p id="browser-ca-error" class="browser-ca-error" role="alert" hidden></p>
+          <button id="browser-ca-acknowledge" type="button" data-i18n="browserCaAcknowledge" disabled>I imported this CA</button>
+        </div>
+      </section>
     </header>
     <section id="traffic-statistics-panel" class="traffic-statistics-panel" aria-labelledby="workspace-title" hidden>
       <form id="traffic-statistics-form" class="surface traffic-statistics-tools">

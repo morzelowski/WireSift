@@ -334,8 +334,21 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accen
 .browser-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 7px; min-width: 0; }
 .browser-controls select { max-inline-size: min(42vw, 16rem); }
 #browser-status { font-size: 11px; }
-#browser-status[data-state="setup"] { flex-basis: 100%; max-inline-size: 68rem; line-height: 1.4; overflow-wrap: anywhere; }
 #browser-status[data-state="error"] { color: var(--danger); }
+.subbar .browser-ca-setup {
+  border-color: var(--accent);
+  max-block-size: min(36vh, 270px);
+  min-width: 0;
+  overflow: auto;
+}
+.browser-ca-setup-content { display: grid; gap: 8px; padding: 10px 12px 12px; }
+.browser-ca-setup-content p { margin: 0; color: var(--text); font-size: 12px; line-height: 1.45; }
+.browser-ca-setup-content p.muted { color: var(--muted); }
+.browser-ca-setup-content .browser-ca-error { color: var(--danger); }
+.browser-ca-setup-values { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 8px 12px; }
+.browser-ca-setup-values label { display: grid; gap: 4px; min-width: 0; font-size: 11px; font-weight: 650; }
+.browser-ca-setup-values input { width: 100%; min-width: 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; user-select: text; }
+.browser-ca-setup-content > button { justify-self: start; }
 #proxy-settings-toggle[aria-expanded="true"] { background: var(--selected); }
 .proxy-settings-panel {
   display: grid;
@@ -1481,6 +1494,7 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accen
 }
 
 @media (max-width: 575px) {
+  .browser-ca-setup-values { grid-template-columns: minmax(0, 1fr); }
   .top { flex-wrap: wrap; }
   .toolbar { flex-wrap: wrap; }
   .scope-editor fieldset { grid-template-columns: repeat(2, minmax(0, 1fr)); }
