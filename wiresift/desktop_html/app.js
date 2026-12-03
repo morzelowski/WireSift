@@ -6380,7 +6380,8 @@
     $("activity-capture-counts").hidden = !capture.snapshot;
     $("activity-capture-counts").textContent = captureCounts(capture.snapshot);
     const warning = $("activity-capture-warning");
-    const warnKey = capture.error || (capture.snapshot?.writerFailed ? "captureWriterFailed" : "");
+    const warnKey = capture.error || (capture.snapshot?.writerFailed ? "captureWriterFailed" : "")
+      || (capture.snapshot?.diagnosticDrops ? "captureDiagnosticDropsWarning" : "");
     warning.hidden = !warnKey;
     warning.textContent = warnKey ? tr(warnKey) : "";
     const previous = activity.lastImport;
@@ -7319,9 +7320,13 @@
   }
 
   function captureCounts(snapshot) {
-    return !snapshot ? "" : tr("captureCounts", {
+    if (!snapshot) return "";
+    const counts = tr("captureCounts", {
       saved: humanNumber(snapshot.saved), skipped: humanNumber(snapshot.skipped), failed: humanNumber(snapshot.failed),
     });
+    return snapshot.diagnosticDrops > 0 ? `${counts} · ${tr("captureDiagnosticDrops", {
+      count: humanNumber(snapshot.diagnosticDrops),
+    })}` : counts;
   }
 
   function browserListenerAddresses() {
@@ -7447,6 +7452,7 @@
     $("capture-counts").hidden = !snapshot;
     $("capture-counts").textContent = captureCounts(snapshot);
     const warning = (listenerFieldErrors.has(error) ? "" : error) || (snapshot?.writerFailed ? "captureWriterFailed" : "")
+      || (snapshot?.diagnosticDrops ? "captureDiagnosticDropsWarning" : "")
       || (inSettings ? "" : listenerSettings.error);
     $("capture-feedback").hidden = !inProxy || activity.open || projectSearch.open || comparisonInput.open || variants.open || trafficStatistics.open
       || !(capture.pending || capture.uncertain || snapshot || warning);
@@ -7680,7 +7686,8 @@
     } else if (snapshot.state !== "stopped" || Object.hasOwn(snapshot, "addresses")) {
       return false;
     }
-    return [snapshot.saved, snapshot.skipped, snapshot.failed].every(value => Number.isSafeInteger(value) && value >= 0);
+    return [snapshot.saved, snapshot.skipped, snapshot.failed, snapshot.diagnosticDrops]
+      .every(value => Number.isSafeInteger(value) && value >= 0);
   }
 
   function acceptCaptureReply(result, action) {

@@ -17,7 +17,8 @@ function section(start, end) {
 }
 
 assert.match(html, /id="activity-project"/);
-const stages = ["request_head", "request_rejected", "origin_connect", "upstream_auth", "origin_tls", "client_tls", "request_body_read",
+const stages = ["request_head", "request_rejected", "origin_connect", "dns_resolution", "upstream_connect",
+  "upstream_request_write", "upstream_response_head", "upstream_auth", "origin_tls", "client_tls", "request_body_read",
   "origin_request_write", "origin_response_head", "client_response_write", "origin_response_body_read",
   "client_response_body_write", "response_body_write", "response_shutdown", "listener", "listener_bind",
   "tunnel", "capture_lifecycle"];
@@ -26,10 +27,14 @@ const reasons = ["connection_reset", "client_disconnected", "broken_pipe", "time
   "http_431", "http_501", "http_502", "http_503", "http_504", "http_505", "http_error",
   "tls_error", "sni_mismatch", "cancelled", "buffer_overflow", "worker_panic", "connection_refused",
   "header_too_large", "unsupported_http_version", "unsupported_transfer_encoding", "unsupported_upgrade",
-  "unsupported_expectation", "address_in_use", "address_unavailable", "permission_denied", "bind_failed"];
+  "unsupported_expectation", "address_in_use", "address_unavailable", "permission_denied", "bind_failed",
+  "dns_lookup_failed", "dns_worker_unavailable", "no_addresses", "destination_rejected", "upstream_rejected",
+  "invalid_server_name", "ca_issue_failed", "certificate_missing", "certificate_unknown_issuer",
+  "certificate_expired", "certificate_name_mismatch", "certificate_revoked", "certificate_invalid"];
 for (const locale of ["en", "pl", "de", "fr", "pt-BR"]) {
   for (const key of ["activityForProject", "activityOpenProject", "activityFailureCode",
     "activityFailureStage", "activityFailureHost", "activityFailureReason",
+    "captureDiagnosticDrops", "captureDiagnosticDropsWarning",
     "diag_event_diagnostic_details_dropped", "diag_detail_diagnostic_details_dropped",
     ...stages.map(value => `diag_stage_${value}`), ...reasons.map(value => `diag_reason_${value}`)]) {
     assert.ok(localeContext.window.wiresiftLocales[locale][key], `${locale}.${key}`);
@@ -44,6 +49,7 @@ const detailPanel = { children: [], replaceChildren(...children) { this.children
 const context = {
   state, activity, projectGeneration: 1,
   activityEvents: new Map([["proxy_network_failed", "proxy/warning"],
+    ["tls_verification_failed", "tls/warning"],
     ["diagnostic_details_dropped", "capture/warning"]]),
   activityModules: { proxy: "activityModuleCapture" },
   activitySeverities: { warning: "activitySeverityWarning" },
@@ -63,6 +69,18 @@ vm.runInNewContext([
   "globalThis.hooks = { usableActivityEvent, activityDetailLabel, renderActivityDetails, loadActivity };",
 ].join("\n"), context);
 
+const captureContext = {
+  capture: { snapshot: null },
+  humanNumber: value => String(value),
+  tr: (key, tokens = {}) => (localeContext.window.wiresiftLocales.en[key] ?? "")
+    .replace(/\{(\w+)\}/g, (_, name) => String(tokens[name] ?? "")),
+};
+vm.runInNewContext([
+  section("  function captureCounts(", "  function browserListenerAddresses("),
+  section("  function usableCapture(", "  function acceptCaptureReply("),
+  "globalThis.captureHooks = { captureCounts, usableCapture };",
+].join("\n"), captureContext);
+
 const event = host => ({
   timeUtc: "2026-12-03T17:00:00.000Z", event: "proxy_network_failed", module: "proxy",
   severity: "warning", session: null, count: "1",
@@ -70,6 +88,12 @@ const event = host => ({
 });
 
 async function main() {
+  const stopped = { state: "stopped", address: "", saved: 0, skipped: 0, failed: 2,
+    writerFailed: false, diagnosticDrops: 3 };
+  assert.equal(captureContext.captureHooks.usableCapture(stopped), true);
+  assert.equal(captureContext.captureHooks.usableCapture({ ...stopped, diagnosticDrops: -1 }), false);
+  assert.equal(captureContext.captureHooks.captureCounts(stopped),
+    "Saved 0 · Skipped 0 · Failed 2 · Diagnostics not saved 3");
   assert.equal(context.hooks.usableActivityEvent(event("example.com")), true);
   assert.equal(context.hooks.usableActivityEvent({
     timeUtc: "2026-12-03T17:00:00.000Z", event: "diagnostic_details_dropped", module: "capture",
@@ -95,6 +119,22 @@ async function main() {
     "Send response body (response_body_write)");
   assert.equal(fields.find(field => field.name === "Observed reason").value,
     "Client disconnected (client_disconnected)");
+  activity.events = [{ ...event("example.com"), key: "client", detail: {
+    code: "proxy_network_failed", stage: "client_tls", host: "example.com", reason: "ca_issue_failed",
+  } }];
+  activity.selected = "client";
+  context.hooks.renderActivityDetails();
+  assert.equal(detailPanel.children[0].text, "Could not issue the local TLS certificate");
+  assert.equal(detailPanel.children[1].text, "example.com · TLS with client");
+  activity.events = [{ ...event("example.com"), key: "origin", event: "tls_verification_failed",
+    module: "tls", detail: {
+      code: "tls_verification_failed", stage: "origin_tls", host: "example.com",
+      reason: "certificate_unknown_issuer",
+    } }];
+  activity.selected = "origin";
+  context.hooks.renderActivityDetails();
+  assert.equal(detailPanel.children[0].text, "Certificate issuer is not trusted");
+  assert.equal(detailPanel.children[1].text, "example.com · TLS with destination");
   activity.events = [];
   activity.selected = null;
 
