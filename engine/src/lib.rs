@@ -350,11 +350,6 @@ impl Counters {
         self.push_detail(detail);
     }
 
-    fn tls_failure(&self, detail: FailureDetail) {
-        self.tls_failed.fetch_add(1, Relaxed);
-        self.push_detail(detail);
-    }
-
     pub(crate) fn drain_failure_details(&self, limit: usize) -> (Vec<FailureDetail>, u64) {
         let mut details = self
             .failure_details
@@ -469,20 +464,25 @@ impl Routing {
             Option<String>,
             BufReader<TcpStream>,
         ),
-        u16,
+        ForwardError,
     > {
         if let Self::Desktop { route, .. } = self {
             let (scheme, authority, path) = absolute_target(&request.target)?;
             if !scheme.eq_ignore_ascii_case("http") {
-                return Err(if scheme.eq_ignore_ascii_case("https") {
-                    405
-                } else {
-                    400
-                });
+                return Err(ForwardError::from(
+                    if scheme.eq_ignore_ascii_case("https") {
+                        405
+                    } else {
+                        400
+                    },
+                ));
             }
             let endpoint =
                 public_web::Endpoint::for_request(authority, request_host(request)?, 80, false)?;
-            let (address, upstream, proxied) = route.connect_http(&endpoint, listener).await?;
+            let (address, upstream, proxied) = route
+                .connect_http(&endpoint, listener)
+                .await
+                .map_err(ForwardError::route)?;
             let origin = Origin {
                 scheme: "http",
                 host: endpoint.host(),
@@ -501,13 +501,34 @@ impl Routing {
                 (Cow::Owned(origin), target)
             }
         };
+        let host = origin.host.clone();
         let upstream = timeout(
             IDLE_TIMEOUT,
-            TcpStream::connect(origin.address.ok_or(502u16)?),
+            TcpStream::connect(
+                origin
+                    .address
+                    .ok_or_else(|| ForwardError::status(502, "origin_connect", &host))?,
+            ),
         )
         .await
-        .map_err(|_| 504u16)?
-        .map_err(|_| 502u16)?;
+        .map_err(|_| {
+            ForwardError::new(
+                "proxy_network_failed",
+                504,
+                "origin_connect",
+                "timeout",
+                &host,
+            )
+        })?
+        .map_err(|error| {
+            ForwardError::new(
+                "proxy_network_failed",
+                502,
+                "origin_connect",
+                io_reason(error.kind()),
+                &host,
+            )
+        })?;
         Ok((origin, target, None, BufReader::new(upstream)))
     }
 }
@@ -827,10 +848,8 @@ async fn handle(
     let mut response_started = false;
     let request_host = request_host(&request).unwrap_or_default().to_owned();
     let result = timeout_at(deadline, async {
-        let (origin, target, wire_target, upstream) = routing
-            .connect_http(&request, listener_endpoint)
-            .await
-            .map_err(|status| ForwardError::status(status, "origin_connect", &request_host))?;
+        let (origin, target, wire_target, upstream) =
+            routing.connect_http(&request, listener_endpoint).await?;
         request.target = target;
         if let Some(tls) = &origin.tls {
             // Fixed HTTPS origins dial directly, so their reader is still empty.
@@ -851,23 +870,29 @@ async fn handle(
                     )
                     .await
                 }
-                Ok(Err(_)) => {
-                    counters.tls_failed.fetch_add(1, Relaxed);
-                    Err(ForwardError {
-                        code: "tls_verification_failed",
-                        status: 502,
-                        stage: "origin_tls",
-                        reason: "tls_error",
-                        host: origin.host.clone(),
-                    })
+                Ok(Err(error)) => {
+                    let (code, status, reason) = classify_origin_tls(Some(&error));
+                    if code == "tls_verification_failed" {
+                        counters.tls_failed.fetch_add(1, Relaxed);
+                    }
+                    Err(ForwardError::new(
+                        code,
+                        status,
+                        "origin_tls",
+                        reason,
+                        &origin.host,
+                    ))
                 }
-                Err(_) => Err(ForwardError {
-                    code: "tls_verification_failed",
-                    status: 504,
-                    stage: "origin_tls",
-                    reason: "timeout",
-                    host: origin.host.clone(),
-                }),
+                Err(_) => {
+                    let (code, status, reason) = classify_origin_tls(None);
+                    Err(ForwardError::new(
+                        code,
+                        status,
+                        "origin_tls",
+                        reason,
+                        &origin.host,
+                    ))
+                }
             }
         } else {
             let mut upstream = upstream;
@@ -981,16 +1006,16 @@ async fn handle_inspected_connect<R, W>(
     let host = endpoint.host();
     let (address, upstream) = match route.connect(endpoint, listener).await {
         Ok(connected) => connected,
-        Err(status) => {
+        Err(error) => {
             return reject_detail(
                 writer,
                 counters,
-                status,
+                error.status,
                 FailureDetail::new(
                     "proxy_network_failed",
-                    "origin_connect",
-                    Some(&host),
-                    status_reason(status),
+                    error.stage,
+                    error.host.as_deref().or(Some(host.as_str())),
+                    error.reason,
                 ),
             )
             .await;
@@ -1004,10 +1029,10 @@ async fn handle_inspected_connect<R, W>(
                 counters,
                 502,
                 FailureDetail::new(
-                    "tls_verification_failed",
+                    "proxy_network_failed",
                     "origin_tls",
                     Some(&host),
-                    "tls_error",
+                    "invalid_server_name",
                 ),
             )
             .await;
@@ -1015,32 +1040,26 @@ async fn handle_inspected_connect<R, W>(
     };
     let (upstream, metadata) = match timeout(IDLE_TIMEOUT, client.connect(upstream)).await {
         Ok(Ok(connected)) => connected,
-        Ok(Err(_)) => {
-            counters.tls_failed.fetch_add(1, Relaxed);
+        Ok(Err(error)) => {
+            let (code, status, reason) = classify_origin_tls(Some(&error));
+            if code == "tls_verification_failed" {
+                counters.tls_failed.fetch_add(1, Relaxed);
+            }
             return reject_detail(
                 writer,
                 counters,
-                502,
-                FailureDetail::new(
-                    "tls_verification_failed",
-                    "origin_tls",
-                    Some(&host),
-                    "tls_error",
-                ),
+                status,
+                FailureDetail::new(code, "origin_tls", Some(&host), reason),
             )
             .await;
         }
         Err(_) => {
+            let (code, status, reason) = classify_origin_tls(None);
             return reject_detail(
                 writer,
                 counters,
-                504,
-                FailureDetail::new(
-                    "tls_verification_failed",
-                    "origin_tls",
-                    Some(&host),
-                    "timeout",
-                ),
+                status,
+                FailureDetail::new(code, "origin_tls", Some(&host), reason),
             )
             .await;
         }
@@ -1052,12 +1071,7 @@ async fn handle_inspected_connect<R, W>(
                 writer,
                 counters,
                 502,
-                FailureDetail::new(
-                    "tls_verification_failed",
-                    "client_tls",
-                    Some(&host),
-                    "tls_error",
-                ),
+                client_tls_detail(&host, "ca_issue_failed"),
             )
             .await;
         }
@@ -1085,21 +1099,16 @@ async fn handle_inspected_connect<R, W>(
             return;
         }
         Ok(Err(error)) => {
-            counters.tls_failure(FailureDetail::new(
-                "tls_verification_failed",
-                "client_tls",
-                Some(&host),
-                io_reason(error.kind()),
-            ));
+            let reason = if error.kind() == io::ErrorKind::Other {
+                "tls_error"
+            } else {
+                io_reason(error.kind())
+            };
+            counters.failure(client_tls_detail(&host, reason));
             return;
         }
         Err(_) => {
-            counters.tls_failure(FailureDetail::new(
-                "tls_verification_failed",
-                "client_tls",
-                Some(&host),
-                "timeout",
-            ));
+            counters.failure(client_tls_detail(&host, "timeout"));
             return;
         }
     };
@@ -1109,12 +1118,7 @@ async fn handle_inspected_connect<R, W>(
         .server_name()
         .is_some_and(|sni| !sni.eq_ignore_ascii_case(&host))
     {
-        counters.tls_failure(FailureDetail::new(
-            "tls_verification_failed",
-            "client_tls",
-            Some(&host),
-            "sni_mismatch",
-        ));
+        counters.failure(client_tls_detail(&host, "sni_mismatch"));
         return;
     }
     let (client_read, mut client_write) = split(client_tls);
@@ -1258,18 +1262,19 @@ async fn handle_connect<R, W>(
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
+    let endpoint_host = endpoint.host();
     let upstream = match route.connect(endpoint, listener).await {
         Ok((_, stream)) => stream,
-        Err(status) => {
+        Err(error) => {
             return reject_detail(
                 &mut writer,
                 counters,
-                status,
+                error.status,
                 FailureDetail::new(
                     "proxy_network_failed",
-                    "origin_connect",
-                    Some(&endpoint.host()),
-                    status_reason(status),
+                    error.stage,
+                    error.host.as_deref().or(Some(endpoint_host.as_str())),
+                    error.reason,
                 ),
             )
             .await;
@@ -1306,6 +1311,32 @@ struct ForwardError {
 }
 
 impl ForwardError {
+    fn new(
+        code: &'static str,
+        status: u16,
+        stage: &'static str,
+        reason: &'static str,
+        host: &str,
+    ) -> Self {
+        Self {
+            code,
+            status,
+            stage,
+            reason,
+            host: host.to_owned(),
+        }
+    }
+
+    fn route(error: public_web::RouteFailure) -> Self {
+        Self {
+            code: "proxy_network_failed",
+            status: error.status,
+            stage: error.stage,
+            reason: error.reason,
+            host: error.host.unwrap_or_default(),
+        }
+    }
+
     fn status(status: u16, stage: &'static str, host: &str) -> Self {
         Self {
             code: "proxy_network_failed",
@@ -1328,6 +1359,12 @@ impl ForwardError {
 
     fn detail(&self) -> FailureDetail {
         FailureDetail::new(self.code, self.stage, Some(&self.host), self.reason)
+    }
+}
+
+impl From<u16> for ForwardError {
+    fn from(status: u16) -> Self {
+        Self::status(status, "request_head", "")
     }
 }
 
@@ -1676,6 +1713,28 @@ fn io_reason(kind: io::ErrorKind) -> &'static str {
     }
 }
 
+fn classify_origin_tls(error: Option<&io::Error>) -> (&'static str, u16, &'static str) {
+    match error {
+        None => ("proxy_network_failed", 504, "timeout"),
+        Some(error) => match tls::origin_certificate_failure(error) {
+            Some(reason) => ("tls_verification_failed", 502, reason),
+            None => (
+                "proxy_network_failed",
+                502,
+                if error.kind() == io::ErrorKind::Other {
+                    "tls_error"
+                } else {
+                    io_reason(error.kind())
+                },
+            ),
+        },
+    }
+}
+
+fn client_tls_detail(host: &str, reason: &'static str) -> FailureDetail {
+    FailureDetail::new("proxy_network_failed", "client_tls", Some(host), reason)
+}
+
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
@@ -1709,6 +1768,23 @@ fn checked_epoch_nanos(time: SystemTime) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tls_timeouts_and_local_client_setup_are_network_failures() {
+        assert_eq!(
+            classify_origin_tls(None),
+            ("proxy_network_failed", 504, "timeout")
+        );
+        let local_setup = client_tls_detail("example.test", "ca_issue_failed");
+        assert_eq!(
+            (local_setup.code, local_setup.stage, local_setup.reason),
+            ("proxy_network_failed", "client_tls", "ca_issue_failed")
+        );
+        assert_eq!(
+            client_tls_detail("example.test", "timeout").code,
+            "proxy_network_failed"
+        );
+    }
 
     #[test]
     fn failure_details_are_bounded_and_exclude_request_paths() {

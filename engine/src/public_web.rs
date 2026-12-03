@@ -11,12 +11,42 @@ use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
-use crate::{IDLE_TIMEOUT, http, upstream_status};
+use crate::{IDLE_TIMEOUT, http, io_reason, status_reason, upstream_status};
 
 const DNS_WORKERS: usize = 8;
 const ADDRESS_LIMIT: usize = 32;
 const CONNECT_ATTEMPT: Duration = Duration::from_secs(2);
 static DNS_PERMITS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+#[derive(Debug)]
+pub(crate) struct RouteFailure {
+    pub status: u16,
+    pub stage: &'static str,
+    pub reason: &'static str,
+    pub host: Option<String>,
+}
+
+impl RouteFailure {
+    fn new(status: u16, stage: &'static str, reason: &'static str, host: &str) -> Self {
+        Self {
+            status,
+            stage,
+            reason,
+            host: Some(host.to_owned()),
+        }
+    }
+}
+
+impl From<u16> for RouteFailure {
+    fn from(status: u16) -> Self {
+        Self {
+            status,
+            stage: "origin_connect",
+            reason: status_reason(status),
+            host: None,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum DnsPreference {
@@ -136,7 +166,7 @@ impl Route {
         &self,
         endpoint: &Endpoint,
         listener: SocketAddr,
-    ) -> Result<(SocketAddr, BufReader<TcpStream>), u16> {
+    ) -> Result<(SocketAddr, BufReader<TcpStream>), RouteFailure> {
         let (address, stream, _) = self.connect_selected(endpoint, listener, false).await?;
         Ok((address.ok_or(502u16)?, stream))
     }
@@ -145,7 +175,7 @@ impl Route {
         &self,
         endpoint: &Endpoint,
         listener: SocketAddr,
-    ) -> Result<(Option<SocketAddr>, BufReader<TcpStream>, bool), u16> {
+    ) -> Result<(Option<SocketAddr>, BufReader<TcpStream>, bool), RouteFailure> {
         self.connect_selected(endpoint, listener, true).await
     }
 
@@ -165,9 +195,15 @@ impl Route {
         endpoint: &Endpoint,
         listener: SocketAddr,
         proxy_http: bool,
-    ) -> Result<(Option<SocketAddr>, BufReader<TcpStream>, bool), u16> {
+    ) -> Result<(Option<SocketAddr>, BufReader<TcpStream>, bool), RouteFailure> {
+        let gateway = self.gateway_for(endpoint);
+        let connect_stage = if gateway.is_some() {
+            "upstream_connect"
+        } else {
+            "origin_connect"
+        };
         timeout(IDLE_TIMEOUT, async {
-            if let Some(gateway) = self.gateway_for(endpoint) {
+            if let Some(gateway) = gateway {
                 let gateways = self
                     .resolve(gateway, move |address| {
                         is_connectable_address(address) && !is_listener(address, listener)
@@ -182,15 +218,29 @@ impl Route {
                             || is_listener(destination, listener)
                             || gateways.contains(&destination)
                         {
-                            return Err(403);
+                            return Err(RouteFailure::new(
+                                403,
+                                "upstream_connect",
+                                "destination_rejected",
+                                &endpoint.host(),
+                            ));
                         }
                     }
                     if matches!(&endpoint.host, Host::Dns(name) if name == "localhost")
                         && endpoint.port == listener.port()
                     {
-                        return Err(403);
+                        return Err(RouteFailure::new(
+                            403,
+                            "upstream_connect",
+                            "destination_rejected",
+                            &endpoint.host(),
+                        ));
                     }
-                    return Ok((None, BufReader::new(dial(&gateways).await?), true));
+                    return Ok((
+                        None,
+                        BufReader::new(dial(&gateways, "upstream_connect", &gateway.host()).await?),
+                        true,
+                    ));
                 }
                 let destinations = self
                     .resolve(endpoint, move |address| {
@@ -201,9 +251,15 @@ impl Route {
                     .iter()
                     .any(|destination| gateways.contains(destination))
                 {
-                    return Err(403);
+                    return Err(RouteFailure::new(
+                        403,
+                        "upstream_connect",
+                        "destination_rejected",
+                        &endpoint.host(),
+                    ));
                 }
-                let (address, stream) = connect_via_gateway(&gateways, &destinations).await?;
+                let (address, stream) =
+                    connect_via_gateway(&gateways, &destinations, &gateway.host()).await?;
                 return Ok((Some(address), stream, false));
             }
             let destinations = self
@@ -211,45 +267,91 @@ impl Route {
                     is_connectable_address(address) && !is_listener(address, listener)
                 })
                 .await?;
-            let stream = dial(&destinations).await?;
-            let destination = stream.peer_addr().map_err(|_| 502u16)?;
+            let stream = dial(&destinations, "origin_connect", &endpoint.host()).await?;
+            let destination = stream.peer_addr().map_err(|error| {
+                RouteFailure::new(
+                    502,
+                    "origin_connect",
+                    io_reason(error.kind()),
+                    &endpoint.host(),
+                )
+            })?;
             Ok((Some(destination), BufReader::new(stream), false))
         })
         .await
-        .map_err(|_| 504u16)?
+        .map_err(|_| RouteFailure::new(504, connect_stage, "timeout", &endpoint.host()))?
     }
 
     async fn resolve(
         &self,
         endpoint: &Endpoint,
         allowed: impl Fn(SocketAddr) -> bool + Send + 'static,
-    ) -> Result<Vec<SocketAddr>, u16> {
+    ) -> Result<Vec<SocketAddr>, RouteFailure> {
         let mut addresses = match &endpoint.host {
             Host::Ip(address) => {
-                checked_addresses([SocketAddr::new(*address, endpoint.port)], allowed)?
+                checked_addresses([SocketAddr::new(*address, endpoint.port)], allowed).map_err(
+                    |status| {
+                        RouteFailure::new(
+                            status,
+                            "origin_connect",
+                            "destination_rejected",
+                            &endpoint.host(),
+                        )
+                    },
+                )?
             }
             Host::Dns(name) => {
                 if let Some(address) = self.dns_overrides.get(name) {
-                    checked_addresses([SocketAddr::new(*address, endpoint.port)], allowed)?
+                    checked_addresses([SocketAddr::new(*address, endpoint.port)], allowed).map_err(
+                        |status| {
+                            RouteFailure::new(
+                                status,
+                                "dns_resolution",
+                                "destination_rejected",
+                                name,
+                            )
+                        },
+                    )?
                 } else {
                     let permit = DNS_PERMITS
                         .get_or_init(|| Arc::new(Semaphore::new(DNS_WORKERS)))
                         .clone()
                         .acquire_owned()
                         .await
-                        .map_err(|_| 502u16)?;
+                        .map_err(|_| {
+                            RouteFailure::new(502, "dns_resolution", "dns_worker_unavailable", name)
+                        })?;
                     let name = name.clone();
+                    let join_host = name.clone();
                     let port = endpoint.port;
                     // Keep the permit until the system resolver finishes, even after cancellation.
                     tokio::task::spawn_blocking(move || {
                         let _permit = permit;
-                        let answers = (name.as_str(), port)
-                            .to_socket_addrs()
-                            .map_err(|_| 502u16)?;
-                        checked_addresses(answers, allowed)
+                        let answers = (name.as_str(), port).to_socket_addrs().map_err(|_| {
+                            RouteFailure::new(502, "dns_resolution", "dns_lookup_failed", &name)
+                        })?;
+                        checked_addresses(answers, allowed).map_err(|status| {
+                            RouteFailure::new(
+                                status,
+                                "dns_resolution",
+                                if status == 403 {
+                                    "destination_rejected"
+                                } else {
+                                    "no_addresses"
+                                },
+                                &name,
+                            )
+                        })
                     })
                     .await
-                    .map_err(|_| 502u16)??
+                    .map_err(|_| {
+                        RouteFailure::new(
+                            502,
+                            "dns_resolution",
+                            "dns_worker_unavailable",
+                            &join_host,
+                        )
+                    })??
                 }
             }
         };
@@ -317,38 +419,88 @@ fn pattern_matches(pattern: &str, host: &str) -> bool {
     pattern[part..].iter().all(|byte| *byte == b'*')
 }
 
-async fn dial(addresses: &[SocketAddr]) -> Result<TcpStream, u16> {
+async fn dial(
+    addresses: &[SocketAddr],
+    stage: &'static str,
+    host: &str,
+) -> Result<TcpStream, RouteFailure> {
     let mut timed_out = false;
+    let mut last_reason = "io_error";
     for &address in addresses {
         match timeout(CONNECT_ATTEMPT, TcpStream::connect(address)).await {
             Ok(Ok(stream)) => return Ok(stream),
-            Ok(Err(_)) => continue,
+            Ok(Err(error)) => last_reason = io_reason(error.kind()),
             Err(_) => timed_out = true,
         }
     }
-    Err(if timed_out { 504 } else { 502 })
+    Err(RouteFailure::new(
+        if timed_out { 504 } else { 502 },
+        stage,
+        if timed_out { "timeout" } else { last_reason },
+        host,
+    ))
 }
 
 async fn connect_via_gateway(
     gateways: &[SocketAddr],
     destinations: &[SocketAddr],
-) -> Result<(SocketAddr, BufReader<TcpStream>), u16> {
-    let mut failure = 502;
+    gateway_host: &str,
+) -> Result<(SocketAddr, BufReader<TcpStream>), RouteFailure> {
+    let mut failure = RouteFailure::new(502, "upstream_connect", "http_502", gateway_host);
     for &destination in destinations {
-        let mut gateway = BufReader::new(dial(gateways).await?);
+        let mut gateway = BufReader::new(dial(gateways, "upstream_connect", gateway_host).await?);
         let request = format!("CONNECT {destination} HTTP/1.1\r\nHost: {destination}\r\n\r\n");
         http::write_all(&mut gateway, request.as_bytes(), IDLE_TIMEOUT)
             .await
-            .map_err(|error| upstream_status(&error))?;
+            .map_err(|error| {
+                RouteFailure::new(
+                    upstream_status(&error),
+                    "upstream_request_write",
+                    error.reason_code(),
+                    gateway_host,
+                )
+            })?;
         let response = http::read_response(&mut gateway, "CONNECT", IDLE_TIMEOUT)
             .await
-            .map_err(|error| upstream_status(&error))?;
+            .map_err(|error| {
+                RouteFailure::new(
+                    upstream_status(&error),
+                    "upstream_response_head",
+                    error.reason_code(),
+                    gateway_host,
+                )
+            })?;
         match response.status {
             200..=299 => return Ok((destination, gateway)),
-            403 => return Err(403),
-            code @ (502 | 504) => failure = code,
+            403 => {
+                return Err(RouteFailure::new(
+                    403,
+                    "upstream_connect",
+                    "http_403",
+                    gateway_host,
+                ));
+            }
+            407 => {
+                return Err(RouteFailure::new(
+                    502,
+                    "upstream_auth",
+                    "http_407",
+                    gateway_host,
+                ));
+            }
+            code @ (502 | 504) => {
+                failure =
+                    RouteFailure::new(code, "upstream_connect", status_reason(code), gateway_host)
+            }
             // In particular, do not forward an authentication challenge from the gateway.
-            _ => return Err(502),
+            _ => {
+                return Err(RouteFailure::new(
+                    502,
+                    "upstream_connect",
+                    "upstream_rejected",
+                    gateway_host,
+                ));
+            }
         }
     }
     Err(failure)
@@ -548,6 +700,85 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn route_failures_identify_dns_policy_and_refused_origin() {
+        use tokio::net::TcpListener;
+
+        let route = Route::new(
+            None,
+            "system",
+            &[("example.test".into(), "127.0.0.1".into())],
+            &[],
+        )
+        .unwrap();
+        let endpoint = Endpoint::gateway("example.test", 8081).unwrap();
+        let denied = route.resolve(&endpoint, |_| false).await.unwrap_err();
+        assert_eq!(
+            (
+                denied.status,
+                denied.stage,
+                denied.reason,
+                denied.host.as_deref()
+            ),
+            (
+                403,
+                "dns_resolution",
+                "destination_rejected",
+                Some("example.test")
+            )
+        );
+
+        let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = reserved.local_addr().unwrap().port();
+        drop(reserved);
+        let endpoint = Endpoint::gateway("127.0.0.1", port).unwrap();
+        let refused = route
+            .connect(&endpoint, socket("127.0.0.1:0"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (refused.status, refused.stage, refused.reason),
+            (502, "origin_connect", "connection_refused")
+        );
+    }
+
+    #[tokio::test]
+    async fn upstream_auth_failure_keeps_gateway_identity_and_status() {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let gateway = tokio::spawn(async move {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut client);
+            let _ = http::read_request(&mut reader, IDLE_TIMEOUT).await.unwrap();
+            drop(reader);
+            client
+                .write_all(
+                    b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+        let route = Route::new(Some(("127.0.0.1", port)), "system", &[], &[]).unwrap();
+        let endpoint = Endpoint::gateway("127.0.0.1", 18443).unwrap();
+        let error = route
+            .connect(&endpoint, socket("127.0.0.1:0"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (
+                error.status,
+                error.stage,
+                error.reason,
+                error.host.as_deref()
+            ),
+            (502, "upstream_auth", "http_407", Some("127.0.0.1"))
+        );
+        gateway.await.unwrap();
+    }
 
     fn socket(address: &str) -> SocketAddr {
         address.parse().unwrap()
@@ -837,7 +1068,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             route.connect_http(&numeric, listener).await,
-            Err(403)
+            Err(RouteFailure { status: 403, .. })
         ));
         let remote_only = Endpoint::gateway("remote-only.invalid", 80).unwrap();
         let route = Route::new(
@@ -849,7 +1080,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             route.connect_http(&remote_only, listener).await,
-            Err(403)
+            Err(RouteFailure { status: 403, .. })
         ));
     }
 
@@ -886,9 +1117,10 @@ mod tests {
                 incoming.write_all(response).await.unwrap();
             }
         });
-        let (destination, mut received) = connect_via_gateway(&[gateway], &[ipv4, ipv6])
-            .await
-            .unwrap();
+        let (destination, mut received) =
+            connect_via_gateway(&[gateway], &[ipv4, ipv6], "gateway.test")
+                .await
+                .unwrap();
         assert_eq!(destination, ipv6);
         let mut content = Vec::new();
         received.read_to_end(&mut content).await.unwrap();

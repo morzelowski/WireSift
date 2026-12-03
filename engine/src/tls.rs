@@ -15,7 +15,8 @@ use tokio_rustls::rustls::pki_types::{
     CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName,
 };
 use tokio_rustls::rustls::{
-    CipherSuite, ClientConfig, NoKeyLog, ProtocolVersion, RootCertStore, ServerConfig, crypto,
+    CertificateError, CipherSuite, ClientConfig, Error as RustlsError, NoKeyLog, ProtocolVersion,
+    RootCertStore, ServerConfig, crypto,
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use x509_parser::parse_x509_certificate;
@@ -50,6 +51,26 @@ impl fmt::Display for ConfigError {
 }
 
 impl std::error::Error for ConfigError {}
+
+pub(crate) fn origin_certificate_failure(error: &io::Error) -> Option<&'static str> {
+    let rustls_error = error.get_ref()?.downcast_ref::<RustlsError>()?;
+    let certificate = match rustls_error {
+        RustlsError::InvalidCertificate(certificate) => certificate,
+        RustlsError::NoCertificatesPresented => return Some("certificate_missing"),
+        _ => return None,
+    };
+    Some(match certificate {
+        CertificateError::UnknownIssuer => "certificate_unknown_issuer",
+        CertificateError::Expired | CertificateError::ExpiredContext { .. } => {
+            "certificate_expired"
+        }
+        CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
+            "certificate_name_mismatch"
+        }
+        CertificateError::Revoked => "certificate_revoked",
+        _ => "certificate_invalid",
+    })
+}
 
 #[derive(Clone)]
 pub(crate) struct Client {
@@ -217,4 +238,27 @@ fn certificate_expiry_ns(der: &[u8]) -> Option<i64> {
         .not_after
         .timestamp()
         .checked_mul(1_000_000_000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_origin_certificate_errors_use_verification_taxonomy() {
+        let issuer = io::Error::other(RustlsError::InvalidCertificate(
+            CertificateError::UnknownIssuer,
+        ));
+        assert_eq!(
+            origin_certificate_failure(&issuer),
+            Some("certificate_unknown_issuer")
+        );
+        let expired = io::Error::other(RustlsError::InvalidCertificate(CertificateError::Expired));
+        assert_eq!(
+            origin_certificate_failure(&expired),
+            Some("certificate_expired")
+        );
+        let disconnected = io::Error::from(io::ErrorKind::ConnectionReset);
+        assert_eq!(origin_certificate_failure(&disconnected), None);
+    }
 }
