@@ -1433,8 +1433,8 @@ def reopen_reset_layout(path: Path):
     print("Restored the default traffic layout after restarting.")
 
 
-def run_phase(phase, path: Path):
-    faulthandler.dump_traceback_later(20)
+def run_phase(phase, path: Path, *, traceback_after: int = 20):
+    faulthandler.dump_traceback_later(traceback_after)
     try:
         settings = path.with_suffix(".preferences.json")
         with (

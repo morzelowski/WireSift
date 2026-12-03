@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Event, Thread
+from time import monotonic
 from tkinter import TclError
 from unittest.mock import patch
 
@@ -201,7 +202,15 @@ def record_project(path: Path, origin: str, executable: Path):
                 return owns_window(process.pid)
 
             try:
-                desktop.until(window_is_visible, "visible native window owned by the launched browser", timeout=20)
+                # Hosted Windows runners can finish profile initialization well
+                # before they create a visible desktop window. Keep verifying the
+                # actual window and navigation, with a bounded startup allowance.
+                started = monotonic()
+                desktop.until(
+                    window_is_visible, "visible native window owned by the launched browser",
+                    timeout=45 if sys.platform == "win32" else 20,
+                )
+                print(f"Chromium native window visible after {monotonic() - started:.1f}s.", flush=True)
             except (AssertionError, OSError) as error:
                 try:
                     navigation_seen = _navigation_row(desktop, origin) is not None
@@ -292,7 +301,10 @@ def main():
     if len(sys.argv) > 1:
         mode, filename, origin = sys.argv[1:]
         phase = {"record": partial(record_project, executable=executable), "reopen": reopen_project}[mode]
-        run_phase(partial(phase, origin=origin), Path(filename))
+        run_phase(
+            partial(phase, origin=origin), Path(filename),
+            traceback_after=120 if sys.platform == "win32" and mode == "record" else 20,
+        )
         return
 
     print(f"Browser executable: {executable}", flush=True)
@@ -314,7 +326,7 @@ def main():
             try:
                 subprocess.run(
                     [sys.executable, "-m", "tests.gui_chromium_smoke", mode, str(project), origin],
-                    check=True, timeout=90, env=env,
+                    check=True, timeout=130 if sys.platform == "win32" and mode == "record" else 90, env=env,
                 )
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
                 if sys.platform == "win32" and mode == "record":
