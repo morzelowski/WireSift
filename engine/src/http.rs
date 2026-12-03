@@ -70,7 +70,7 @@ pub(crate) async fn read_request<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     idle: Duration,
 ) -> Result<Option<RequestHead>, HttpError> {
-    let Some(wire) = read_head(reader, HEADER_LIMIT, idle).await? else {
+    let Some(wire) = read_head(reader, HEADER_LIMIT, idle, true).await? else {
         return Ok(None);
     };
     let mut fields = [httparse::EMPTY_HEADER; MAX_HEADERS];
@@ -112,7 +112,7 @@ pub(crate) async fn read_response<R: AsyncBufRead + Unpin>(
 ) -> Result<ResponseHead, HttpError> {
     let mut remaining = HEADER_LIMIT;
     loop {
-        let wire = read_head(reader, remaining, idle)
+        let wire = read_head(reader, remaining, idle, false)
             .await?
             .ok_or(HttpError::UnexpectedEof)?;
         remaining -= wire.len();
@@ -222,7 +222,7 @@ where
                 require_line(reader, &mut line, HEADER_LIMIT, idle).await?;
                 let size = parse_chunk_size(&line)?;
                 if size == 0 {
-                    let trailers = read_head(reader, HEADER_LIMIT, idle)
+                    let trailers = read_head(reader, HEADER_LIMIT, idle, false)
                         .await?
                         .ok_or(HttpError::UnexpectedEof)?;
                     let mut fields = [httparse::EMPTY_HEADER; MAX_HEADERS];
@@ -345,14 +345,16 @@ async fn read_head<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     limit: usize,
     idle: Duration,
+    close_on_idle_timeout: bool,
 ) -> Result<Option<Vec<u8>>, HttpError> {
     let mut wire = Vec::new();
     loop {
         let start = wire.len();
-        // TLS peers may close without close_notify. With no message bytes read,
-        // this is an idle connection closing rather than a malformed header.
+        // TLS peers may close without close_notify. An idle request socket can
+        // also time out before sending a header. Neither is a failed request.
         let line = match read_wire_line(reader, &mut wire, limit, idle).await {
             Err(HttpError::UnexpectedEof) if wire.is_empty() => return Ok(None),
+            Err(HttpError::Timeout) if wire.is_empty() && close_on_idle_timeout => return Ok(None),
             result => result?,
         };
         if !line {
@@ -560,6 +562,42 @@ mod tests {
         assert!(matches!(
             read_request(&mut partial, IDLE).await,
             Err(HttpError::UnexpectedEof)
+        ));
+    }
+
+    #[tokio::test]
+    async fn idle_request_timeout_closes_without_masking_partial_or_upstream_heads() {
+        struct NeverReady;
+        impl tokio::io::AsyncRead for NeverReady {
+            fn poll_read(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                _buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<io::Result<()>> {
+                std::task::Poll::Pending
+            }
+        }
+
+        let idle = Duration::from_millis(10);
+        let mut idle_request = BufReader::new(NeverReady);
+        assert!(
+            read_request(&mut idle_request, idle)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let partial = (&b"GET / HTTP/1.1\r\n"[..]).chain(NeverReady);
+        let mut partial = BufReader::new(partial);
+        assert!(matches!(
+            read_request(&mut partial, idle).await,
+            Err(HttpError::Timeout)
+        ));
+
+        let mut upstream = BufReader::new(NeverReady);
+        assert!(matches!(
+            read_response(&mut upstream, "GET", idle).await,
+            Err(HttpError::Timeout)
         ));
     }
 
