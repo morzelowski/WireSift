@@ -3,16 +3,18 @@ using System.Diagnostics;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Security;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
 namespace WireSiftDesktop;
 
 // MainForm owns this session on the UI thread, including asynchronous exit handling.
-internal sealed class DesktopBrowser(Func<DirectoryInfo> createProfile) : IDisposable
+internal sealed class DesktopBrowser(Func<string?, DirectoryInfo> createProfile) : IDisposable
 {
-    private sealed record Session(string Proxy, SafeFileHandle Job, Process Process, Task Exited);
+    private sealed record Session(string Proxy, SafeFileHandle Job, Process Process, Task Exited, string? CaFingerprint);
 
     private static readonly string InstallDirectory = Path.Combine(AppContext.BaseDirectory, "Chromium");
     private static readonly string Executable = Path.Combine(InstallDirectory, "chrome.exe");
@@ -38,12 +40,43 @@ internal sealed class DesktopBrowser(Func<DirectoryInfo> createProfile) : IDispo
     }
 
     internal bool RequiresClose => session is not null || !cleanup.IsCompleted;
-    internal async Task<string?> OpenAsync(IPEndPoint endpoint, CancellationToken cancellation)
+
+    internal string PrepareCaExport(string fingerprint)
+    {
+        var path = Path.Combine(createProfile(fingerprint).FullName, "WireSift-CA.pem");
+        if (File.Exists(path)) File.Delete(path);
+        return path;
+    }
+
+    internal void ValidatePublicCa(string fingerprint)
+    {
+        var path = Path.Combine(createProfile(fingerprint).FullName, "WireSift-CA.pem");
+        var info = new FileInfo(path);
+        if (!info.Exists) throw new FileNotFoundException("Public CA export is unavailable.");
+        if (info.Length is < 1 or > 16_384 ||
+            info.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new InvalidDataException();
+        const string begin = "-----BEGIN CERTIFICATE-----";
+        const string end = "-----END CERTIFICATE-----";
+        var pem = File.ReadAllText(path, Encoding.ASCII);
+        var stop = pem.IndexOf(end, begin.Length, StringComparison.Ordinal);
+        if (!pem.StartsWith(begin, StringComparison.Ordinal) || stop <= begin.Length ||
+            !string.IsNullOrWhiteSpace(pem[(stop + end.Length)..])) throw new InvalidDataException();
+        try
+        {
+            var encoded = new string(pem[begin.Length..stop].Where(character => !char.IsWhiteSpace(character)).ToArray());
+            var der = Convert.FromBase64String(encoded);
+            if (!Convert.ToHexString(SHA256.HashData(der)).Equals(fingerprint, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException();
+        }
+        catch (FormatException) { throw new InvalidDataException(); }
+    }
+
+    internal async Task<string?> OpenAsync(IPEndPoint endpoint, string? caFingerprint, CancellationToken cancellation)
     {
         string proxy = endpoint.ToString();
         if (session is { Exited.IsCompleted: false } current)
         {
-            if (current.Proxy != proxy) return "browser_listener_in_use";
+            if (current.Proxy != proxy || current.CaFingerprint != caFingerprint) return "browser_listener_in_use";
             current.Process.Refresh();
             nint window = current.Process.MainWindowHandle;
             if (window != 0)
@@ -58,9 +91,11 @@ internal sealed class DesktopBrowser(Func<DirectoryInfo> createProfile) : IDispo
         cancellation.ThrowIfCancellationRequested();
         if (!IsAvailable()) return "browser_unavailable";
         if (HasManagedOverrides()) return "browser_launch_failed";
-        var profile = createProfile();
+        var profile = createProfile(caFingerprint);
+        if (caFingerprint is not null && !await TrustCaAsync(profile, caFingerprint, cancellation))
+            return "browser_ca_unavailable";
         cancellation.ThrowIfCancellationRequested();
-        var active = Start(profile, proxy);
+        var active = Start(profile, proxy, caFingerprint);
         session = active;
         _ = ObserveExitAsync(active);
         try
@@ -97,6 +132,47 @@ internal sealed class DesktopBrowser(Func<DirectoryInfo> createProfile) : IDispo
         return false;
     }
 
+    private static async Task<bool> TrustCaAsync(DirectoryInfo profile, string fingerprint, CancellationToken cancellation)
+    {
+        try
+        {
+            using var manifest = JsonDocument.Parse(File.ReadAllText(Payload));
+            const string version = "158.0.8127.88-1.1";
+            if (manifest.RootElement.GetProperty("version").GetString() != version) return false;
+            var start = ProjectBridge.StartHelper("--desktop-browser-ca-trust");
+            start.ArgumentList.Add(profile.FullName);
+            start.ArgumentList.Add(Path.Combine(profile.FullName, "WireSift-CA.pem"));
+            start.ArgumentList.Add(fingerprint);
+            start.ArgumentList.Add(version);
+            using var child = new Process { StartInfo = start };
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            timeout.CancelAfter(TimeSpan.FromSeconds(8));
+            bool started = false;
+            try
+            {
+                if (!child.Start()) return false;
+                started = true;
+                child.StandardInput.Close();
+                var output = child.StandardOutput.ReadToEndAsync(timeout.Token);
+                await child.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
+                await child.WaitForExitAsync(timeout.Token);
+                return child.ExitCode == 0 && await output == fingerprint;
+            }
+            catch (Exception error) when (error is IOException or OperationCanceledException or Win32Exception)
+            {
+                if (started)
+                {
+                    try { if (!child.HasExited) child.Kill(entireProcessTree: true); }
+                    catch (Exception cleanupError) when (cleanupError is InvalidOperationException or Win32Exception) { }
+                }
+                return false;
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or
+                                      InvalidOperationException or KeyNotFoundException)
+        { return false; }
+    }
+
     internal Task CloseAsync()
     {
         if (session is { } active)
@@ -130,7 +206,7 @@ internal sealed class DesktopBrowser(Func<DirectoryInfo> createProfile) : IDispo
         active.Process.Dispose();
     }
 
-    private static Session Start(DirectoryInfo profile, string proxy)
+    private static Session Start(DirectoryInfo profile, string proxy, string? caFingerprint)
     {
         SafeFileHandle job = CreateJobObject(0, null);
         Process? process = null;
@@ -147,7 +223,7 @@ internal sealed class DesktopBrowser(Func<DirectoryInfo> createProfile) : IDispo
             // These fixed arguments contain an app-owned profile path and a validated numeric endpoint.
             var command = new StringBuilder($"\"{Executable}\" \"--user-data-dir={profile.FullName}\" " +
                 $"--proxy-server=http://{proxy} --proxy-bypass-list=<-loopback> --disable-background-networking " +
-                "--incognito --ignore-certificate-errors --no-first-run --no-default-browser-check --new-window about:blank");
+                "--incognito --no-first-run --no-default-browser-check --new-window about:blank");
             var startup = new StartupInformation { Size = (uint)Marshal.SizeOf<StartupInformation>() };
             if (!CreateProcess(Executable, command, 0, 0, false, CreateSuspended, 0, InstallDirectory,
                 in startup, out var created)) throw new Win32Exception();
@@ -162,7 +238,7 @@ internal sealed class DesktopBrowser(Func<DirectoryInfo> createProfile) : IDispo
             process = Process.GetProcessById(checked((int)created.ProcessId));
             var exited = process.WaitForExitAsync();
             if (ResumeThread(thread) == uint.MaxValue) throw new Win32Exception();
-            return new Session(proxy, job, process, exited);
+            return new Session(proxy, job, process, exited, caFingerprint);
         }
         catch
         {

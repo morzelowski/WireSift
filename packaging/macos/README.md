@@ -44,7 +44,7 @@ python3 -m venv "$wheel_dir/html-smoke"
 "$wheel_dir/html-smoke/bin/python" packaging/macos/smoke-html-app.py 'dist/html/WireSift HTML.app' --capture
 ```
 
-The app bundles the approved SQLCipher runtime and the arm64 Rust capture module with their dependency notices. The build verifies the Rust module's stable Python ABI and the deep ad-hoc signature, checks the helper's private pipe entry point and verifies that the bundle excludes Tk. It provides a separate DMG and SHA-256 manifest.
+The app bundles the approved SQLCipher runtime and the arm64 Rust capture module with their dependency notices. The build verifies the Rust module's stable Python ABI and the deep ad-hoc signature, checks the helper's private pipe entry point and verifies that the bundle excludes Tk. By default it provides a separate DMG and SHA-256 manifest. Set `WIRESIFT_APP_ONLY=1` to produce only the verified `.app` and build-runtime report for a local preview.
 
 ### Optional Chromium payload
 

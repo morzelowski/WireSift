@@ -68,13 +68,18 @@ try {
     $mcpLauncher = Join-Path $destination 'Runtime\WireSiftProject.exe'
     $workspaceSmokeArguments = @('--launcher', $launcher, '--native-accept')
     $chromium = Join-Path $destination 'Chromium'
-    if ($RequireChromium -or (Test-Path -LiteralPath $chromium)) {
+    $hasChromium = $RequireChromium -or (Test-Path -LiteralPath $chromium)
+    if ($hasChromium) {
         python (Join-Path $PSScriptRoot 'embed-chromium.py') verify $destination
         if ($LASTEXITCODE -ne 0) { throw 'The installed Chromium payload failed verification.' }
     }
     if ($RequireNativeCapture -or $RequireChromium) { $workspaceSmokeArguments += '--capture' }
     python -m tests.windows_html_smoke @workspaceSmokeArguments
     if ($LASTEXITCODE -ne 0) { throw 'The installed Windows HTML workspace smoke failed.' }
+    if ($hasChromium) {
+        python -m tests.windows_chromium_ca_smoke --install-dir $destination
+        if ($LASTEXITCODE -ne 0) { throw 'The installed Windows Chromium CA smoke failed.' }
+    }
     if ($McpSdkPython) {
         & $McpSdkPython -m tests.mcp_windows_html_installed_smoke --launcher $mcpLauncher
         if ($LASTEXITCODE -ne 0) { throw 'The installed Windows HTML MCP consent smoke failed.' }

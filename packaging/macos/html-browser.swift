@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -6,12 +7,16 @@ import Foundation
 final class DesktopBrowser {
     enum OpenError: Error {
         case listenerInUse
+        case caInvalid
+        case caUnavailable
+        case captureStopped
     }
 
     private struct Session {
         let id: UUID
         let process: Process
         let proxy: String
+        let caFingerprint: String?
         var ready = false
         var stopping = false
 
@@ -27,6 +32,14 @@ final class DesktopBrowser {
 
     var hasSession: Bool { session != nil }
     var isAvailable: Bool { executable != nil }
+
+    func prepareCAExport(fingerprint: String) throws -> URL {
+        let destination = try Self.makeProfile(caFingerprint: fingerprint).appendingPathComponent("WireSift-CA.pem")
+        if FileManager.default.fileExists(atPath: destination.path) {
+            try FileManager.default.removeItem(at: destination)
+        }
+        return destination
+    }
 
     func isRunning(on proxy: String) -> Bool {
         guard let session else { return false }
@@ -52,10 +65,13 @@ final class DesktopBrowser {
         return address.hasPrefix(wildcard) ? "127.0.0.1:" + address.dropFirst(wildcard.count) : address
     }
 
-    func open(proxy: String) async throws {
+    func open(proxy: String, caFingerprint: String?, canLaunch: @MainActor () -> Bool) async throws {
         if let session {
             guard session.running else { throw POSIXError(.EBUSY) }
-            guard session.proxy == proxy else { throw OpenError.listenerInUse }
+            guard session.proxy == proxy, session.caFingerprint == caFingerprint else {
+                throw OpenError.listenerInUse
+            }
+            guard canLaunch() else { throw OpenError.captureStopped }
             if let application = NSRunningApplication(processIdentifier: session.process.processIdentifier) {
                 if #available(macOS 14, *) { application.activate() }
                 else { application.activate(options: .activateIgnoringOtherApps) }
@@ -63,8 +79,17 @@ final class DesktopBrowser {
             return
         }
         guard let executable else { throw POSIXError(.ENOENT) }
-        let profile = try Self.makeProfile()
+        let profile = try Self.makeProfile(caFingerprint: caFingerprint)
+        if let caFingerprint {
+            guard Self.validPublicCA(in: profile, fingerprint: caFingerprint) else {
+                throw OpenError.caInvalid
+            }
+            guard await trustCA(profile: profile, fingerprint: caFingerprint) else {
+                throw OpenError.caUnavailable
+            }
+        }
         try Task.checkCancellation()
+        guard canLaunch() else { throw OpenError.captureStopped }
         let id = UUID()
         let process = Process()
         process.executableURL = executable
@@ -72,8 +97,7 @@ final class DesktopBrowser {
         process.arguments = [
             "--user-data-dir=\(profile.path)",
             "--incognito",
-            "--ignore-certificate-errors",
-            "--disable-features=UseKeychainKeyProvider",
+            "--use-mock-keychain",
             "--proxy-server=http://\(proxy)",
             "--proxy-bypass-list=<-loopback>",
             "--disable-background-networking",
@@ -88,7 +112,7 @@ final class DesktopBrowser {
         process.terminationHandler = { [weak self] _ in
             Task { @MainActor in await self?.reap(id) }
         }
-        session = Session(id: id, process: process, proxy: proxy)
+        session = Session(id: id, process: process, proxy: proxy, caFingerprint: caFingerprint)
         do {
             try process.run()
         } catch {
@@ -135,7 +159,58 @@ final class DesktopBrowser {
         session = nil
     }
 
-    private static func makeProfile() throws -> URL {
+    private static func validPublicCA(in profile: URL, fingerprint: String) -> Bool {
+        let path = profile.appendingPathComponent("WireSift-CA.pem")
+        var info = stat()
+        let begin = "-----BEGIN CERTIFICATE-----"
+        guard lstat(path.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_uid == geteuid(), info.st_nlink == 1, (1...16_384).contains(info.st_size),
+              let data = try? Data(contentsOf: path), let pem = String(data: data, encoding: .ascii),
+              pem.hasPrefix(begin), pem.components(separatedBy: begin).count == 2,
+              let end = pem.range(of: "-----END CERTIFICATE-----"),
+              pem[end.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        let start = pem.index(pem.startIndex, offsetBy: begin.count)
+        guard start < end.lowerBound,
+              let der = Data(base64Encoded: String(pem[start..<end.lowerBound].filter { !$0.isWhitespace })) else {
+            return false
+        }
+        return SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined() == fingerprint
+    }
+
+    private func trustCA(profile: URL, fingerprint: String) async -> Bool {
+        let browserBundle = bundle.appendingPathComponent("Contents/Helpers/Chromium.app", isDirectory: true)
+        guard let version = Bundle(url: browserBundle)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              version == "157.0.8103.78" else { return false }
+        let child = Process()
+        child.executableURL = htmlRuntime(bundle: bundle)
+        child.arguments = ["--desktop-browser-ca-trust", profile.path,
+                           profile.appendingPathComponent("WireSift-CA.pem").path, fingerprint, version]
+        child.currentDirectoryURL = child.executableURL?.deletingLastPathComponent()
+        child.environment = ProcessInfo.processInfo.environment.filter { key, _ in
+            !key.hasPrefix("PYTHON") && !key.hasPrefix("DYLD_") && !key.hasPrefix("_PYI_")
+        }
+        child.standardInput = FileHandle.nullDevice
+        child.standardError = FileHandle.nullDevice
+        let output = Pipe()
+        child.standardOutput = output
+        do { try child.run() } catch { return false }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(8)
+        while child.isRunning && clock.now < deadline && !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        if child.isRunning { kill(child.processIdentifier, SIGKILL) }
+        child.waitUntilExit()
+        guard !Task.isCancelled, child.terminationReason == .exit, child.terminationStatus == 0 else { return false }
+        return output.fileHandleForReading.readDataToEndOfFile() == Data(fingerprint.utf8)
+    }
+
+    private static func makeProfile(caFingerprint: String?) throws -> URL {
+        if let caFingerprint, caFingerprint.count != 64 || !caFingerprint.utf8.allSatisfy({
+            (0x30...0x39).contains($0) || (0x61...0x66).contains($0)
+        }) { throw POSIXError(.EINVAL) }
         guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             throw POSIXError(.ENOENT)
         }
@@ -151,7 +226,7 @@ final class DesktopBrowser {
         }
         let owner = support.appendingPathComponent("WireSift", isDirectory: true)
         let root = owner.appendingPathComponent("Chromium", isDirectory: true)
-        let profile = root.appendingPathComponent("profile", isDirectory: true)
+        let profile = root.appendingPathComponent(caFingerprint.map { "ca-" + $0 } ?? "plain", isDirectory: true)
         for directory in [owner, root, profile] {
             var info = stat()
             if lstat(directory.path, &info) != 0 {

@@ -1814,6 +1814,14 @@ def _unique_json_object(fields: list[tuple[str, object]]) -> dict:
 
 
 def main() -> None:
+    if len(sys.argv) == 6 and sys.argv[1] == "--desktop-browser-ca-trust":
+        from .browser_ca_profile import provision_profile_ca
+
+        profile, ca_path, fingerprint, chromium_version = sys.argv[2:]
+        if provision_profile_ca(Path(profile), Path(ca_path), fingerprint, chromium_version):
+            sys.stdout.write(fingerprint)
+            return
+        raise SystemExit(1)
     if sys.argv[1:] == ["--desktop-diagnostics"]:
         sys.stdout.buffer.write(_reply_frame(_read_diagnostics()))
         return

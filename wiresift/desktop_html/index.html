@@ -377,7 +377,7 @@
                 <input id="network-tls-inspection" type="checkbox" aria-describedby="network-tls-help" disabled>
                 <span data-i18n="networkTlsEnable">Inspect HTTPS traffic through this proxy</span>
               </label>
-              <p id="network-tls-help" class="muted" data-i18n="networkTlsHelp">WireSift verifies the remote certificate while HTTPS inspection is on. The bundled browser ignores certificate errors; with inspection off, neither component verifies the remote certificate. External browsers need the public local CA for inspection.</p>
+              <p id="network-tls-help" class="muted" data-i18n="networkTlsHelp">WireSift verifies remote certificates during HTTPS inspection and automatically trusts its local CA in the bundled browser. With inspection off, the browser verifies remote certificates through opaque tunnels. External browsers need the exported public CA for inspection.</p>
               <div class="network-ca-controls" role="group" aria-labelledby="network-tls-title">
                 <p id="network-ca-status" class="muted" role="status" aria-live="polite"></p>
                 <div class="network-ca-actions">

@@ -69,6 +69,7 @@
   const browserAvailable = window.wiresiftBrowserAvailable === true;
   const browserErrors = new Set([
     "browser_unavailable", "browser_requires_capture", "browser_listener_in_use", "browser_launch_failed",
+    "browser_ca_unavailable", "browser_ca_invalid",
   ]);
   const captureActions = new Set(["captureStart", "captureStatus", "captureStop"]);
   const captureHostPresets = new Set(["127.0.0.1", "::1", "0.0.0.0"]);
@@ -122,6 +123,7 @@
     "invalid_listener_settings", "listener_settings_load_failed", "listener_settings_save_failed", "listener_settings_save_unconfirmed",
     "message_search_failed", "resource_summary_failed", "resource_report_failed",
     "ca_unavailable", "ca_invalid", "ca_missing", "ca_export_failed", "ca_exists", "ca_export_unconfirmed",
+    "browser_ca_unavailable", "browser_ca_invalid",
   ]);
   const historyWindowLimit = 4;
   const historyPageSize = 50;
@@ -7306,10 +7308,10 @@
     const tunnelOnly = listenerSettings.network.tlsInspection !== true;
     const label = { opening: "browserOpening",
       opened: tunnelOnly ? "browserHttpsTunnelOnly" : "browserOpened",
-      stopped: "browser_requires_capture" }[phase];
+      stopped: "browser_requires_capture", error: outcome }[phase];
     const status = $("browser-status");
     const text = label ? tr(label)
-      : phase === "ready" ? tr(tunnelOnly ? "browserHttpsTunnelOnly" : "browserCertUnchecked") : "";
+      : phase === "ready" ? tr(tunnelOnly ? "browserHttpsTunnelOnly" : "browserCaAutomatic") : "";
     if (status.textContent !== text) status.textContent = text;
     status.hidden = !text;
     status.dataset.state = phase;

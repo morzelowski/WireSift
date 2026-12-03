@@ -49,7 +49,12 @@ done
 native_notices="$notice_dir/RustCapture"
 app_name='WireSift HTML.app'
 artifact="$output_dir/WireSift-HTML-$version-macos-arm64.dmg"
-if [[ -e $output_dir/$app_name || -e $artifact ]]; then
+app_only=${WIRESIFT_APP_ONLY:-0}
+if [[ $app_only != 0 && $app_only != 1 ]]; then
+    echo "Set WIRESIFT_APP_ONLY to 0 or 1." >&2
+    exit 2
+fi
+if [[ -e $output_dir/$app_name || ( $app_only == 0 && -e $artifact ) ]]; then
     echo "Use an output directory without this HTML preview." >&2
     exit 2
 fi
@@ -179,11 +184,15 @@ if [[ -n $tk_files ]] || grep -Eq "'(_tkinter|tkinter)([.']|$)" "$work/python-ar
     exit 1
 fi
 
-ln -s /Applications "$work/image/Applications"
-/usr/bin/hdiutil create -quiet -volname 'WireSift HTML' -srcfolder "$work/image" -format UDZO "$artifact"
+if [[ $app_only == 0 ]]; then
+    ln -s /Applications "$work/image/Applications"
+    /usr/bin/hdiutil create -quiet -volname 'WireSift HTML' -srcfolder "$work/image" -format UDZO "$artifact"
+fi
 /usr/bin/ditto "$app" "$output_dir/$app_name"
 /usr/bin/codesign --verify --deep --strict "$output_dir/$app_name"
-(cd "$output_dir" && shasum -a 256 "$(basename "$artifact")" > macos-html-SHA256SUMS)
+if [[ $app_only == 0 ]]; then
+    (cd "$output_dir" && shasum -a 256 "$(basename "$artifact")" > macos-html-SHA256SUMS)
+fi
 {
     "$python" -VV
     /usr/bin/swiftc --version

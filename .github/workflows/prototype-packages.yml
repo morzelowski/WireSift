@@ -19,7 +19,9 @@ on:
       - 'tests/project_copy_fixture.py'
       - 'tests/test_project_copy.py'
       - 'tests/test_project_encryption.py'
+      - 'tests/test_browser_ca_profile_windows.py'
       - 'tests/windows_html_smoke.py'
+      - 'tests/windows_chromium_ca_smoke.py'
   workflow_dispatch:
 
 permissions:

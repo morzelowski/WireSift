@@ -56,7 +56,7 @@ if [ -n "$chromium_archive$chromium_digest$chromium_license$chromium_credits" ];
     fi
     architecture=$(python3 "$packaging_dir/embed-chromium.py" "$chromium_archive" "$chromium_digest" \
         "$chromium_license" "$chromium_credits" "$package_dir")
-    dependencies="$dependencies, libasound2t64 | libasound2, libgbm1, libnspr4, libnss3, libx11-xcb1, libxss1, libvulkan1, fonts-liberation"
+    dependencies="$dependencies, libasound2t64 | libasound2, libgbm1, libnspr4, libnss3, libnss3-tools, libx11-xcb1, libxss1, libvulkan1, fonts-liberation"
 fi
 
 mkdir -p "$package_dir/DEBIAN" "$package_dir/usr/bin"

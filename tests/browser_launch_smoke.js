@@ -16,7 +16,7 @@ assert.match(html, /id="network-tls-help"/);
 assert.doesNotMatch(html, /id="browser-ca-setup"|id="browser-ca-acknowledge"/);
 assert.doesNotMatch(app, /browserCaAcknowledge|caSetupRequired|caImportPath/);
 for (const code of ["en", "pl", "de", "fr", "pt-BR"]) {
-  for (const key of ["browserCertUnchecked", "browserOpened", "browserHttpsTunnelOnly", "networkTlsHelp"]) {
+  for (const key of ["browserCaAutomatic", "browserOpened", "browserHttpsTunnelOnly", "networkTlsHelp", "browser_ca_unavailable", "browser_ca_invalid"]) {
     assert.ok(locales[code][key], `${code}.${key}`);
   }
 }
@@ -48,7 +48,7 @@ let reply = { ok: true };
 const sent = [];
 const context = {
   browserAvailable: true, browserLauncher: { version: -1, pending: false, outcome: "" },
-  browserErrors: new Set(["browser_launch_failed"]), captureVersion: 0,
+  browserErrors: new Set(["browser_launch_failed", "browser_ca_unavailable", "browser_ca_invalid"]), captureVersion: 0,
   capture: { pending: "", uncertain: false }, listenerSettings: { network: { tlsInspection: true } },
   browserListenerAddresses: () => addresses, listenerName: () => "Local proxy",
   node: (_tag, text) => ({ textContent: text, value: "" }),
@@ -61,12 +61,22 @@ vm.runInNewContext([
   section("  function syncBrowserControls()", "  function syncCaptureControls()"),
   "globalThis.hooks = { syncBrowserControls, openBrowser };",
 ].join("\n"), context);
+const captureErrorContext = {
+  capture: { snapshot: null, uncertain: false, error: "" },
+  dropChangedProject: () => { throw new Error("unexpected project reset"); },
+};
+vm.runInNewContext([
+  section("  const errorCodes = new Set([", "  const historyWindowLimit"),
+  section("  function reportedError(", "  function usableCapture("),
+  section("  function acceptCaptureReply(", "  async function updateCapture("),
+  "globalThis.acceptCaptureReply = acceptCaptureReply;",
+].join("\n"), captureErrorContext);
 
 async function main() {
   const { syncBrowserControls, openBrowser } = context.hooks;
   syncBrowserControls();
   assert.equal(elements.get("browser-open").disabled, false);
-  assert.equal(elements.get("browser-status").textContent, locales.en.browserCertUnchecked);
+  assert.equal(elements.get("browser-status").textContent, locales.en.browserCaAutomatic);
   assert.equal(elements.get("browser-open")["aria-describedby"], "browser-status");
 
   await openBrowser({ currentTarget: elements.get("browser-open") });
@@ -81,12 +91,24 @@ async function main() {
   reply = { ok: false, error: "browser_launch_failed" };
   await openBrowser({ currentTarget: elements.get("browser-open") });
   assert.equal(elements.get("browser-status").dataset.state, "error");
+  assert.equal(elements.get("browser-status").textContent, locales.en.browser_launch_failed);
+
+  reply = { ok: false, error: "browser_ca_unavailable" };
+  await openBrowser({ currentTarget: elements.get("browser-open") });
+  assert.equal(elements.get("browser-status").textContent, locales.en.browser_ca_unavailable);
+
+  for (const error of ["browser_ca_unavailable", "browser_ca_invalid"]) {
+    captureErrorContext.capture.error = "";
+    captureErrorContext.acceptCaptureReply({ ok: false, error }, "captureStart");
+    assert.equal(captureErrorContext.capture.error, error);
+    assert.ok(locales.en[error]);
+  }
 
   context.captureVersion++;
   addresses = [];
   syncBrowserControls();
   assert.equal(elements.get("browser-open").disabled, true);
-  console.log("Bundled browser launch, certificate warning, and capture reset passed");
+  console.log("Bundled browser launch, automatic CA status, and capture reset passed");
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });
