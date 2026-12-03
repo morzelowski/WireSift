@@ -15,6 +15,7 @@ on:
       - 'wiresift/native_proxy.py'
       - 'wiresift/project*.py'
       - 'wiresift/runtime_check.py'
+      - 'tests/linux_html_smoke.py'
   workflow_dispatch:
 
 permissions:
@@ -87,6 +88,30 @@ jobs:
           bash packaging/linux/build-native-deb.sh wiresift/_native_capture.abi3.so "$notices" \
             "$version" "$version" "$output" --html
           (cd "$output" && sha256sum -- *.deb > SHA256SUMS)
+      - name: Smoke the installed HTML workspace and native capture
+        if: matrix.distribution == 'ubuntu2404'
+        run: |
+          html=("$PWD"/dist/native-capture/html/wiresift-html_*_amd64.deb)
+          native=("$PWD"/dist/native-capture/html/wiresift-html-native-capture_*_amd64.deb)
+          test "${#html[@]}" = 1 && test -f "${html[0]}"
+          test "${#native[@]}" = 1 && test -f "${native[0]}"
+          root=()
+          if [[ $(id -u) != 0 ]]; then root=(sudo --); fi
+          "${root[@]}" apt-get install -y --no-install-recommends "${html[0]}" "${native[0]}"
+          cd "$RUNNER_TEMP"
+          export PYTHONPATH="/usr/lib/wiresift-html:$GITHUB_WORKSPACE"
+          /usr/bin/python3 - <<'PY_INSTALLED'
+          from pathlib import Path
+          import wiresift
+          from wiresift import _native_capture
+
+          installed = Path('/usr/lib/wiresift-html/wiresift')
+          for module in (wiresift, _native_capture):
+              if not Path(module.__file__).resolve().is_relative_to(installed):
+                  raise SystemExit(f'Expected an installed module, got {module.__file__}')
+          PY_INSTALLED
+          timeout --kill-after=5s 180s xvfb-run -a /usr/bin/python3 \
+            -m tests.linux_html_smoke --capture --plain-only --capture-only
       - uses: actions/upload-artifact@v4
         with:
           name: wiresift-native-capture-${{ matrix.distribution }}

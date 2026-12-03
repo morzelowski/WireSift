@@ -816,8 +816,8 @@ class WorkspaceSmoke:
             assert self.history_selection() == ["inventory-check", "52"]
             self.verify_capture(path, ((origin, marker, REQUEST_BODY, RESPONSE_BODY),))
 
-    def run_capture(self, folder: Path) -> None:
-        for password in (None, _PASSPHRASE):
+    def run_capture(self, folder: Path, *, include_encrypted: bool = True) -> None:
+        for password in ((None, _PASSPHRASE) if include_encrypted else (None,)):
             encrypted = password is not None
             path = folder / ("Encrypted capture.wiresiftx" if encrypted else "New capture.wiresift")
             initial_id = None
@@ -927,7 +927,13 @@ class WorkspaceSmoke:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", action="store_true", help="also exercise the installed Rust capture companion")
+    parser.add_argument("--capture-only", action="store_true", help="run the focused live capture flow")
+    parser.add_argument("--plain-only", action="store_true", help="skip encrypted projects when SQLCipher is not installed")
     args = parser.parse_args()
+    if args.capture_only and not args.capture:
+        parser.error("--capture-only requires --capture")
+    if args.plain_only and not args.capture_only:
+        parser.error("--plain-only requires --capture-only")
     with TemporaryDirectory(prefix="wiresift-linux-html-smoke-") as directory:
         scratch = Path(directory).resolve()
         for name in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
@@ -943,10 +949,13 @@ def main() -> None:
 
         def exercise() -> bool:
             try:
-                smoke.run(projects)
-                smoke.run_comparison(projects)
+                if args.capture_only:
+                    smoke.wait(lambda: smoke.loaded and desktop.web_view.get_mapped(), "mapped GTK WebKit workspace")
+                else:
+                    smoke.run(projects)
+                    smoke.run_comparison(projects)
                 if args.capture:
-                    smoke.run_capture(projects)
+                    smoke.run_capture(projects, include_encrypted=not args.plain_only)
             except Exception as error:
                 failures.append(error)
             finally:
@@ -960,9 +969,11 @@ def main() -> None:
         Gtk.main()
         if failures:
             raise failures[0]
-    print("GTK/WebKit created a project and verified annotations and read-only comparison in plain and encrypted fixtures.")
+    project_types = "plain" if args.plain_only else "plain and encrypted"
+    if not args.capture_only:
+        print(f"GTK/WebKit created a project and verified annotations and read-only comparison in {project_types} fixtures.")
     if args.capture:
-        print("GTK/WebKit inspected live loopback exchanges in plain and encrypted projects, reopened them, and released capture on close.")
+        print(f"GTK/WebKit inspected live loopback exchanges in {project_types} projects, reopened them, and released capture on close.")
 
 
 if __name__ == "__main__":
