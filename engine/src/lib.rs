@@ -2479,7 +2479,7 @@ mod tests {
         let gateway_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway_port = gateway_listener.local_addr().unwrap().port();
         let gateway = tokio::spawn(async move {
-            for _ in 0..2 {
+            for connection_index in 0..2 {
                 let (socket, _) = gateway_listener.accept().await.unwrap();
                 let mut proxy = BufReader::new(socket);
                 let request = http::read_request(&mut proxy, IDLE_TIMEOUT)
@@ -2492,9 +2492,20 @@ mod tests {
                     .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                     .await
                     .unwrap();
-                tokio::io::copy_bidirectional(&mut proxy, &mut origin)
-                    .await
-                    .unwrap();
+                let relay = tokio::io::copy_bidirectional(&mut proxy, &mut origin).await;
+                if connection_index == 0 {
+                    relay.unwrap();
+                } else if let Err(error) = relay {
+                    // This peer is deliberately abandoned after CONNECT. TCP
+                    // reset is a valid outcome for the fixture relay.
+                    assert!(
+                        matches!(
+                            error.kind(),
+                            io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
+                        ),
+                        "unexpected abandoned tunnel relay error: {error}"
+                    );
+                }
             }
         });
         let inspection = Inspection {

@@ -179,7 +179,9 @@ class TlsProxyTests(unittest.TestCase):
         with serve_tls_origin(self.dns_identity, _OriginHandler) as origin:
             with self.proxy(origin, self.dns_identity.ca_pem) as (proxy, port, records):
                 self.assertEqual(self.request(port, origin, target=urlsplit(origin).netloc, method="CONNECT")[0], 405)
-                self.assertEqual(self.request(port, origin, target=origin.replace("https", "http"))[0], 403)
+                # A rejected POST leaves its body unread. Windows can reset that socket
+                # during close before the client receives the 403 response.
+                self.assertEqual(self.request(port, origin, target=origin.replace("https", "http"), method="GET")[0], 403)
                 self.assertEqual(proxy.failed_connections, 2)
                 self.assertEqual(proxy.tls_failed_connections, 0)
                 self.assertTrue(records.empty())

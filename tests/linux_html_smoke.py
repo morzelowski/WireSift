@@ -871,9 +871,9 @@ class WorkspaceSmoke:
                 self.click(row)
                 large_exchange = """document.querySelector('#request-message').textContent.includes('capture-two') &&
                     document.querySelector('#request-message').textContent.includes('large-live-request') &&
+                    document.querySelector('#request-message').textContent.includes('q'.repeat(9216)) &&
                     document.querySelector('#response-message').textContent.includes('large-live-response') &&
-                    !document.querySelector('#request-notice').hidden &&
-                    !document.querySelector('#response-notice').hidden"""
+                    document.querySelector('#response-message').textContent.includes('r'.repeat(9216))"""
                 self.wait_js(f"document.querySelector('#capture-status').dataset.state === 'running' && {large_exchange}",
                              "large request and response shown while the listener is still running")
                 assert self.history_selection() == ["inventory", captured_id]
