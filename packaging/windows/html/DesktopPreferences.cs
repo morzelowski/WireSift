@@ -12,7 +12,7 @@ internal sealed class DesktopPreferences(string? directory)
         "split-work-area", "split-workspace-body", "split-message-pair", "split-message-area",
         "split-project-search-layout", "split-project-search-pair", "split-comparison-pair",
         "split-resource-analysis-layout", "split-resource-analysis-pair",
-        "split-decoder-pair", "split-workbench-pair", "split-organizer-workspace", "split-organizer-main",
+        "split-decoder-pair", "split-workbench-pair", "split-workbench-layout", "split-organizer-workspace", "split-organizer-main",
         "split-organizer-pair", "split-activity-split", "split-review-split",
     ];
 

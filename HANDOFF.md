@@ -2,9 +2,11 @@
 
 ## Current checkpoint
 
-The bundled HTML desktop candidate 0.1.48 combines seamless HTTP history, full stored HTTP entity bodies for new Rust and Python captures, and a bounded Variants request run. History loads in 50-row slices and retains at most 200 rendered rows while scrolling in either direction. Schema v10 keeps 64 KiB body fragments inside SQLite or SQLCipher; the viewer reads 32 KiB at a time and identifies missing older or imported bytes. Variants runs at most 100 requests through the existing replay path with explicit cross-target approval, pause and cancel. Local source and bundled Chromium checks passed; installed macOS and Windows package evidence is tracked in [verification](docs/verification.md#seamless-http-history-and-complete-messages). Workbench and Variants still require a complete replacement for captured bodies above 4096 bytes; Variants results are session-only. An independent quality agent reviewed this integrated increment and the main agent resolved its findings before release.
+`main` is `8b86566` (0.1.48). The bundled HTML desktop now stores complete HTTP entity bodies from new Rust and Python captures, loads all HTTP history rows as the user scrolls, and offers a bounded Variants request run. History fetches 50-row slices internally while retaining at most 200 rendered rows. Schema v10 stores 64 KiB body fragments in SQLite or SQLCipher; the Raw and Hex viewer fetches 32 KiB windows and identifies unavailable bytes in older projects and imports. Workbench and Variants still require a complete replacement for captured bodies above 4096 bytes; Variants results are session-only. [Verification and limits](docs/verification.md#seamless-http-history-and-complete-messages)
 
-The preceding `main` checkpoint was `ab921b2` (0.1.47). It completed the three-platform CI and package workflows, including Windows MCP chooser smoke. The 0.1.48 macOS bundle passed its final native plain/encrypted project, full Hex view and capture smoke. Promotion requires the final staged review, exact branch CI and fast-forward main update.
+The independent quality review passed, and all six exact-commit branch workflows passed before the fast-forward to `main`, including Windows capture, installed HTML and encrypted cross-platform copy. The exact-commit Apple Silicon `.app` passed plain/encrypted project and local capture smoke; its copied signature and bundled Chromium were verified. The current app is in `dist/macos-current/WireSift HTML.app`.
+
+The next 0.1.49 development candidate combines project-scoped DNS hostname overrides with closer Proxy and Workbench navigation. DNS routes preserve the original Host and TLS name; settings and Workbench use the same project rules. The GUI adds a subordinate Proxy row, searchable settings and a resizable Workbench Inspector with bounded, reachable field groups. Independent DNS review passed after a Linux maximum-size settings fix. The combined GUI had independent layout, workflow and quality reviews; exact-commit CI and installed Windows and Linux checks remain before promotion. Installed preferred-IP verification, DNS cache controls, ordered upstream proxies, SOCKS, platform authentication, invisible proxying, HTTP/2 interception and unfinished Proxy subtabs remain open.
 
 ### Earlier prototype measurements
 
@@ -14,7 +16,7 @@ The Ubuntu Rust/Tk release-profile soak at 0422d9a completed eight hours by the 
 
 ### Bundled HTML workspace
 
-Development build 0.1.48 adds the full message and seamless History workflow above, plus the first bounded request run in Variants. The Apple Silicon bundle passed the native project, full Hex view and capture smoke in ordinary and encrypted projects. Installed Linux and Windows interaction remains open. [Verification and limits](docs/verification.md#seamless-http-history-and-complete-messages)
+Development build 0.1.48 adds the full message and seamless History workflow above, plus the first bounded request run in Variants. The Apple Silicon bundle passed the native project, full Hex view and capture smoke in ordinary and encrypted projects. Installed Windows HTML package checks passed; Linux HTML interaction remains open. [Verification and limits](docs/verification.md#seamless-http-history-and-complete-messages)
 
 Development build 0.1.47 preserves Workbench replay while Proxy capture is active and corrects installed Windows MCP chooser automation. The exact branch and promoted main CI workflows passed on all supported hosts.
 

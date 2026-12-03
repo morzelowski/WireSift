@@ -51,6 +51,16 @@
   </nav>
   <main class="workspace" data-view="proxy">
     <header class="subbar">
+      <nav id="proxy-tabs" class="proxy-tabs" data-aria="proxy" aria-label="Proxy" hidden>
+        <div class="proxy-tab-scroll">
+          <button id="proxy-intercept-tab" type="button" data-i18n="proxyIntercept" aria-describedby="proxy-unavailable" disabled>Intercept</button>
+          <button id="proxy-history-tab" type="button" data-i18n="history" aria-controls="workspace-body" aria-current="page">HTTP history</button>
+          <button id="proxy-websocket-tab" type="button" data-i18n="proxyWebSocketsHistory" aria-describedby="proxy-unavailable" disabled>WebSockets history</button>
+          <button id="proxy-match-replace-tab" type="button" data-i18n="proxyMatchReplace" aria-describedby="proxy-unavailable" disabled>Match and replace</button>
+        </div>
+        <button id="proxy-settings-toggle" type="button" data-i18n="proxySettings" aria-controls="proxy-settings-panel" aria-expanded="false">Proxy settings</button>
+      </nav>
+      <span id="proxy-unavailable" class="sr-only" data-i18n="proxyUnavailable">Not available yet.</span>
       <div class="subbar-row">
         <h1 id="workspace-title" tabindex="-1" data-i18n="history">HTTP history</h1>
         <nav id="target-tabs" class="target-tabs" data-aria="target" aria-label="Target" hidden>
@@ -75,7 +85,6 @@
               <span id="browser-status" class="muted" role="status" hidden></span>
             </div>
           </div>
-          <button id="proxy-settings-toggle" type="button" data-i18n="proxySettings" aria-controls="proxy-settings-panel" aria-expanded="false" hidden>Proxy settings</button>
           <button id="compare-back" type="button" data-i18n="backToHistory" hidden>Back to history</button>
           <button id="workbench-back" type="button" data-i18n="settingsBackHistory" hidden>Back to HTTP history</button>
           <button id="organizer-back" type="button" data-i18n="settingsBackHistory" hidden>Back to HTTP history</button>
@@ -206,9 +215,13 @@
     </section>
     <section id="proxy-settings-panel" class="proxy-settings-panel" aria-labelledby="workspace-title" tabindex="-1" hidden>
       <nav id="settings-nav" class="surface settings-nav" data-aria="settings" aria-label="Settings">
+        <label class="settings-nav-search"><span class="sr-only" data-i18n="settingsSearch">Search settings</span>
+          <input id="settings-nav-search" type="search" data-placeholder="settingsSearch" placeholder="Search settings" autocomplete="off">
+        </label>
         <button id="settings-listeners-nav" type="button" class="settings-nav-button" data-i18n="proxyListeners" aria-controls="settings-listeners" hidden>Proxy listeners</button>
         <button id="settings-network-nav" type="button" class="settings-nav-button" data-i18n="settingsNetwork" aria-controls="settings-network" hidden>Network</button>
         <button id="settings-appearance-nav" type="button" class="settings-nav-button" data-i18n="appearance" aria-controls="settings-appearance" aria-current="page">Appearance</button>
+        <p id="settings-nav-empty" class="muted settings-nav-empty" data-i18n="settingsSearchEmpty" hidden>No matching settings.</p>
       </nav>
       <div class="settings-content">
         <section id="settings-listeners" aria-labelledby="settings-listeners-title" hidden>
@@ -559,52 +572,64 @@
           <div class="workbench-send-actions">
             <button id="workbench-send" type="button" data-i18n="workbenchSend">Send</button>
             <button id="workbench-cancel" type="button" data-i18n="workbenchCancel" hidden>Cancel request</button>
+            <button id="workbench-show-inspector" type="button" data-i18n="inspector" aria-controls="workbench-inspector" aria-expanded="false" hidden>Inspector</button>
           </div>
           <p id="workbench-origin-hint" class="muted" data-i18n="workbenchOriginHint">Use an HTTP or HTTPS origin, for example https://example.com:8443.</p>
         </div>
-        <div id="workbench-pair" class="split editors">
-          <section id="workbench-request" class="surface editor decoder-editor" aria-labelledby="workbench-request-title">
-            <div class="panel-header">
-              <h2 id="workbench-request-title" data-i18n="request">Request</h2>
-              <span class="spacer"></span>
-              <div id="workbench-request-views" class="message-views" role="group" data-aria="workbenchRequestView" aria-label="Request view">
-                <button type="button" data-workbench-view="raw" data-i18n="raw">Raw</button>
-                <button type="button" data-workbench-view="hex" data-i18n="hex">Hex</button>
+        <div id="workbench-layout" class="split workbench-layout">
+          <div id="workbench-pair" class="split editors">
+            <section id="workbench-request" class="surface editor decoder-editor" aria-labelledby="workbench-request-title">
+              <div class="panel-header">
+                <h2 id="workbench-request-title" data-i18n="request">Request</h2>
+                <span class="spacer"></span>
+                <div id="workbench-request-views" class="message-views" role="group" data-aria="workbenchRequestView" aria-label="Request view">
+                  <button type="button" data-workbench-view="raw" data-i18n="raw">Raw</button>
+                  <button type="button" data-workbench-view="hex" data-i18n="hex">Hex</button>
+                </div>
               </div>
-            </div>
-            <p class="message-notice" data-i18n="workbenchSourceHint">Edit the request line, headers and body together. Check the target service before sending.</p>
-            <div class="panel-header workbench-message-actions">
-              <button id="workbench-clear-headers" type="button" data-i18n="workbenchClearHeaders">Clear headers</button>
-              <button id="workbench-replace-body" type="button" data-i18n="workbenchReplaceBody">Clear body</button>
-            </div>
-            <p id="workbench-request-notice" class="message-notice" role="status" hidden></p>
-            <textarea id="workbench-request-message" maxlength="65536" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="workbench-request-notice"></textarea>
-          </section>
-          <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="workbench-request" data-aria="workbenchResize" aria-label="Resize request and response panels"></div>
-          <section id="workbench-response" class="surface editor decoder-editor" aria-labelledby="workbench-response-title">
-            <div class="panel-header">
-              <h2 id="workbench-response-title" data-i18n="response">Response</h2>
-              <span class="spacer"></span>
-              <span id="workbench-response-size" class="muted"></span>
-              <div id="workbench-response-views" class="message-views" role="group" data-aria="workbenchResponseView" aria-label="Response view">
-                <button type="button" data-workbench-response-view="raw" data-i18n="raw">Raw</button>
-                <button type="button" data-workbench-response-view="hex" data-i18n="hex">Hex</button>
+              <p class="message-notice" data-i18n="workbenchSourceHint">Edit the request line, headers and body together. Check the target service before sending.</p>
+              <div class="panel-header workbench-message-actions">
+                <button id="workbench-clear-headers" type="button" data-i18n="workbenchClearHeaders">Clear headers</button>
+                <button id="workbench-replace-body" type="button" data-i18n="workbenchReplaceBody">Clear body</button>
               </div>
+              <p id="workbench-request-notice" class="message-notice" role="status" hidden></p>
+              <textarea id="workbench-request-message" maxlength="65536" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="workbench-request-notice"></textarea>
+            </section>
+            <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="workbench-request" data-aria="workbenchResize" aria-label="Resize request and response panels"></div>
+            <section id="workbench-response" class="surface editor decoder-editor" aria-labelledby="workbench-response-title">
+              <div class="panel-header">
+                <h2 id="workbench-response-title" data-i18n="response">Response</h2>
+                <span class="spacer"></span>
+                <span id="workbench-response-size" class="muted"></span>
+                <div id="workbench-response-views" class="message-views" role="group" data-aria="workbenchResponseView" aria-label="Response view">
+                  <button type="button" data-workbench-response-view="raw" data-i18n="raw">Raw</button>
+                  <button type="button" data-workbench-response-view="hex" data-i18n="hex">Hex</button>
+                </div>
+              </div>
+              <div id="workbench-history" class="workbench-history" role="group" data-aria="workbenchHistory" aria-label="Send history" hidden>
+                <button id="workbench-history-prev" type="button" data-i18n="workbenchHistoryPrev">Previous</button>
+                <span id="workbench-history-position" role="status" class="muted"></span>
+                <button id="workbench-history-next" type="button" data-i18n="workbenchHistoryNext">Next</button>
+                <button id="workbench-history-restore" type="button" data-i18n="workbenchRestore">Restore to editor</button>
+              </div>
+              <p id="workbench-response-empty" class="empty" data-i18n="workbenchResponseEmpty">The response appears after you send the draft.</p>
+              <details id="workbench-response-request" class="workbench-sent-request" hidden>
+                <summary data-i18n="workbenchSentRequest">Sent request</summary>
+                <pre id="workbench-history-request-message" tabindex="0"></pre>
+              </details>
+              <p id="workbench-response-notice" class="message-notice" role="status" hidden></p>
+              <textarea id="workbench-response-message" readonly spellcheck="false" data-aria="workbenchResponseMessage" aria-label="Response message" hidden></textarea>
+            </section>
+          </div>
+          <div id="workbench-inspector-divider" class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="workbench-inspector" data-aria="resizeDetails" aria-label="Resize message details"></div>
+          <aside id="workbench-inspector" class="surface details workbench-inspector" aria-labelledby="workbench-inspector-title">
+            <div class="panel-header">
+              <h2 id="workbench-inspector-title" data-i18n="inspector">Inspector</h2>
+              <span class="spacer"></span>
+              <button id="workbench-hide-inspector" type="button" class="dismiss" data-aria="hideDetails" aria-label="Hide details">×</button>
             </div>
-            <div id="workbench-history" class="workbench-history" role="group" data-aria="workbenchHistory" aria-label="Send history" hidden>
-              <button id="workbench-history-prev" type="button" data-i18n="workbenchHistoryPrev">Previous</button>
-              <span id="workbench-history-position" role="status" class="muted"></span>
-              <button id="workbench-history-next" type="button" data-i18n="workbenchHistoryNext">Next</button>
-              <button id="workbench-history-restore" type="button" data-i18n="workbenchRestore">Restore to editor</button>
-            </div>
-            <p id="workbench-response-empty" class="empty" data-i18n="workbenchResponseEmpty">The response appears after you send the draft.</p>
-            <details id="workbench-response-request" class="workbench-sent-request" hidden>
-              <summary data-i18n="workbenchSentRequest">Sent request</summary>
-              <pre id="workbench-history-request-message" tabindex="0"></pre>
-            </details>
-            <p id="workbench-response-notice" class="message-notice" role="status" hidden></p>
-            <textarea id="workbench-response-message" readonly spellcheck="false" data-aria="workbenchResponseMessage" aria-label="Response message" hidden></textarea>
-          </section>
+            <div id="workbench-inspector-fields" class="details-content"></div>
+          </aside>
         </div>
         <p id="workbench-status" class="workbench-status" role="status"></p>
       </div>

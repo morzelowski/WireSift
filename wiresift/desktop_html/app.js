@@ -187,12 +187,16 @@
     steps: [], activeStep: null, nextStep: 1, historyOpen: false, pending: null };
   const workbench = {
     open: false, fromVariants: false, drafts: new Map(), active: null, pending: null, approving: false, originControl: null,
-    notice: "", storage: newWorkbenchStorage(),
+    notice: "", storage: newWorkbenchStorage(), inspectorVisible: true,
   };
   const activity = { open: false, tab: "recent", events: [], selected: null, loading: false, error: "", lastImport: null };
   let replayAttempt = 0;
+  let visibleProxyTab = null;
   const annotationDrafts = new Map();
   const inspectorExpansion = new Map();
+  const workbenchInspectorExpansion = new Map();
+  const workbenchInspectorWindows = new Map();
+  let renderedWorkbenchInspectorDraft = null;
   let detailView = "inspector";
   let renderedDetails;
   let visibleDraft = null;
@@ -3169,9 +3173,204 @@
       || storage.error === "workbench_save_unconfirmed" || Boolean(workbench.pending) || workspaceLocked();
   }
 
+  function workbenchEncodedRows(value) {
+    const rows = [];
+    const decodeField = raw => {
+      if (/%(?![0-9a-fA-F]{2})/.test(raw)) return { value: raw, valid: false };
+      try {
+        return { value: decodeURIComponent(raw.replaceAll("+", " ")), valid: true };
+      } catch {
+        return { value: raw, valid: false };
+      }
+    };
+    for (const segment of value.split("&")) {
+      if (!segment) continue;
+      const separator = segment.indexOf("=");
+      const rawName = separator < 0 ? segment : segment.slice(0, separator);
+      const rawValue = separator < 0 ? null : segment.slice(separator + 1);
+      const name = decodeField(rawName);
+      const field = rawValue === null ? null : decodeField(rawValue);
+      rows.push({ rawName, rawValue, name: name.value, value: field?.value ?? null,
+        decode: !name.valid || field?.valid === false ? "invalid"
+          : name.value !== rawName || field !== null && field.value !== rawValue ? "decoded" : "raw" });
+    }
+    return { rows };
+  }
+
+  function workbenchCookieRows(headers) {
+    const rows = [];
+    for (const [name, value] of headers) {
+      if (name.toLowerCase() !== "cookie") continue;
+      let start = 0;
+      let quoted = false;
+      let escaped = false;
+      for (let index = 0; index <= value.length; index++) {
+        if (index < value.length) {
+          const character = value[index];
+          if (character === "\\" && quoted && !escaped) { escaped = true; continue; }
+          if (character === '"' && !escaped) quoted = !quoted;
+          if (character !== ";" || quoted) { escaped = false; continue; }
+        }
+        const part = value.slice(start, index).trim();
+        if (part) {
+          const separator = part.indexOf("=");
+          rows.push({ name: (separator < 0 ? part : part.slice(0, separator)).trim(),
+            value: separator < 0 ? null : part.slice(separator + 1).trim() });
+        }
+        start = index + 1;
+        escaped = false;
+      }
+    }
+    return { rows };
+  }
+
+  function workbenchResponseHeaders(response) {
+    if (!response) return [];
+    const lines = response.head.replaceAll("\r\n", "\n").split("\n").slice(1);
+    const rows = [];
+    for (const line of lines) {
+      const separator = line.indexOf(":");
+      if (separator <= 0) continue;
+      rows.push({ name: line.slice(0, separator), value: line.slice(separator + 1).trimStart() });
+    }
+    return rows;
+  }
+
+  function workbenchResponseCookies(headers) {
+    const rows = [];
+    for (const header of headers) {
+      if (header.name.toLowerCase() !== "set-cookie") continue;
+      const pair = header.value.split(";", 1)[0].trim();
+      const separator = pair.indexOf("=");
+      if (separator <= 0) continue;
+      rows.push({ name: pair.slice(0, separator).trim(), value: pair.slice(separator + 1).trim() });
+    }
+    return { rows };
+  }
+
+  function workbenchFieldWindow(total, saved, direction = "current") {
+    let start = saved && saved.start < total ? saved.start : 0;
+    let end = Math.min(total, Math.max(start + 1, saved?.end ?? 64));
+    if (direction === "more" && end < total) {
+      end = Math.min(total, end + 64);
+      start = Math.max(0, end - 128);
+    } else if (direction === "earlier" && start) {
+      start = Math.max(0, start - 64);
+      end = Math.min(total, start + 128);
+    }
+    return { start, end };
+  }
+
+  function workbenchDetailGroup(key, title, rows, rerender, options = {}) {
+    // The editable message is bounded, but a long query can contain thousands
+    // of fields. Keep the Inspector DOM small while making every field reachable.
+    const { start, end } = workbenchFieldWindow(rows.length, workbenchInspectorWindows.get(key));
+    const group = detailGroup(key, title, rows.slice(start, end), { ...options, counted: false });
+    if (options.counted !== false) {
+      const count = rows.length && (start || end < rows.length)
+        ? `${humanNumber(start + 1)}–${humanNumber(end)} / ${humanNumber(rows.length)}`
+        : humanNumber(rows.length);
+      group.querySelector("summary").append(" ", node("span", count, "inspector-count"));
+    }
+    if (start || end < rows.length) {
+      const controls = node("div", "", "inspector-field-nav");
+      const add = (label, direction) => {
+        const button = node("button", tr(label));
+        button.type = "button";
+        button.dataset.inspectorPage = direction;
+        button.addEventListener("click", () => {
+          workbenchInspectorWindows.set(key, workbenchFieldWindow(rows.length, { start, end }, direction));
+          rerender();
+          const current = [...$("workbench-inspector-fields").querySelectorAll("[data-inspector-group]")]
+            .find(item => item.dataset.inspectorGroup === key);
+          (current.querySelector(`[data-inspector-page="${direction}"]`) ?? current.querySelector("summary"))
+            .focus({ preventScroll: true });
+        });
+        controls.append(button);
+      };
+      if (start) add("inspectorEarlierFields", "earlier");
+      if (end < rows.length) add("inspectorMoreFields", "more");
+      group.append(controls);
+    }
+    return group;
+  }
+
+  function syncWorkbenchInspector() {
+    const visible = workbench.inspectorVisible;
+    $("workbench-inspector").hidden = !visible;
+    $("workbench-inspector-divider").hidden = !visible;
+    $("workbench-layout").classList.toggle("inspector-hidden", !visible);
+    $("workbench-show-inspector").hidden = visible;
+    $("workbench-show-inspector").setAttribute("aria-expanded", String(visible));
+  }
+
+  function renderWorkbenchInspector(draft, response) {
+    const panel = $("workbench-inspector-fields");
+    if (draft !== renderedWorkbenchInspectorDraft) {
+      workbenchInspectorWindows.clear();
+      renderedWorkbenchInspectorDraft = draft;
+    }
+    for (const group of panel.querySelectorAll("[data-inspector-group]")) {
+      workbenchInspectorExpansion.set(group.dataset.inspectorGroup, group.open);
+    }
+    const focusedGroup = panel.contains(document.activeElement)
+      ? document.activeElement.closest("[data-inspector-group]")?.dataset.inspectorGroup : null;
+    if (!draft) {
+      panel.replaceChildren(node("p", tr("workbenchEmpty"), "empty"));
+      return;
+    }
+    const parsed = parseEditableRequest(draft);
+    if (parsed.error) {
+      panel.replaceChildren(node("p", tr(parsed.error), "empty"));
+      return;
+    }
+    const origin = replayOrigin(draft.origin) ? new URL(draft.origin) : null;
+    const attrs = [
+      { name: tr("method"), value: parsed.method },
+      { name: tr("path"), value: parsed.path },
+      { name: tr("host"), value: parsed.headers.find(([name]) => name.toLowerCase() === "host")?.[1] ?? origin?.host ?? null },
+      { name: tr("inspectorScheme"), value: origin?.protocol.slice(0, -1) ?? null },
+      { name: tr("inspectorHttpVersion"), value: "HTTP/1.1" },
+    ];
+    const queryAt = parsed.path.indexOf("?");
+    const query = workbenchEncodedRows(queryAt < 0 ? "" : parsed.path.slice(queryAt + 1));
+    const contentType = parsed.headers.find(([name]) => name.toLowerCase() === "content-type")?.[1] ?? "";
+    const formType = contentType.split(";", 1)[0].trim().toLowerCase();
+    let form = { rows: [], notice: "inspectorNotForm" };
+    if (formType === "application/x-www-form-urlencoded") {
+      try {
+        const charset = /(?:^|;)\s*charset\s*=\s*([^;]+)/i.exec(contentType)?.[1]?.replaceAll('"', "").trim();
+        if (charset && !["utf-8", "utf8"].includes(charset.toLowerCase())) throw new TypeError("Unsupported charset");
+        form = { ...workbenchEncodedRows(utf8Decoder.decode(parsed.body)), notice: "" };
+      } catch {
+        form = { rows: [], notice: "inspectorUnsupportedForm" };
+      }
+    }
+    const cookies = workbenchCookieRows(parsed.headers);
+    const requestHeaders = parsed.headers.map(([name, value]) => ({ name, value }));
+    const responseHeaders = workbenchResponseHeaders(response);
+    const responseCookies = workbenchResponseCookies(responseHeaders);
+    const rerender = () => renderWorkbenchInspector(draft, response);
+    const groups = [
+      workbenchDetailGroup("workbenchAttributes", "inspectorRequestAttributes", attrs, rerender, { opened: true }),
+      workbenchDetailGroup("workbenchQuery", "inspectorQuery", query.rows, rerender),
+      workbenchDetailGroup("workbenchForm", "inspectorForm", form.rows, rerender,
+        { notices: form.notice ? [form.notice] : [] }),
+      workbenchDetailGroup("workbenchRequestCookies", "inspectorRequestCookies", cookies.rows, rerender),
+      workbenchDetailGroup("workbenchResponseCookies", "inspectorResponseCookies", responseCookies.rows, rerender),
+      workbenchDetailGroup("workbenchRequestHeaders", "requestHeaders", requestHeaders, rerender),
+      workbenchDetailGroup("workbenchResponseHeaders", "responseHeaders", responseHeaders, rerender,
+        { notices: response ? [] : ["workbenchResponseEmpty"] }),
+    ];
+    for (const group of groups) group.open = workbenchInspectorExpansion.get(group.dataset.inspectorGroup) ?? group.open;
+    panel.replaceChildren(...groups);
+    groups.find(group => group.dataset.inspectorGroup === focusedGroup)?.querySelector("summary").focus({ preventScroll: true });
+  }
+
   function renderWorkbench() {
     if (!workbench.open) return;
     renderWorkbenchStorage();
+    syncWorkbenchInspector();
     const draft = workbench.drafts.get(workbench.active);
     syncWorkbenchComparisonControls(draft);
     $("workbench-duplicate").disabled = !canDuplicateWorkbenchDraft(draft);
@@ -3198,6 +3397,7 @@
     }
     if (!draft) {
       clearWorkbenchFields();
+      renderWorkbenchInspector(null, null);
       return;
     }
 
@@ -3267,6 +3467,7 @@
       : capture.pending || capture.uncertain ? tr("workbenchCaptureBusy")
       : result ? tr("workbenchResult", { status: result.status, ms: humanNumber(result.durationMs, 1) }) : "";
     if (status.textContent !== statusText) status.textContent = statusText;
+    renderWorkbenchInspector(draft, result);
   }
 
   function seedWorkbenchDraft(seed) {
@@ -6197,6 +6398,18 @@
     }
   }
 
+  function ensureProxyTabVisible() {
+    const nav = $("proxy-tabs");
+    if (nav.hidden) return;
+    const scroll = nav.querySelector(".proxy-tab-scroll");
+    const selected = scroll.querySelector('[aria-current="page"]');
+    if (!selected) return;
+    const bounds = scroll.getBoundingClientRect();
+    const tab = selected.getBoundingClientRect();
+    if (tab.left < bounds.left) scroll.scrollLeft -= bounds.left - tab.left;
+    else if (tab.right > bounds.right) scroll.scrollLeft += tab.right - bounds.right;
+  }
+
   function syncSubview() {
     const open = settings.source !== null;
     const fromProxy = settings.source === "proxy";
@@ -6213,6 +6426,7 @@
     const standalone = variants.open || comparisonInput.open || statistics;
     const overWorkspace = open || comparing || decoding || editing || organizing || activity.open || searching || standalone;
     const targetNav = state.view === "target" && !overWorkspace;
+    const proxyNav = state.view === "proxy" && (!overWorkspace || fromProxy);
     const scopeOpen = targetNav && scope.open;
     const apiOpen = targetNav && api.open;
     const reviewOpen = targetNav && review.open;
@@ -6236,6 +6450,12 @@
     workspace.dataset.mapCompare = String(mapCompareOpen);
     workspace.dataset.resourceAnalysis = String(analysisOpen);
     $("target-tabs").hidden = !targetNav;
+    $("proxy-tabs").hidden = !proxyNav;
+    for (const [id, active] of [["proxy-history-tab", proxyNav && !fromProxy], ["proxy-settings-toggle", proxyNav && fromProxy]]) {
+      if (active) $(id).setAttribute("aria-current", "page");
+      else $(id).removeAttribute("aria-current");
+    }
+    document.querySelector(".subbar-row").hidden = fromProxy;
     for (const [id, active] of [["target-site-map", siteMapOpen()], ["target-scope", scope.open],
       ["target-api", api.open], ["target-review", review.open], ["target-map-compare", mapCompare.open],
       ["target-resource-analysis", analysisOpen]]) {
@@ -6276,7 +6496,7 @@
     const activeWorkspace = statistics ? "statistics" : searching ? "search" : activity.open ? "activity" : organizing ? "organizer"
       : variants.open ? "variants" : comparisonInput.open ? "comparer"
       : editing || comparingDraft ? "workbench"
-      : decoding ? "decoder" : open ? "settings" : state.view;
+      : decoding ? "decoder" : open ? (fromProxy ? "proxy" : "settings") : state.view;
     for (const name of ["proxy", "search", "target", "workbench", "variants", "organizer", "decoder", "comparer", "statistics", "activity", "settings"]) {
       const button = $(`workspace-${name}`);
       if (activeWorkspace === name) button.setAttribute("aria-current", "page");
@@ -6289,15 +6509,10 @@
       = $("workspace-search").disabled = $("workspace-variants").disabled = $("workspace-comparer").disabled
       = $("workspace-statistics").disabled = blocked;
     $("workspace-activity").disabled = state.projectAction !== null || pendingAnnotation !== null || evidence?.saving === true || savingReport;
+    $("proxy-history-tab").disabled = fromProxy && blocked;
     const toggle = $("proxy-settings-toggle");
-    toggle.hidden = !captureAvailable || state.view !== "proxy" || (overWorkspace && !fromProxy);
-    toggle.disabled = blocked;
+    toggle.disabled = blocked || !captureAvailable;
     toggle.setAttribute("aria-expanded", String(fromProxy));
-    const toggleKey = fromProxy ? "history" : "proxySettings";
-    if (toggle.dataset.i18n !== toggleKey) {
-      toggle.dataset.i18n = toggleKey;
-      toggle.textContent = tr(toggleKey);
-    }
 
     const backKey = state.view === "target" ? (resourceAnalysis.selection ? "resourceAnalysisReturn"
       : scope.open ? "settingsBackScope" : api.open ? "apiBack" : review.open ? "reviewBack"
@@ -6315,7 +6530,7 @@
     }
 
     const title = $("workspace-title");
-    title.classList.toggle("sr-only", targetNav);
+    title.classList.toggle("sr-only", targetNav || proxyNav);
     const key = statistics ? "trafficStatisticsTitle" : searching ? "projectSearchTitle" : activity.open ? "activity" : organizing ? "organizer"
       : variants.open ? "variantsTitle" : comparisonInput.open ? "comparerTitle"
       : comparingDraft ? "compareDraftTitle" : editing ? "workbench"
@@ -6326,6 +6541,11 @@
     if (title.dataset.i18n !== key) {
       title.dataset.i18n = key;
       title.textContent = tr(key);
+    }
+    const selectedProxyTab = proxyNav ? fromProxy ? "settings" : "history" : null;
+    if (visibleProxyTab !== selectedProxyTab) {
+      visibleProxyTab = selectedProxyTab;
+      ensureProxyTabVisible();
     }
   }
 
@@ -7144,6 +7364,7 @@
     for (const item of document.querySelectorAll("[data-i18n]")) item.textContent = tr(item.dataset.i18n);
     for (const item of document.querySelectorAll("[data-placeholder]")) item.placeholder = tr(item.dataset.placeholder);
     for (const item of document.querySelectorAll("[data-aria]")) item.setAttribute("aria-label", tr(item.dataset.aria));
+    syncSettingsNavSearch();
     if (state.view === "target") renderTree();
     renderResourceBranches();
     renderRows();
@@ -7162,6 +7383,7 @@
     renderScopeRules();
     renderOrganizer();
     syncControls();
+    ensureProxyTabVisible();
   }
 
   function setTheme(theme, persist = true) {
@@ -7956,7 +8178,21 @@
     const control = settings.category === "appearance" ? $("settings-theme")
       : settings.category === "network" ? ($("network-route").disabled ? $("settings-network-nav") : $("network-route"))
       : $("capture-host").disabled || settings.editorIndex === null ? $("settings-listeners-nav") : $("capture-host");
-    control.focus();
+    (control.hidden ? $("settings-nav-search") : control).focus();
+  }
+
+  function syncSettingsNavSearch() {
+    const normalize = value => value.toLocaleLowerCase(state.locale).normalize("NFD").replace(/\p{M}/gu, "");
+    const query = normalize($("settings-nav-search").value.trim());
+    let matches = 0;
+    for (const [name, key] of [["listeners", "proxyListeners"], ["network", "settingsNetwork"], ["appearance", "appearance"]]) {
+      const button = $(`settings-${name}-nav`);
+      const terms = [tr(key), name === "network" ? "DNS" : "", ...$(`settings-${name}`).querySelectorAll("[data-i18n]")].map(item =>
+        typeof item === "string" ? item : tr(item.dataset.i18n));
+      button.hidden = (name !== "appearance" && !captureAvailable) || !normalize(terms.join(" ")).includes(query);
+      if (!button.hidden) matches++;
+    }
+    $("settings-nav-empty").hidden = matches !== 0;
   }
 
   function showSettingsCategory(category) {
@@ -7965,10 +8201,10 @@
       const current = name === settings.category;
       $(`settings-${name}`).hidden = !current;
       const button = $(`settings-${name}-nav`);
-      button.hidden = name !== "appearance" && !captureAvailable;
       if (current) button.setAttribute("aria-current", "page");
       else button.removeAttribute("aria-current");
     }
+    syncSettingsNavSearch();
     if (settings.category === "network") {
       syncCaControls();
       loadCaStatus();
@@ -7986,6 +8222,7 @@
     closeComparison(false);
     current().scrollTop = $("history-scroll").scrollTop;
     settings.source = source;
+    $("settings-nav-search").value = "";
     if (source === "proxy" && settings.editorIndex === null) editListener(0);
     showSettingsCategory(source === "proxy" ? "listeners" : settings.category);
     syncControls();
@@ -8465,6 +8702,14 @@
     else openSettings("global");
   });
   $("settings-back").addEventListener("click", () => closeSettings());
+  $("settings-nav-search").addEventListener("input", syncSettingsNavSearch);
+  $("settings-nav-search").addEventListener("keydown", event => {
+    if (event.key !== "Escape" || !event.currentTarget.value) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.value = "";
+    syncSettingsNavSearch();
+  });
   for (const category of ["listeners", "network", "appearance"]) {
     $(`settings-${category}-nav`).addEventListener("click", () => showSettingsCategory(category));
   }
@@ -8685,6 +8930,9 @@
   });
   $("history-filter-retry").addEventListener("click", () => void loadHistoryPresets());
   $("workspace-proxy").addEventListener("click", () => switchWorkspace("proxy"));
+  $("proxy-history-tab").addEventListener("click", () => {
+    if (settings.source === "proxy") closeSettings(false);
+  });
   $("workspace-target").addEventListener("click", () => switchWorkspace("target"));
   $("workspace-search").addEventListener("click", openProjectSearch);
   $("project-search-back").addEventListener("click", () => closeProjectSearch());
@@ -9047,6 +9295,16 @@
     renderOrganizerPreview();
   });
   $("workbench-send").addEventListener("click", () => void sendReplay());
+  $("workbench-show-inspector").addEventListener("click", () => {
+    workbench.inspectorVisible = true;
+    renderWorkbench();
+    $("workbench-inspector-fields").querySelector("summary")?.focus({ preventScroll: true });
+  });
+  $("workbench-hide-inspector").addEventListener("click", () => {
+    workbench.inspectorVisible = false;
+    renderWorkbench();
+    $("workbench-show-inspector").focus({ preventScroll: true });
+  });
   $("workbench-compare-target").addEventListener("change", () => syncWorkbenchComparisonControls(workbench.drafts.get(workbench.active)));
   $("workbench-compare-open").addEventListener("click", () => void openWorkbenchComparison());
   $("workbench-cancel").addEventListener("click", () => void cancelReplay());
@@ -9383,7 +9641,7 @@
   });
   document.querySelector(".workspace").addEventListener("focusin", event => {
     const control = event.target;
-    if (control.closest("#proxy-settings-panel, #proxy-settings-toggle, #settings-back, #comparison-panel, #compare-back, #decoder-panel, #decoder-back, #workbench-panel, #workbench-back, #organizer-panel, #organizer-back")) return;
+    if (control.closest("#proxy-settings-panel, #proxy-tabs, #settings-back, #comparison-panel, #compare-back, #decoder-panel, #decoder-back, #workbench-panel, #workbench-back, #organizer-panel, #organizer-back")) return;
     if (control.closest("#target-tabs, #scope-panel, #activity-panel, #activity-back, #variants-panel, #comparison-input-panel")) return;
     if (control.closest("#review-panel")) {
       review.focus = control.closest("[data-review-key]") ? "row" : control;
@@ -9708,7 +9966,8 @@
     ["message-pair", 50, 25, 75], ["message-area", 76, 51, 82],
     ["project-search-layout", 35, 22, 63], ["project-search-pair", 50, 25, 75],
     ["resource-analysis-layout", 38, 22, 63], ["resource-analysis-pair", 50, 25, 75],
-    ["comparison-pair", 50, 25, 75], ["decoder-pair", 50, 25, 75], ["workbench-pair", 50, 25, 75],
+    ["comparison-pair", 50, 25, 75], ["decoder-pair", 50, 25, 75],
+    ["workbench-pair", 50, 25, 75], ["workbench-layout", 76, 58, 85],
     ["organizer-workspace", 24, 20, 45], ["organizer-main", 32, 18, 60], ["organizer-pair", 50, 25, 75],
     ["activity-split", 56, 40, 72], ["review-split", 60, 38, 70],
   ].map(([id, initialValue, minimum, maximum]) => bindSplitter($(id), initialValue, minimum, maximum));
@@ -9720,6 +9979,7 @@
     for (const reset of resetSplitters) reset();
   });
   restoreHistoryColumns();
+  window.addEventListener("resize", ensureProxyTabVisible);
   setTheme(preference("theme") ?? window.wiresiftTheme, false);
   setReadingAppearance(preference("editor-text-size"), preference("table-density"));
   setLocale(preference("locale") ?? window.wiresiftLocale ?? navigator.language);
