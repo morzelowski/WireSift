@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
+from .diagnostics import DiagnosticRecord
 from .listener_settings import HTTP_LISTENER_LIMIT, NetworkSettings
 from .model import BodyChunk, Exchange, RelayConnection
 from .native_proxy import NativeProxy
@@ -92,8 +93,8 @@ class CaptureSession:
         self._writer_ready = threading.Event()
         self._writer_start_error: Exception | None = None
         self._settled_signature: tuple[int, int, int, int, int] | None = None
-        self._pending: queue.Queue[BodyChunk | Exchange | RelayConnection] = queue.Queue(maxsize=128)
-        self._deferred: BodyChunk | Exchange | RelayConnection | None = None
+        self._pending: queue.Queue[BodyChunk | Exchange | RelayConnection | DiagnosticRecord] = queue.Queue(maxsize=128)
+        self._deferred: BodyChunk | Exchange | RelayConnection | DiagnosticRecord | None = None
         self._failed_body_tokens: set[str] = set()
         if relay:
             if target is None:
@@ -129,6 +130,8 @@ class CaptureSession:
         self._ports: tuple[int, ...] = ()
         self._saved = 0
         self._queue_drops = 0
+        self._diagnostic_drops = 0
+        self._pending_diagnostics = 0
         self._failed = 0
         self._stop_failures = 0
         self._writer_failed = False
@@ -276,6 +279,38 @@ class CaptureSession:
             result.cancel()
             raise ProjectBusyError("Capture history read timed out") from None
 
+    def drain_failure_details(self) -> tuple[list[dict[str, object]], int]:
+        """Drain bounded, payload-free listener failures for this capture session."""
+        details: list[dict[str, object]] = []
+        dropped = 0
+        for listener in self._listeners:
+            if isinstance(listener, NativeProxy):
+                records, overflow = listener.drain_failure_details()
+                details.extend(records)
+                dropped += overflow
+        with self._lock:
+            dropped += self._diagnostic_drops
+            self._diagnostic_drops = 0
+        return details, dropped
+
+    def record_diagnostic(self, record: DiagnosticRecord) -> bool:
+        """Persist a diagnostic through the active project's sole writer."""
+        if not isinstance(record, DiagnosticRecord):
+            raise TypeError("Expected a diagnostic record.")
+        with self._lifecycle:
+            if not self._ports or self._stopping or self._drained.is_set():
+                return False
+            with self._lock:
+                self._pending_diagnostics += 1
+            try:
+                self._pending.put_nowait(record)
+            except queue.Full:
+                with self._lock:
+                    self._pending_diagnostics -= 1
+                    self._diagnostic_drops += 1
+                return False
+            return True
+
     def _record(self, exchange: BodyChunk | Exchange | RelayConnection) -> None:
         if self._discard_records:
             return
@@ -369,7 +404,9 @@ class CaptureSession:
                     event = self._pending.get(timeout=remaining)
                 except queue.Empty:
                     break
-            if isinstance(event, RelayConnection) or (isinstance(event, Exchange) and event.capture_token is None):
+            if not isinstance(event, BodyChunk) and not (
+                isinstance(event, Exchange) and event.capture_token is not None
+            ):
                 self._deferred = event
                 break
             batch.append(event)
@@ -377,7 +414,9 @@ class CaptureSession:
 
     def _serve_project_read(self, project: Project) -> None:
         reads = self._project_reads
-        if reads is None or self._stopping or self._pending.qsize() >= HTTP_BATCH_LIMIT:
+        with self._lock:
+            diagnostics_pending = self._pending_diagnostics > 0
+        if reads is None or self._stopping or diagnostics_pending or self._pending.qsize() >= HTTP_BATCH_LIMIT:
             return
         try:
             request = reads.get_nowait()
@@ -436,15 +475,21 @@ class CaptureSession:
                     count = len(legacy_batch)
                 elif recorded_batch is not None:
                     count = sum(isinstance(event, Exchange) for event in recorded_batch)
+                elif isinstance(exchange, DiagnosticRecord):
+                    count = 0
                 else:
                     count = 1
                 if project is None:
                     with self._lock:
                         self._failed += count
+                        if isinstance(exchange, DiagnosticRecord):
+                            self._pending_diagnostics -= 1
                     continue
                 try:
                     if isinstance(exchange, RelayConnection):
                         project.append_relay(exchange)
+                    elif isinstance(exchange, DiagnosticRecord):
+                        project.append_diagnostic(exchange)
                     elif recorded_batch is not None:
                         project.append_recorded_http_batch(recorded_batch)
                     else:
@@ -456,6 +501,10 @@ class CaptureSession:
                 else:
                     with self._lock:
                         self._saved += count
+                finally:
+                    if isinstance(exchange, DiagnosticRecord):
+                        with self._lock:
+                            self._pending_diagnostics -= 1
         finally:
             try:
                 if project is not None:

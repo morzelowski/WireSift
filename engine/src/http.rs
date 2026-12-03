@@ -44,6 +44,8 @@ pub(crate) enum Framing {
 #[derive(Debug)]
 pub(crate) enum HttpError {
     Io,
+    ConnectionReset,
+    BrokenPipe,
     Timeout,
     UnexpectedEof,
     HeaderTooLarge,
@@ -52,6 +54,37 @@ pub(crate) enum HttpError {
     UnsupportedTransfer,
     Upgrade,
     Expectation,
+    BodyWrite(Box<HttpError>),
+}
+
+impl HttpError {
+    pub(crate) fn root(&self) -> &Self {
+        match self {
+            Self::BodyWrite(error) => error.root(),
+            error => error,
+        }
+    }
+
+    pub(crate) fn is_body_write(&self) -> bool {
+        matches!(self, Self::BodyWrite(_))
+    }
+
+    pub(crate) fn reason_code(&self) -> &'static str {
+        match self.root() {
+            Self::ConnectionReset => "connection_reset",
+            Self::BrokenPipe => "broken_pipe",
+            Self::Timeout => "timeout",
+            Self::UnexpectedEof => "unexpected_eof",
+            Self::HeaderTooLarge => "header_too_large",
+            Self::UnsupportedVersion => "unsupported_http_version",
+            Self::UnsupportedTransfer => "unsupported_transfer_encoding",
+            Self::Upgrade => "unsupported_upgrade",
+            Self::Expectation => "unsupported_expectation",
+            Self::Invalid => "invalid_http",
+            Self::Io => "io_error",
+            Self::BodyWrite(_) => unreachable!(),
+        }
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -252,7 +285,9 @@ where
         }
     }
     if chunked_output {
-        write_all(writer, b"0\r\n\r\n", idle).await?;
+        write_all(writer, b"0\r\n\r\n", idle)
+            .await
+            .map_err(|error| HttpError::BodyWrite(Box::new(error)))?;
     }
     Ok(capture)
 }
@@ -282,6 +317,8 @@ async fn with_idle<T>(
         .map_err(|error| match error.kind() {
             io::ErrorKind::TimedOut => HttpError::Timeout,
             io::ErrorKind::UnexpectedEof => HttpError::UnexpectedEof,
+            io::ErrorKind::ConnectionReset => HttpError::ConnectionReset,
+            io::ErrorKind::BrokenPipe => HttpError::BrokenPipe,
             _ => HttpError::Io,
         })
 }
@@ -313,11 +350,17 @@ where
             .unwrap_or(CHUNK_SIZE);
         let count = available.len().min(CHUNK_SIZE).min(budget);
         if chunked_output {
-            write_all(writer, format!("{count:x}\r\n").as_bytes(), idle).await?;
+            write_all(writer, format!("{count:x}\r\n").as_bytes(), idle)
+                .await
+                .map_err(|error| HttpError::BodyWrite(Box::new(error)))?;
         }
-        write_all(writer, &available[..count], idle).await?;
+        write_all(writer, &available[..count], idle)
+            .await
+            .map_err(|error| HttpError::BodyWrite(Box::new(error)))?;
         if chunked_output {
-            write_all(writer, b"\r\n", idle).await?;
+            write_all(writer, b"\r\n", idle)
+                .await
+                .map_err(|error| HttpError::BodyWrite(Box::new(error)))?;
         }
         capture.total = capture
             .total
@@ -354,6 +397,7 @@ async fn read_head<R: AsyncBufRead + Unpin>(
         // also time out before sending a header. Neither is a failed request.
         let line = match read_wire_line(reader, &mut wire, limit, idle).await {
             Err(HttpError::UnexpectedEof) if wire.is_empty() => return Ok(None),
+            Err(HttpError::ConnectionReset) if wire.is_empty() => return Ok(None),
             Err(HttpError::Timeout) if wire.is_empty() && close_on_idle_timeout => return Ok(None),
             result => result?,
         };
@@ -561,6 +605,32 @@ mod tests {
         let mut partial = BufReader::new(partial);
         assert!(matches!(
             read_request(&mut partial, IDLE).await,
+            Err(HttpError::UnexpectedEof)
+        ));
+
+        struct Reset;
+        impl tokio::io::AsyncRead for Reset {
+            fn poll_read(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                _buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<io::Result<()>> {
+                std::task::Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
+            }
+        }
+
+        let mut idle = BufReader::new(Reset);
+        assert!(read_request(&mut idle, IDLE).await.unwrap().is_none());
+
+        let mut partial = BufReader::new((&b"GET / HTTP/1.1\r\n"[..]).chain(Reset));
+        assert!(matches!(
+            read_request(&mut partial, IDLE).await,
+            Err(HttpError::ConnectionReset)
+        ));
+
+        let mut upstream = BufReader::new(Reset);
+        assert!(matches!(
+            read_response(&mut upstream, "GET", IDLE).await,
             Err(HttpError::UnexpectedEof)
         ));
     }

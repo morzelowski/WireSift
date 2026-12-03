@@ -18,6 +18,7 @@ use crate::{
 const TCP_BRIDGE_PAYLOAD_LIMIT: usize = 16 * 1024 * 1024;
 type ArchivedFrame<'py> = (u64, u32, u16, u32, Bound<'py, PyBytes>);
 type UpstreamRuleInput = (String, Option<(String, u16)>);
+type FailureRecord = (String, String, Option<String>, String);
 type ArchivedSpan<'py> = (
     u32,
     u32,
@@ -191,6 +192,24 @@ impl Listener {
             self.counts.failed.load(Relaxed),
             self.counts.tls_failed.load(Relaxed),
             self.counts.event_drops.load(Relaxed),
+        )
+    }
+
+    fn drain_failure_details(&self) -> (Vec<FailureRecord>, u64) {
+        let (details, dropped) = self.counts.drain_failure_details(64);
+        (
+            details
+                .into_iter()
+                .map(|detail| {
+                    (
+                        detail.code.to_owned(),
+                        detail.stage.to_owned(),
+                        detail.host,
+                        detail.reason.to_owned(),
+                    )
+                })
+                .collect(),
+            dropped,
         )
     }
 

@@ -339,10 +339,10 @@ async fn connect_via_gateway(
         let request = format!("CONNECT {destination} HTTP/1.1\r\nHost: {destination}\r\n\r\n");
         http::write_all(&mut gateway, request.as_bytes(), IDLE_TIMEOUT)
             .await
-            .map_err(upstream_status)?;
+            .map_err(|error| upstream_status(&error))?;
         let response = http::read_response(&mut gateway, "CONNECT", IDLE_TIMEOUT)
             .await
-            .map_err(upstream_status)?;
+            .map_err(|error| upstream_status(&error))?;
         match response.status {
             200..=299 => return Ok((destination, gateway)),
             403 => return Err(403),

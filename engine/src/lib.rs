@@ -9,7 +9,7 @@ pub mod tcp_stream;
 mod tls;
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
@@ -33,6 +33,7 @@ const CONNECTION_LIMIT: usize = 32;
 // finite per-listener cap without rejecting normal multi-origin page loads.
 const TUNNEL_LIMIT: usize = 128;
 const EVENT_LIMIT: usize = 32;
+const FAILURE_DETAIL_LIMIT: usize = 128;
 const QUEUE_TIMEOUT: Duration = Duration::from_secs(2);
 const STOP_DRAIN_GRACE: Duration = Duration::from_secs(2);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -260,6 +261,66 @@ pub(crate) enum CaptureEvent {
     Exchange(Box<Exchange>),
 }
 
+pub(crate) struct FailureDetail {
+    pub code: &'static str,
+    pub stage: &'static str,
+    pub host: Option<String>,
+    pub reason: &'static str,
+}
+
+impl FailureDetail {
+    fn new(
+        code: &'static str,
+        stage: &'static str,
+        host: Option<&str>,
+        reason: &'static str,
+    ) -> Self {
+        // The project diagnostic never receives a URL, request line, or raw I/O text.
+        let host = host
+            .filter(|host| {
+                !host.is_empty()
+                    && host.len() <= 255
+                    && host.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric()
+                            || matches!(byte, b'.' | b'-' | b':' | b'[' | b']')
+                    })
+            })
+            .map(str::to_owned);
+        Self {
+            code,
+            stage,
+            host,
+            reason,
+        }
+    }
+
+    fn rejected(status: u16) -> Self {
+        Self::new(
+            "proxy_network_failed",
+            "request_rejected",
+            None,
+            status_reason(status),
+        )
+    }
+}
+
+fn status_reason(status: u16) -> &'static str {
+    match status {
+        400 => "http_400",
+        403 => "http_403",
+        405 => "http_405",
+        408 => "http_408",
+        417 => "http_417",
+        431 => "http_431",
+        501 => "http_501",
+        502 => "http_502",
+        503 => "http_503",
+        504 => "http_504",
+        505 => "http_505",
+        _ => "http_error",
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Counters {
     pub dropped: AtomicU64,
@@ -267,6 +328,42 @@ pub(crate) struct Counters {
     pub tls_failed: AtomicU64,
     pub event_drops: AtomicU64,
     active_recordings: AtomicU64,
+    failure_details: Mutex<VecDeque<FailureDetail>>,
+    failure_detail_drops: AtomicU64,
+}
+
+impl Counters {
+    fn push_detail(&self, detail: FailureDetail) {
+        let mut details = self
+            .failure_details
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if details.len() == FAILURE_DETAIL_LIMIT {
+            details.pop_front();
+            self.failure_detail_drops.fetch_add(1, Relaxed);
+        }
+        details.push_back(detail);
+    }
+
+    fn failure(&self, detail: FailureDetail) {
+        self.failed.fetch_add(1, Relaxed);
+        self.push_detail(detail);
+    }
+
+    fn tls_failure(&self, detail: FailureDetail) {
+        self.tls_failed.fetch_add(1, Relaxed);
+        self.push_detail(detail);
+    }
+
+    pub(crate) fn drain_failure_details(&self, limit: usize) -> (Vec<FailureDetail>, u64) {
+        let mut details = self
+            .failure_details
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let drained = details.drain(..limit.min(FAILURE_DETAIL_LIMIT)).collect();
+        let dropped = self.failure_detail_drops.swap(0, Relaxed);
+        (drained, dropped)
+    }
 }
 
 struct RecordingGuard<'a> {
@@ -298,7 +395,12 @@ impl Drop for RecordingGuard<'_> {
             // A task cancelled during recording has no Exchange to report.
             // Panics are counted by the JoinSet instead of twice here.
             if !std::thread::panicking() {
-                self.counters.failed.fetch_add(1, Relaxed);
+                self.counters.failure(FailureDetail::new(
+                    "proxy_network_failed",
+                    "capture_lifecycle",
+                    None,
+                    "cancelled",
+                ));
             }
         }
     }
@@ -507,7 +609,12 @@ impl Capture {
         if let Some(worker) = self.worker.take()
             && worker.join().is_err()
         {
-            self.counters.failed.fetch_add(1, Relaxed);
+            self.counters.failure(FailureDetail::new(
+                "proxy_network_failed",
+                "capture_lifecycle",
+                None,
+                "worker_panic",
+            ));
         }
     }
 }
@@ -542,11 +649,11 @@ async fn accept(
             biased;
             _ = &mut stop => break,
             Some(result) = connections.join_next(), if !connections.is_empty() => {
-                if result.is_err() { counters.failed.fetch_add(1, Relaxed); }
+                if result.is_err() { counters.failure(FailureDetail::new("proxy_network_failed", "capture_lifecycle", None, "worker_panic")); }
             }
             result = listener.accept() => {
                 let Ok((client, client_endpoint)) = result else {
-                    counters.failed.fetch_add(1, Relaxed);
+                    counters.failure(FailureDetail::new("proxy_network_failed", "listener", None, "io_error"));
                     // A queued peer can disconnect before accept completes.
                     tokio::select! {
                         _ = &mut stop => break,
@@ -587,7 +694,7 @@ async fn accept(
                 tokio::select! {
                     result = connections.join_next() => {
                         if result.is_some_and(|result| result.is_err_and(|error| error.is_panic())) {
-                            counters.failed.fetch_add(1, Relaxed);
+                            counters.failure(FailureDetail::new("proxy_network_failed", "capture_lifecycle", None, "worker_panic"));
                         }
                     }
                     _ = tokio::time::sleep(Duration::from_millis(10)) => {}
@@ -599,7 +706,12 @@ async fn accept(
     connections.abort_all();
     while let Some(result) = connections.join_next().await {
         if result.is_err_and(|error| error.is_panic()) {
-            counters.failed.fetch_add(1, Relaxed);
+            counters.failure(FailureDetail::new(
+                "proxy_network_failed",
+                "capture_lifecycle",
+                None,
+                "worker_panic",
+            ));
         }
     }
 }
@@ -634,8 +746,29 @@ async fn handle(
         match timeout_at(deadline, http::read_request(&mut reader, IDLE_TIMEOUT)).await {
             Ok(Ok(Some(request))) => request,
             Ok(Ok(None)) => return,
-            Ok(Err(error)) => return reject(&mut writer, counters, request_status(&error)).await,
-            Err(_) => return reject(&mut writer, counters, 408).await,
+            Ok(Err(error)) => {
+                return reject_detail(
+                    &mut writer,
+                    counters,
+                    request_status(&error),
+                    FailureDetail::new(
+                        "proxy_network_failed",
+                        "request_head",
+                        None,
+                        error.reason_code(),
+                    ),
+                )
+                .await;
+            }
+            Err(_) => {
+                return reject_detail(
+                    &mut writer,
+                    counters,
+                    408,
+                    FailureDetail::new("proxy_network_failed", "request_head", None, "timeout"),
+                )
+                .await;
+            }
         };
     if request.method == "CONNECT" {
         let Routing::Desktop { route, inspection } = routing else {
@@ -691,9 +824,12 @@ async fn handle(
         .duration_since(UNIX_EPOCH)
         .map_or(0, nanos);
     let mut response_started = false;
+    let request_host = request_host(&request).unwrap_or_default().to_owned();
     let result = timeout_at(deadline, async {
-        let (origin, target, wire_target, upstream) =
-            routing.connect_http(&request, listener_endpoint).await?;
+        let (origin, target, wire_target, upstream) = routing
+            .connect_http(&request, listener_endpoint)
+            .await
+            .map_err(|status| ForwardError::status(status, "origin_connect", &request_host))?;
         request.target = target;
         if let Some(tls) = &origin.tls {
             // Fixed HTTPS origins dial directly, so their reader is still empty.
@@ -716,9 +852,21 @@ async fn handle(
                 }
                 Ok(Err(_)) => {
                     counters.tls_failed.fetch_add(1, Relaxed);
-                    Err(502)
+                    Err(ForwardError {
+                        code: "tls_verification_failed",
+                        status: 502,
+                        stage: "origin_tls",
+                        reason: "tls_error",
+                        host: origin.host.clone(),
+                    })
                 }
-                Err(_) => Err(504),
+                Err(_) => Err(ForwardError {
+                    code: "tls_verification_failed",
+                    status: 504,
+                    stage: "origin_tls",
+                    reason: "timeout",
+                    host: origin.host.clone(),
+                }),
             }
         } else {
             let mut upstream = upstream;
@@ -752,17 +900,37 @@ async fn handle(
             }
             recording.disarm();
         }
-        _ if response_started => {
-            counters.failed.fetch_add(1, Relaxed);
+        Ok(Err(error)) if response_started => {
+            counters.failure(error.detail());
             recording.disarm();
         }
-        Ok(Err(status)) => {
+        Err(_) if response_started => {
+            counters.failure(FailureDetail::new(
+                "proxy_network_failed",
+                "capture_lifecycle",
+                Some(&request_host),
+                "timeout",
+            ));
             recording.disarm();
-            reject(&mut writer, counters, status).await;
+        }
+        Ok(Err(error)) => {
+            recording.disarm();
+            reject_detail(&mut writer, counters, error.status, error.detail()).await;
         }
         Err(_) => {
             recording.disarm();
-            reject(&mut writer, counters, 504).await;
+            reject_detail(
+                &mut writer,
+                counters,
+                504,
+                FailureDetail::new(
+                    "proxy_network_failed",
+                    "capture_lifecycle",
+                    Some(&request_host),
+                    "timeout",
+                ),
+            )
+            .await;
         }
     }
 }
@@ -812,33 +980,100 @@ async fn handle_inspected_connect<R, W>(
     let host = endpoint.host();
     let (address, upstream) = match route.connect(endpoint, listener).await {
         Ok(connected) => connected,
-        Err(status) => return reject(writer, counters, status).await,
+        Err(status) => {
+            return reject_detail(
+                writer,
+                counters,
+                status,
+                FailureDetail::new(
+                    "proxy_network_failed",
+                    "origin_connect",
+                    Some(&host),
+                    status_reason(status),
+                ),
+            )
+            .await;
+        }
     };
     let client = match inspection.client.for_host(&host) {
         Ok(client) => client,
-        Err(_) => return reject(writer, counters, 502).await,
+        Err(_) => {
+            return reject_detail(
+                writer,
+                counters,
+                502,
+                FailureDetail::new(
+                    "tls_verification_failed",
+                    "origin_tls",
+                    Some(&host),
+                    "tls_error",
+                ),
+            )
+            .await;
+        }
     };
     let (upstream, metadata) = match timeout(IDLE_TIMEOUT, client.connect(upstream)).await {
         Ok(Ok(connected)) => connected,
         Ok(Err(_)) => {
             counters.tls_failed.fetch_add(1, Relaxed);
-            return reject(writer, counters, 502).await;
+            return reject_detail(
+                writer,
+                counters,
+                502,
+                FailureDetail::new(
+                    "tls_verification_failed",
+                    "origin_tls",
+                    Some(&host),
+                    "tls_error",
+                ),
+            )
+            .await;
         }
-        Err(_) => return reject(writer, counters, 504).await,
+        Err(_) => {
+            return reject_detail(
+                writer,
+                counters,
+                504,
+                FailureDetail::new(
+                    "tls_verification_failed",
+                    "origin_tls",
+                    Some(&host),
+                    "timeout",
+                ),
+            )
+            .await;
+        }
     };
     let acceptor = match inspection.acceptor(&host) {
         Ok(acceptor) => acceptor,
-        Err(_) => return reject(writer, counters, 502).await,
+        Err(_) => {
+            return reject_detail(
+                writer,
+                counters,
+                502,
+                FailureDetail::new(
+                    "tls_verification_failed",
+                    "client_tls",
+                    Some(&host),
+                    "tls_error",
+                ),
+            )
+            .await;
+        }
     };
-    if http::write_all(
+    if let Err(error) = http::write_all(
         writer,
         b"HTTP/1.1 200 Connection Established\r\n\r\n",
         IDLE_TIMEOUT,
     )
     .await
-    .is_err()
     {
-        counters.failed.fetch_add(1, Relaxed);
+        counters.failure(FailureDetail::new(
+            "proxy_network_failed",
+            "client_response_write",
+            Some(&host),
+            error.reason_code(),
+        ));
         return;
     }
     let client_tls = match timeout(IDLE_TIMEOUT, acceptor.accept(join(reader, writer))).await {
@@ -848,8 +1083,22 @@ async fn handle_inspected_connect<R, W>(
             // no peer certificate or HTTP request to classify as a failure.
             return;
         }
-        _ => {
-            counters.tls_failed.fetch_add(1, Relaxed);
+        Ok(Err(error)) => {
+            counters.tls_failure(FailureDetail::new(
+                "tls_verification_failed",
+                "client_tls",
+                Some(&host),
+                io_reason(error.kind()),
+            ));
+            return;
+        }
+        Err(_) => {
+            counters.tls_failure(FailureDetail::new(
+                "tls_verification_failed",
+                "client_tls",
+                Some(&host),
+                "timeout",
+            ));
             return;
         }
     };
@@ -859,7 +1108,12 @@ async fn handle_inspected_connect<R, W>(
         .server_name()
         .is_some_and(|sni| !sni.eq_ignore_ascii_case(&host))
     {
-        counters.tls_failed.fetch_add(1, Relaxed);
+        counters.tls_failure(FailureDetail::new(
+            "tls_verification_failed",
+            "client_tls",
+            Some(&host),
+            "sni_mismatch",
+        ));
         return;
     }
     let (client_read, mut client_write) = split(client_tls);
@@ -867,7 +1121,7 @@ async fn handle_inspected_connect<R, W>(
     let mut upstream = BufReader::new(upstream);
     let origin = Origin {
         scheme: "https",
-        host,
+        host: host.clone(),
         port: address.port(),
         address: Some(address),
         tls: None,
@@ -878,9 +1132,33 @@ async fn handle_inspected_connect<R, W>(
                 Ok(Ok(Some(request))) => request,
                 Ok(Ok(None)) => return,
                 Ok(Err(error)) => {
-                    return reject(&mut client_write, counters, request_status(&error)).await;
+                    return reject_detail(
+                        &mut client_write,
+                        counters,
+                        request_status(&error),
+                        FailureDetail::new(
+                            "proxy_network_failed",
+                            "request_head",
+                            Some(&host),
+                            error.reason_code(),
+                        ),
+                    )
+                    .await;
                 }
-                Err(_) => return reject(&mut client_write, counters, 408).await,
+                Err(_) => {
+                    return reject_detail(
+                        &mut client_write,
+                        counters,
+                        408,
+                        FailureDetail::new(
+                            "proxy_network_failed",
+                            "request_head",
+                            Some(&host),
+                            "timeout",
+                        ),
+                    )
+                    .await;
+                }
             };
         if !matches!(
             request.method.as_str(),
@@ -929,18 +1207,40 @@ async fn handle_inspected_connect<R, W>(
                     return;
                 }
             }
-            _ if response_started => {
-                counters.failed.fetch_add(1, Relaxed);
+            Ok(Err(error)) if response_started => {
+                counters.failure(error.detail());
                 recording.disarm();
                 return;
             }
-            Ok(Err(status)) => {
+            Err(_) if response_started => {
+                counters.failure(FailureDetail::new(
+                    "proxy_network_failed",
+                    "capture_lifecycle",
+                    Some(&host),
+                    "timeout",
+                ));
                 recording.disarm();
-                return reject(&mut client_write, counters, status).await;
+                return;
+            }
+            Ok(Err(error)) => {
+                recording.disarm();
+                return reject_detail(&mut client_write, counters, error.status, error.detail())
+                    .await;
             }
             Err(_) => {
                 recording.disarm();
-                return reject(&mut client_write, counters, 504).await;
+                return reject_detail(
+                    &mut client_write,
+                    counters,
+                    504,
+                    FailureDetail::new(
+                        "proxy_network_failed",
+                        "capture_lifecycle",
+                        Some(&host),
+                        "timeout",
+                    ),
+                )
+                .await;
             }
         }
     }
@@ -959,15 +1259,74 @@ async fn handle_connect<R, W>(
 {
     let upstream = match route.connect(endpoint, listener).await {
         Ok((_, stream)) => stream,
-        Err(status) => return reject(&mut writer, counters, status).await,
+        Err(status) => {
+            return reject_detail(
+                &mut writer,
+                counters,
+                status,
+                FailureDetail::new(
+                    "proxy_network_failed",
+                    "origin_connect",
+                    Some(&endpoint.host()),
+                    status_reason(status),
+                ),
+            )
+            .await;
+        }
     };
-    if let Ok(Err(_)) = timeout(
+    match timeout(
         TUNNEL_LIFETIME,
         public_web::tunnel(reader, writer, upstream),
     )
     .await
     {
-        counters.failed.fetch_add(1, Relaxed);
+        Ok(Err(error)) => counters.failure(FailureDetail::new(
+            "proxy_network_failed",
+            "tunnel",
+            Some(&endpoint.host()),
+            io_reason(error.kind()),
+        )),
+        Err(_) => counters.failure(FailureDetail::new(
+            "proxy_network_failed",
+            "tunnel",
+            Some(&endpoint.host()),
+            "timeout",
+        )),
+        Ok(Ok(())) => {}
+    }
+}
+
+struct ForwardError {
+    code: &'static str,
+    status: u16,
+    stage: &'static str,
+    reason: &'static str,
+    host: String,
+}
+
+impl ForwardError {
+    fn status(status: u16, stage: &'static str, host: &str) -> Self {
+        Self {
+            code: "proxy_network_failed",
+            status,
+            stage,
+            reason: status_reason(status),
+            host: host.to_owned(),
+        }
+    }
+
+    fn http(error: HttpError, stage: &'static str, status: u16, host: &str) -> Self {
+        Self {
+            code: "proxy_network_failed",
+            status,
+            stage,
+            reason: error.reason_code(),
+            host: host.to_owned(),
+        }
+    }
+
+    fn detail(&self) -> FailureDetail {
+        FailureDetail::new(self.code, self.stage, Some(&self.host), self.reason)
     }
 }
 
@@ -986,7 +1345,7 @@ async fn forward<R, W, S>(
     tls: Option<TlsMetadata>,
     close_client: bool,
     send: &mpsc::Sender<CaptureEvent>,
-) -> Result<(Exchange, bool), u16>
+) -> Result<(Exchange, bool), ForwardError>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -1015,7 +1374,10 @@ where
         IDLE_TIMEOUT,
     )
     .await
-    .map_err(upstream_status)?;
+    .map_err(|error| {
+        let status = upstream_status(&error);
+        ForwardError::http(error, "origin_request_write", status, &origin.host)
+    })?;
     if close_client || request_close {
         request_headers.push(header("Connection", b"close"));
     }
@@ -1032,17 +1394,46 @@ where
         }),
     )
     .await
-    .map_err(request_body_status)?;
+    .map_err(|error| {
+        let stage = if error.is_body_write() {
+            "origin_request_write"
+        } else {
+            "request_body_read"
+        };
+        let status = request_body_status(&error);
+        ForwardError::http(error, stage, status, &origin.host)
+    })?;
     timeout(IDLE_TIMEOUT, upstream.flush())
         .await
-        .map_err(|_| 504u16)?
-        .map_err(|_| 502u16)?;
+        .map_err(|_| ForwardError {
+            code: "proxy_network_failed",
+            status: 504,
+            stage: "origin_request_write",
+            reason: "timeout",
+            host: origin.host.clone(),
+        })?
+        .map_err(|error| ForwardError {
+            code: "proxy_network_failed",
+            status: 502,
+            stage: "origin_request_write",
+            reason: io_reason(error.kind()),
+            host: origin.host.clone(),
+        })?;
 
     let response = http::read_response(&mut upstream, &request.method, IDLE_TIMEOUT)
         .await
-        .map_err(upstream_status)?;
+        .map_err(|error| {
+            let status = upstream_status(&error);
+            ForwardError::http(error, "origin_response_head", status, &origin.host)
+        })?;
     if wire_target.is_some() && response.status == 407 {
-        return Err(502);
+        return Err(ForwardError {
+            code: "proxy_network_failed",
+            status: 502,
+            stage: "upstream_auth",
+            reason: "http_407",
+            host: origin.host.clone(),
+        });
     }
     let keep_alive = !request_close
         && !connection_close(&response.headers)
@@ -1077,7 +1468,10 @@ where
         IDLE_TIMEOUT,
     )
     .await
-    .map_err(upstream_status)?;
+    .map_err(|error| {
+        let status = upstream_status(&error);
+        ForwardError::http(error, "client_response_write", status, &origin.host)
+    })?;
     if chunked {
         response_headers.push(header("Transfer-Encoding", b"chunked"));
     }
@@ -1097,12 +1491,32 @@ where
         }),
     )
     .await
-    .map_err(upstream_status)?;
+    .map_err(|error| {
+        let stage = if error.is_body_write() {
+            "client_response_body_write"
+        } else {
+            "origin_response_body_read"
+        };
+        let status = upstream_status(&error);
+        ForwardError::http(error, stage, status, &origin.host)
+    })?;
     if close_client || !keep_alive {
         timeout(IDLE_TIMEOUT, writer.shutdown())
             .await
-            .map_err(|_| 504u16)?
-            .map_err(|_| 502u16)?;
+            .map_err(|_| ForwardError {
+                code: "proxy_network_failed",
+                status: 504,
+                stage: "client_response_write",
+                reason: "timeout",
+                host: origin.host.clone(),
+            })?
+            .map_err(|error| ForwardError {
+                code: "proxy_network_failed",
+                status: 502,
+                stage: "client_response_write",
+                reason: io_reason(error.kind()),
+                host: origin.host.clone(),
+            })?;
     }
     Ok((
         Exchange {
@@ -1206,7 +1620,16 @@ fn serialize_head(
 }
 
 async fn reject(writer: &mut (impl AsyncWrite + Unpin), counters: &Counters, status: u16) {
-    counters.failed.fetch_add(1, Relaxed);
+    reject_detail(writer, counters, status, FailureDetail::rejected(status)).await;
+}
+
+async fn reject_detail(
+    writer: &mut (impl AsyncWrite + Unpin),
+    counters: &Counters,
+    status: u16,
+    detail: FailureDetail,
+) {
+    counters.failure(detail);
     let response = format!(
         "HTTP/1.1 {status} {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         reason(status)
@@ -1215,7 +1638,7 @@ async fn reject(writer: &mut (impl AsyncWrite + Unpin), counters: &Counters, sta
 }
 
 fn request_status(error: &HttpError) -> u16 {
-    match error {
+    match error.root() {
         HttpError::Timeout => 408,
         HttpError::HeaderTooLarge => 431,
         HttpError::UnsupportedVersion => 505,
@@ -1225,19 +1648,30 @@ fn request_status(error: &HttpError) -> u16 {
     }
 }
 
-fn request_body_status(error: HttpError) -> u16 {
-    match error {
+fn request_body_status(error: &HttpError) -> u16 {
+    match error.root() {
         HttpError::Timeout => 408,
         HttpError::UnexpectedEof => 400,
         _ => 502,
     }
 }
 
-fn upstream_status(error: HttpError) -> u16 {
-    if matches!(error, HttpError::Timeout) {
+fn upstream_status(error: &HttpError) -> u16 {
+    if matches!(error.root(), HttpError::Timeout) {
         504
     } else {
         502
+    }
+}
+
+fn io_reason(kind: io::ErrorKind) -> &'static str {
+    match kind {
+        io::ErrorKind::ConnectionReset => "connection_reset",
+        io::ErrorKind::BrokenPipe => "broken_pipe",
+        io::ErrorKind::TimedOut => "timeout",
+        io::ErrorKind::UnexpectedEof => "unexpected_eof",
+        io::ErrorKind::ConnectionRefused => "connection_refused",
+        _ => "io_error",
     }
 }
 
@@ -1274,6 +1708,26 @@ fn checked_epoch_nanos(time: SystemTime) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_details_are_bounded_and_exclude_request_paths() {
+        let counters = Counters::default();
+        for _ in 0..FAILURE_DETAIL_LIMIT + 3 {
+            counters.failure(FailureDetail::new(
+                "proxy_network_failed",
+                "client_response_body_write",
+                Some("buy-eu.piano.io/path"),
+                "broken_pipe",
+            ));
+        }
+        let (first, dropped) = counters.drain_failure_details(64);
+        assert_eq!(first.len(), 64);
+        assert_eq!(dropped, 3);
+        assert!(first.iter().all(|detail| detail.host.is_none()));
+        let (rest, dropped) = counters.drain_failure_details(64);
+        assert_eq!(rest.len(), 64);
+        assert_eq!(dropped, 0);
+    }
 
     async fn next_exchange(records: &mut mpsc::Receiver<CaptureEvent>) -> Option<Exchange> {
         loop {

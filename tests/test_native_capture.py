@@ -38,6 +38,26 @@ from wiresift.project_cipher import require_sqlcipher
 
 
 class NativeCaptureBridgeTests(unittest.TestCase):
+    def test_failure_detail_drain_survives_listener_stop(self):
+        failures = iter((
+            ([("proxy_network_failed", "client_response_body_write", "buy-eu.piano.io", "broken_pipe")], 2),
+            ([], 0),
+        ))
+        native = SimpleNamespace(
+            port=4321, receive=lambda: None, stop=lambda: None,
+            counts=lambda: (0, 1, 0, 0), drain_failure_details=lambda: next(failures),
+        )
+        listener = SimpleNamespace(from_desktop_proxy=Mock(return_value=native))
+        with patch.dict(sys.modules, {"wiresift._native_capture": SimpleNamespace(Listener=listener)}):
+            proxy = NativeProxy(None, lambda _: None, desktop_proxy=True)
+            proxy.start()
+            proxy.stop()
+        self.assertEqual(proxy.drain_failure_details(), ([{
+            "code": "proxy_network_failed", "stage": "client_response_body_write",
+            "host": "buy-eu.piano.io", "reason": "broken_pipe",
+        }], 2))
+        self.assertEqual(proxy.drain_failure_details(), ([], 0))
+
     def test_desktop_proxy_prefers_the_desktop_constructor_when_available(self):
         native = SimpleNamespace(port=4321, receive=lambda: None, stop=lambda: None, counts=lambda: (0, 0, 0, 0))
         modern = SimpleNamespace(from_desktop_proxy=Mock(return_value=native), from_request=Mock(), from_local_interfaces=Mock())

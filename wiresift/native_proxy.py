@@ -77,11 +77,27 @@ class NativeProxy:
         self._listener = None
         self._reader = None
         self._final_counts = (0, 0, 0, 0)
+        self._final_failure_details: list[dict[str, str | None]] = []
+        self._final_failure_drops = 0
 
     @property
     def counts(self) -> tuple[int, int, int, int]:
         listener = self._listener
         return listener.counts() if listener is not None else self._final_counts
+
+    def drain_failure_details(self) -> tuple[list[dict[str, str | None]], int]:
+        """Return bounded failures without request paths, headers, or payloads."""
+        with self._lock:
+            listener = self._listener
+            if listener is None:
+                details, dropped = self._final_failure_details, self._final_failure_drops
+                self._final_failure_details, self._final_failure_drops = [], 0
+                return details, dropped
+            drain = getattr(listener, "drain_failure_details", None)
+            if not callable(drain):
+                return [], 0
+            records, dropped = drain()
+            return [dict(zip(("code", "stage", "host", "reason"), record, strict=True)) for record in records], dropped
 
     def start(self) -> int:
         with self._lock:
@@ -127,6 +143,13 @@ class NativeProxy:
             listener.stop()
             reader.join()
             self._final_counts = listener.counts()
+            drain = getattr(listener, "drain_failure_details", None)
+            if callable(drain):
+                records, dropped = drain()
+                self._final_failure_details.extend(
+                    dict(zip(("code", "stage", "host", "reason"), record, strict=True)) for record in records
+                )
+                self._final_failure_drops += dropped
             self._listener = self._reader = None
 
     def _receive(self, listener) -> None:
