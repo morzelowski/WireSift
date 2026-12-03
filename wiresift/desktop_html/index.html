@@ -1444,7 +1444,7 @@
               </details>
             </div>
             <p id="request-notice" class="message-notice" hidden></p>
-            <pre id="request-message" tabindex="0" data-aria="request" aria-label="Request"></pre>
+            <pre id="request-message" tabindex="0" data-aria="request" aria-label="Request" aria-haspopup="menu"></pre>
           </section>
           <div class="splitter" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="request-panel" data-aria="resizePair" aria-label="Resize request and response"></div>
           <section id="response-panel" class="surface editor" aria-labelledby="response-title">
@@ -1466,7 +1466,7 @@
               </details>
             </div>
             <p id="response-notice" class="message-notice" hidden></p>
-            <pre id="response-message" tabindex="0" data-aria="response" aria-label="Response"></pre>
+            <pre id="response-message" tabindex="0" data-aria="response" aria-label="Response" aria-haspopup="menu"></pre>
           </section>
         </div>
         <div class="splitter details-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="details" data-aria="resizeDetails" aria-label="Resize message details"></div>
@@ -1576,5 +1576,7 @@
       <p id="command-palette-status" role="status" aria-live="polite" aria-atomic="true"></p>
     </footer>
   </dialog>
+  <div id="record-context-menu" class="record-context-menu" role="menu" data-aria="recordContextActions"
+       aria-label="Record actions" hidden></div>
 </body>
 </html>

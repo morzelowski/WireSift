@@ -1331,6 +1331,32 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accen
 }
 .message-modes .record-compare-actions button { text-align: start; color: var(--text); }
 .message-modes .record-compare-actions button:hover { background: var(--selected); }
+.record-context-menu {
+  position: fixed;
+  z-index: 20;
+  display: grid;
+  min-width: 190px;
+  max-width: min(280px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--raised);
+  box-shadow: 0 12px 32px #0006;
+}
+.record-context-menu[hidden] { display: none; }
+.record-context-menu button {
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 9px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: start;
+  font-size: 12px;
+}
+.record-context-menu button:hover, .record-context-menu button:focus-visible { background: var(--selected); }
 .message-notice { margin: 3px 9px 0; color: var(--warn); font-size: 11px; }
 .message-notice[data-informational="true"] { color: var(--muted); }
 

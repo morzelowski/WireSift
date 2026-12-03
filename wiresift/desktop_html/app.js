@@ -183,6 +183,7 @@
     selected: null, record: null, error: "",
   };
   let projectGeneration = 0;
+  let recordContext = null;
   let historyDisplay = historyDisplayState();
   const decoder = { open: false, codec: "percent", source: null, result: null, error: "", originControl: null,
     steps: [], activeStep: null, nextStep: 1, historyOpen: false, pending: null };
@@ -826,6 +827,7 @@
       button.type = "button";
       button.title = button.textContent;
       button.setAttribute("aria-label", tr("viewExchange", { id: row.id }));
+      button.setAttribute("aria-haspopup", "menu");
       const identity = cell(trNode, "");
       identity.append(button);
       if (!inHistory && row.source === "har") {
@@ -3418,6 +3420,9 @@
     if (name.value !== draft.nameEdit) name.value = draft.nameEdit;
     $("workbench-rename").disabled = draft.nameEdit.trim() === draft.name;
     $("workbench-send").hidden = false;
+    $("workbench-send").title = tr("workbenchSendShortcut");
+    $("workbench-send").setAttribute("aria-keyshortcuts", navigator.platform.startsWith("Mac")
+      ? "Control+Space Meta+Enter" : "Control+Space");
     $("workbench-send").disabled = Boolean(workbench.pending) || workbench.approving
       || draft.incomplete || draft.headersIncomplete || replayLocked();
     const originHint = $("workbench-origin-hint");
@@ -7435,6 +7440,7 @@
   }
 
   function syncControls() {
+    if (recordContext && !recordContextValid()) closeRecordContextMenu();
     const active = current();
     const error = state.error || active.error || (active === proxy && capture.searchDeferred ? "captureSearchBusy" : "");
     const changingProject = state.projectAction !== null;
@@ -7515,6 +7521,7 @@
   }
 
   function setLocale(locale, persist = false) {
+    closeRecordContextMenu();
     state.locale = supportedLocale(locale) ?? "en";
     document.documentElement.lang = state.locale;
     $("locale").value = state.locale;
@@ -7993,6 +8000,108 @@
     }
     renderMessages();
     syncControls();
+  }
+
+  function recordContextValid(context = recordContext) {
+    return Boolean(context && state.project && context.projectGeneration === projectGeneration
+      && current() === context.space && current().selected === context.id
+      && current().message?.id === context.id && context.origin.isConnected && !readLocked());
+  }
+
+  function closeRecordContextMenu(restoreFocus = false) {
+    if (!recordContext) return;
+    const origin = recordContext.origin;
+    recordContext = null;
+    const menu = $("record-context-menu");
+    menu.hidden = true;
+    menu.replaceChildren();
+    if (restoreFocus && origin.isConnected && !origin.closest("[hidden]")) origin.focus({ preventScroll: true });
+  }
+
+  function compareRecordedMessage(side, slot) {
+    const exchange = current().message;
+    const sourceMenu = $(`${side}-compare-source`);
+    if (!comparisonInputSides.includes(slot) || sourceMenu.hidden || $("workspace-comparer").disabled
+        || !validProjectId(exchange?.id) || !exchange[side]) return;
+    const row = shownRows().find(candidate => candidate.id === exchange.id);
+    sourceMenu.open = false;
+    openStandaloneTool("comparer");
+    setComparerRecordedInput(slot, exchange, side, row?.durationMs);
+  }
+
+  function recordContextActions(context) {
+    const actions = [];
+    const addControl = (key, label, control, run) => {
+      if (!$(control).disabled) actions.push({ key, label: tr(label), run: run ?? (() => $(control).click()) });
+    };
+    addControl("workbench", "workbenchOpen", "request-workbench",
+      () => openWorkbench(current().message, context.origin));
+    addControl("variants", "variationsSendTo", "request-variants");
+    addControl("organizer", "organizerAdd", "request-organizer",
+      () => openOrganizer(current().message, context.origin));
+    for (const side of context.side === "history" ? sideNames : [context.side]) {
+      addControl(`decode-${side}`, side === "request" ? "paletteDecodeRequest" : "paletteDecodeResponse",
+        `${side}-decoder`, () => decodeMessageBody(side, context.origin));
+      if (!$(`${side}-compare-source`).hidden && !$("workspace-comparer").disabled) {
+        for (const slot of comparisonInputSides) {
+          actions.push({ key: `compare-${side}-${slot}`,
+            label: `${tr(side)} · ${tr(slot === "left" ? "compareInputUseLeft" : "compareInputUseRight")}`,
+            run: () => compareRecordedMessage(side, slot) });
+        }
+      }
+    }
+    if (state.view === "proxy") {
+      addControl("baseline", "compareSetBaseline", "compare-set-baseline");
+      addControl("compare", "compareOpen", "compare-open");
+    }
+    if (usableAnnotation(current().message?.annotation)) {
+      const openAnnotation = control => {
+        revealDetails(true);
+        showDetailView("notes");
+        $("annotation-editor").open = true;
+        $(control).focus({ preventScroll: true });
+      };
+      actions.push({ key: "notes", label: tr("inspectorNotes"), run: () => openAnnotation("annotation-note") });
+      if (!$("annotation-bookmarked").disabled) {
+        actions.push({ key: "bookmark", label: tr("recordEditBookmark"),
+          run: () => openAnnotation("annotation-bookmarked") });
+      }
+    }
+    addControl("export", "evidenceOpen", "evidence-open");
+    return actions;
+  }
+
+  function openRecordContextMenu(side, origin, x, y) {
+    closeRecordContextMenu();
+    const context = { side, origin, id: current().selected, space: current(), projectGeneration, actions: new Map() };
+    if (!recordContextValid(context)) return;
+    const actions = recordContextActions(context);
+    if (!actions.length) return;
+    const menu = $("record-context-menu");
+    menu.replaceChildren(...actions.map(action => {
+      const button = node("button", action.label);
+      button.type = "button";
+      button.dataset.recordAction = action.key;
+      button.setAttribute("role", "menuitem");
+      context.actions.set(action.key, action.run);
+      return button;
+    }));
+    recordContext = context;
+    menu.hidden = false;
+    const rect = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))}px`;
+    menu.querySelector("button")?.focus({ preventScroll: true });
+  }
+
+  async function openHistoryContextMenu(id, x, y) {
+    const space = current();
+    const generation = projectGeneration;
+    await selectExchange(id);
+    const activeOrigin = rowButtons.get(id);
+    if (generation === projectGeneration && current() === space && space.message?.id === id && activeOrigin?.isConnected) {
+      openRecordContextMenu("history", activeOrigin, x, y);
+    }
   }
 
   async function saveAnnotation(event) {
@@ -9726,13 +9835,7 @@
     const sourceMenu = $(`${side}-compare-source`);
     sourceMenu.addEventListener("click", event => {
       const target = event.target.closest("button[data-compare-slot]");
-      const exchange = current().message;
-      if (!target || !sourceMenu.open || sourceMenu.hidden || $("workspace-comparer").disabled
-          || !validProjectId(exchange?.id) || !exchange[side]) return;
-      const row = shownRows().find(candidate => candidate.id === exchange.id);
-      sourceMenu.open = false;
-      openStandaloneTool("comparer");
-      setComparerRecordedInput(target.dataset.compareSlot, exchange, side, row?.durationMs);
+      if (target && sourceMenu.open) compareRecordedMessage(side, target.dataset.compareSlot);
     });
     sourceMenu.addEventListener("keydown", event => {
       if (event.key !== "Escape" || !sourceMenu.open) return;
@@ -9867,11 +9970,29 @@
     const id = event.target.closest("[data-row-id]")?.dataset.rowId;
     if (id) void selectExchange(id);
   });
+  $("history-rows").addEventListener("contextmenu", event => {
+    const row = event.target.closest("[data-row-id]");
+    const origin = row?.querySelector(".row-button");
+    if (!origin) return;
+    event.preventDefault();
+    void openHistoryContextMenu(row.dataset.rowId, event.clientX, event.clientY);
+  });
   $("history-scroll").addEventListener("scroll", () => {
+    closeRecordContextMenu();
     current().scrollTop = $("history-scroll").scrollTop;
     if (state.view === "proxy") maybeLoadHistory();
   });
   $("history-scroll").addEventListener("keydown", event => {
+    if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
+      const id = event.target.closest?.("[data-row-id]")?.dataset.rowId ?? current().selected;
+      const origin = rowButtons.get(id);
+      if (origin && !readLocked(current())) {
+        event.preventDefault();
+        const rect = origin.getBoundingClientRect();
+        void openHistoryContextMenu(id, rect.left + 12, rect.top + 12);
+      }
+      return;
+    }
     if (readLocked(current()) || !shownRows().length || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const rows = shownRows();
@@ -9903,8 +10024,27 @@
       renderMessage(side);
     });
   }
+  function hasViewerSelection(pane) {
+    const selection = window.getSelection();
+    return Boolean(selection && !selection.isCollapsed && selection.toString()
+      && pane.contains(selection.anchorNode) && pane.contains(selection.focusNode));
+  }
   for (const side of sideNames) {
+    const pane = $(`${side}-message`);
+    pane.addEventListener("contextmenu", event => {
+      if (!current().message?.[side] || readLocked() || hasViewerSelection(pane)) return;
+      event.preventDefault();
+      openRecordContextMenu(side, pane, event.clientX, event.clientY);
+    });
+    pane.addEventListener("keydown", event => {
+      if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
+      if (!current().message?.[side] || readLocked() || hasViewerSelection(pane)) return;
+      event.preventDefault();
+      const rect = pane.getBoundingClientRect();
+      openRecordContextMenu(side, pane, rect.left + 12, rect.top + 12);
+    });
     $(`${side}-message`).addEventListener("scroll", event => {
+      closeRecordContextMenu();
       const pre = event.currentTarget;
       const space = current();
       const full = space.fullMessage[side];
@@ -9993,7 +10133,41 @@
     for (const key of readingPreferences) preference(key, $(`settings-${key}`).value, true);
   });
   $("locale").addEventListener("change", event => setLocale(event.target.value, true));
+  const recordMenu = $("record-context-menu");
+  recordMenu.addEventListener("click", event => {
+    const key = event.target.closest("button[data-record-action]")?.dataset.recordAction;
+    const context = recordContext;
+    const run = context?.actions.get(key);
+    if (!key || !run || !recordContextValid(context)) {
+      closeRecordContextMenu();
+      return;
+    }
+    closeRecordContextMenu();
+    run();
+  });
+  recordMenu.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeRecordContextMenu(true);
+      return;
+    }
+    if (event.key === "Tab") {
+      event.preventDefault();
+      closeRecordContextMenu(true);
+      return;
+    }
+    if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const buttons = Array.from(recordMenu.querySelectorAll("button"));
+    const index = buttons.indexOf(document.activeElement);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+      : (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+    buttons[next]?.focus({ preventScroll: true });
+  });
+  window.addEventListener("resize", () => closeRecordContextMenu());
   document.addEventListener("pointerdown", event => {
+    if (recordContext && !recordMenu.contains(event.target)) closeRecordContextMenu();
     const menu = $("project-menu");
     if (menu.open && !$("command-palette").open && !menu.contains(event.target)) menu.open = false;
   });
@@ -10006,6 +10180,20 @@
         event.preventDefault();
         if (!event.repeat) closeCommandPalette();
       }
+      return;
+    }
+    if (recordContext && event.key === "Escape") {
+      event.preventDefault();
+      closeRecordContextMenu(true);
+      return;
+    }
+    const sendShortcut = workbench.open && !$("workbench-panel").hidden && !$("command-palette").open
+      && !event.altKey && !event.shiftKey
+      && ((event.ctrlKey && !event.metaKey && (event.code === "Space" || event.key === " "))
+        || (navigator.platform.startsWith("Mac") && event.metaKey && !event.ctrlKey && event.key === "Enter"));
+    if (sendShortcut && !event.defaultPrevented && !event.isComposing && !$("workbench-send").disabled) {
+      event.preventDefault();
+      if (!event.repeat) $("workbench-send").click();
       return;
     }
     if (paletteShortcut && !event.defaultPrevented && !event.isComposing) {
