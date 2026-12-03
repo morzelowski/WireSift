@@ -137,6 +137,7 @@ class CaptureSessionTest(unittest.TestCase):
             session._stop_listeners()
         self.assertLess(time.monotonic() - started, 3.0)
         self.assertEqual(session.drain_failure_details(), ([], 128))
+        self.assertEqual(session.status.diagnostic_drops, 128)
 
     @contextmanager
     def start(self, session: CaptureSession):

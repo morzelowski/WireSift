@@ -59,6 +59,7 @@ class CaptureStatus:
     queue_drops: int = 0
     tls_failed: int = 0
     write_failures: int = 0
+    diagnostic_drops: int = 0
 
 
 @dataclass(frozen=True)
@@ -131,6 +132,7 @@ class CaptureSession:
         self._saved = 0
         self._queue_drops = 0
         self._diagnostic_drops = 0
+        self._diagnostic_drops_total = 0
         self._pending_diagnostics = 0
         self._failed = 0
         self._stop_failures = 0
@@ -264,6 +266,7 @@ class CaptureSession:
                 queue_drops=queue_drops,
                 tls_failed=tls_failed,
                 write_failures=self._failed,
+                diagnostic_drops=self._diagnostic_drops_total,
             )
 
     def read_project_snapshot(self, operation: Callable[[Project], dict]) -> dict:
@@ -314,6 +317,7 @@ class CaptureSession:
             with self._lock:
                 self._pending_diagnostics -= 1
                 self._diagnostic_drops += 1
+                self._diagnostic_drops_total += 1
             return False
         return True
 
@@ -359,6 +363,7 @@ class CaptureSession:
             except Exception:
                 with self._lock:
                     self._diagnostic_drops += 1
+                    self._diagnostic_drops_total += 1
         with self._lifecycle:
             self._finish()
 
