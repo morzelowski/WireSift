@@ -1529,7 +1529,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
                                           {action: 'listenerSettingsLoad', settings: listenerSettings},
                                           {action: 'listenerSettingsSave'},
                                           {action: 'listenerSettingsSave', settings: {}},
-                                          {action: 'listenerSettingsSave', settings: 'é'.repeat(4097)},
+                                          {action: 'listenerSettingsSave', settings: 'é'.repeat(8193)},
                                           {action: 'listenerSettingsSave', settings: listenerSettings, _projectStamp: 'unexpected'},
                                           {action: 'annotate', id: '1', note: '', bookmarked: 1},
                                           {action: 'annotate', id: '1', note: ''.padEnd(4097, 'a'), bookmarked: false},
