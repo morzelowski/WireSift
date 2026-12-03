@@ -195,7 +195,6 @@ internal static class ProjectBridge
         ["captureStatus"] = ["action"],
         ["captureStop"] = ["action"],
         ["browserOpen"] = ["action", "listenerIndex"],
-        ["browserCaAcknowledge"] = ["action", "sha256"],
         ["caStatus"] = ["action"],
         ["caEnsure"] = ["action"],
         ["caExport"] = ["action"],
@@ -411,7 +410,7 @@ internal static class ProjectBridge
                 (action == "harImport" && validated.Count != allowed.Length) ||
                 (action is ("historyFilterSave" or "historyFilterDelete" or "passiveReview") && validated.Count != allowed.Length) ||
                 (action == "apiCompare" && validated.Count != allowed.Length - (locale is null ? 1 : 0)) ||
-                ((usesLargeWorkspaceFrame || action is ("browserOpen" or "browserCaAcknowledge" or "cancelReplay" or "scopeLoad" or "scopeSave" or
+                ((usesLargeWorkspaceFrame || action is ("browserOpen" or "cancelReplay" or "scopeLoad" or "scopeSave" or
                   "listenerSettingsLoad" or "listenerSettingsSave" or "caStatus" or "caEnsure" or "caExport")) &&
                  validated.Count != allowed.Length))
                 return null;

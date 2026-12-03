@@ -124,7 +124,6 @@ internal sealed class MainForm : Form
     private HarApproval? harApproval;
     private ApiApproval? apiApproval;
     private DesktopCaptureProcess? capture;
-    private string? captureCaFingerprint;
     private JsonObject captureStatus = DesktopCaptureProcess.IdleStatus();
     private bool closingCapture;
     private bool ready;
@@ -363,11 +362,6 @@ internal sealed class MainForm : Form
             if (request.Action == "browserOpen")
             {
                 Reply(request.Id, await OpenBrowserAsync(request.Fields["listenerIndex"].GetInt32()));
-                return;
-            }
-            if (request.Action == "browserCaAcknowledge")
-            {
-                Reply(request.Id, AcknowledgeBrowserCa(request.Fields["sha256"].GetString()!));
                 return;
             }
             if (request.Action == "replay" && capture is { } activeCapture)
@@ -682,17 +676,14 @@ internal sealed class MainForm : Form
         }
     }
 
-    private static DirectoryInfo CreatePrivateBrowserProfile(string? caFingerprint)
+    private static DirectoryInfo CreatePrivateBrowserProfile()
     {
-        if (caFingerprint is not null &&
-            (caFingerprint.Length != 64 || !caFingerprint.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f')))
-            throw new InvalidDataException();
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (!Path.IsPathFullyQualified(local) || local.StartsWith(@"\\", StringComparison.Ordinal))
             throw new UnauthorizedAccessException();
         var owner = new DirectoryInfo(Path.Combine(local, "WireSift"));
         var root = new DirectoryInfo(Path.Combine(owner.FullName, "Chromium"));
-        var profile = new DirectoryInfo(Path.Combine(root.FullName, caFingerprint is null ? "plain" : "ca-" + caFingerprint));
+        var profile = new DirectoryInfo(Path.Combine(root.FullName, "browser"));
         using var identity = WindowsIdentity.GetCurrent();
         var user = identity.User ?? throw new UnauthorizedAccessException();
         var access = new DirectorySecurity();
@@ -742,68 +733,14 @@ internal sealed class MainForm : Form
         if (selected?.Stamp is null || ProjectBridge.String(captureStatus["state"]) != "running" ||
             child?.BrowserEndpoint(listenerIndex) is not { } endpoint)
             return ProjectBridge.Failure("browser_requires_capture");
-        string? importPath = null;
-        if (captureCaFingerprint is not null)
-        {
-            try { importPath = browser.CaImportPath(captureCaFingerprint); }
-            catch (InvalidDataException) { return ProjectBridge.Failure("browser_ca_invalid"); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            { return ProjectBridge.Failure("browser_ca_unavailable"); }
-        }
-        var result = await browser.OpenAsync(endpoint, captureCaFingerprint, lifetime.Token);
+        var result = await browser.OpenAsync(endpoint, lifetime.Token);
         if (result is null && (capture != child || !endpoint.Equals(child.BrowserEndpoint(listenerIndex))))
         {
             await browser.CloseAsync();
             return ProjectBridge.Failure("browser_requires_capture");
         }
         if (result is not null) return ProjectBridge.Failure(result);
-        return browser.RequiresCaSetup
-            ? new JsonObject { ["ok"] = true, ["caSetupRequired"] = true,
-                ["sha256"] = captureCaFingerprint, ["caImportPath"] = importPath }
-            : new JsonObject { ["ok"] = true };
-    }
-
-    private JsonObject AcknowledgeBrowserCa(string fingerprint)
-    {
-        if (selected?.Stamp is null || capture is null ||
-            ProjectBridge.String(captureStatus["state"]) != "running" ||
-            captureCaFingerprint != fingerprint || !browser.AcknowledgeCa(fingerprint))
-            return ProjectBridge.Failure("browser_ca_setup_required");
         return new JsonObject { ["ok"] = true };
-    }
-
-    private async Task<(string? Fingerprint, string? Error)> PrepareBrowserCaAsync(Selection project)
-    {
-        var load = new BridgeRequest(0, "listenerSettingsLoad", null, new());
-        var settings = await ProjectBridge.RunAsync(load, project, lifetime.Token);
-        ProjectBridge.Approve(load, project, settings);
-        if (!settings.IsSuccess || ProjectBridge.String(settings.Value["settings"]) is not { } document)
-            return (null, settings.Error ?? "listener_settings_load_failed");
-        bool inspect;
-        try
-        {
-            using var parsed = JsonDocument.Parse(document);
-            inspect = parsed.RootElement.TryGetProperty("network", out var network) &&
-                network.TryGetProperty("tlsInspection", out var value) && value.GetBoolean();
-        }
-        catch (Exception error) when (error is JsonException or InvalidOperationException)
-        { return (null, "listener_settings_load_failed"); }
-        if (!inspect) return (null, null);
-        var ensure = new BridgeRequest(0, "caEnsure", null, new());
-        var created = await ProjectBridge.RunAsync(ensure, project, lifetime.Token);
-        ProjectBridge.Approve(ensure, project, created);
-        var fingerprint = ProjectBridge.String(created.Value["sha256"]);
-        if (!created.IsSuccess || fingerprint is null) return (null, created.Error ?? "browser_ca_invalid");
-        string destination;
-        try { destination = browser.PrepareCaExport(fingerprint); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        { return (null, "browser_ca_unavailable"); }
-        var export = new BridgeRequest(0, "caExport", null, new());
-        var copied = await ProjectBridge.RunAsync(export, project, lifetime.Token, destination: destination);
-        ProjectBridge.Approve(export, project, copied);
-        if (!copied.IsSuccess) return (null, copied.Error ?? "browser_ca_invalid");
-        if (ProjectBridge.String(copied.Value["sha256"]) != fingerprint) return (null, "browser_ca_invalid");
-        return (fingerprint, null);
     }
 
     private async Task<JsonObject> ReplayDuringCaptureAsync(BridgeRequest request, DesktopCaptureProcess child)
@@ -845,9 +782,6 @@ internal sealed class MainForm : Form
         {
             if (child is not null) return ProjectBridge.Failure(project is null ? "capture_unconfirmed" : "project_busy");
             if (project?.Stamp is null) return ProjectBridge.Failure("no_project");
-            var ca = await PrepareBrowserCaAsync(project);
-            if (ca.Error is not null) return ProjectBridge.Failure(ca.Error);
-            captureCaFingerprint = ca.Fingerprint;
             starting = project;
             harApproval = null;
             apiApproval = null;
@@ -872,7 +806,6 @@ internal sealed class MainForm : Form
         {
             await browser.CloseAsync();
             if (!closeRequested) capture = null;
-            captureCaFingerprint = null;
         }
         if (closed || closeRequested || failed) return ProjectBridge.Failure("capture_unconfirmed");
         if (result.SettledStamp is { } stamp) SetSelection(project with { Stamp = stamp });

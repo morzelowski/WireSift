@@ -35,9 +35,3 @@ def ensure_ca() -> tuple[Path, str]:
     """Create the app-owned CA on an explicit request or enabled capture start."""
     public_path, fingerprint = _function("ensure_ca")(ca_directory())
     return Path(public_path), fingerprint
-
-
-def ca_public_path() -> Path | None:
-    """Private host helper for a browser certificate importer."""
-    status = ca_status()
-    return None if status is None else status[0]

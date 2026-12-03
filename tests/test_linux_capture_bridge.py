@@ -146,13 +146,13 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
         active._browser.open.return_value = None
         self.assertEqual(active._open_browser(client, _SELECTION, 0), ({"ok": True}, True))
         client.exchange.assert_called_once_with({"action": "captureStatus"})
-        active._browser.open.assert_called_once_with("127.0.0.1:43124", ca_path=None)
+        active._browser.open.assert_called_once_with("127.0.0.1:43124")
         active._browser.open.reset_mock()
         self.assertEqual(active._open_browser(client, _SELECTION, 1),
                          ({"ok": False, "error": "browser_requires_capture"}, True))
         active._browser.open.assert_not_called()
 
-    def test_browser_imports_the_local_ca_only_for_an_inspecting_capture(self):
+    def test_browser_uses_the_same_listener_with_or_without_inspection(self):
         active = self._dispatch({"action": "browserOpen", "listenerIndex": 0}, browser_available=True)
         client = active._capture
         client.listeners = (HttpListenerConfig(bind_host="0.0.0.0", same_device_bind=True),)
@@ -161,21 +161,12 @@ class LinuxCaptureBridgeTest(unittest.TestCase):
             "state": "running", "address": "0.0.0.0:43124", "saved": 0, "skipped": 0, "failed": 0, "writerFailed": False,
         }}
         active._browser.open.return_value = None
-        public = _SYNTHETIC / "public-ca.pem"
-        with patch("wiresift.linux_html.ca_public_path", return_value=public) as ca_path:
-            self.assertEqual(active._open_browser(client, _SELECTION, 0), ({"ok": True}, True))
-            ca_path.assert_not_called()
-            active._browser.open.assert_called_once_with("127.0.0.1:43124", ca_path=None)
-            active._browser.open.reset_mock()
-            client.inspect_tls = True
-            self.assertEqual(active._open_browser(client, _SELECTION, 0), ({"ok": True}, True))
-            ca_path.assert_called_once_with()
-            active._browser.open.assert_called_once_with("127.0.0.1:43124", ca_path=public)
+        self.assertEqual(active._open_browser(client, _SELECTION, 0), ({"ok": True}, True))
+        active._browser.open.assert_called_once_with("127.0.0.1:43124")
         active._browser.open.reset_mock()
-        with patch("wiresift.linux_html.ca_public_path", return_value=None):
-            self.assertEqual(active._open_browser(client, _SELECTION, 0),
-                             ({"ok": False, "error": "browser_ca_invalid"}, True))
-        active._browser.open.assert_not_called()
+        client.inspect_tls = True
+        self.assertEqual(active._open_browser(client, _SELECTION, 0), ({"ok": True}, True))
+        active._browser.open.assert_called_once_with("127.0.0.1:43124")
 
     def test_presentation_preferences_stay_independent_of_capture_and_projects(self):
         save = {"action": "setPreference", "key": "split-message-pair", "value": "57.5"}

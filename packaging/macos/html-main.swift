@@ -250,7 +250,7 @@ private struct Request: Sendable {
     enum Action: String, Sendable {
         case open, create, createTemporary, projectEncryptedCopy, history, resources, message, messageHead, messageChunk, annotate, replay, cancelReplay
         case setLocale, setPreference
-        case captureStart, captureStatus, captureStop, browserOpen, browserCaAcknowledge
+        case captureStart, captureStatus, captureStop, browserOpen
         case workbenchLoad, workbenchSave, scopeLoad, scopeSave
         case listenerSettingsLoad, listenerSettingsSave
         case organizerLoad, organizerSave
@@ -305,7 +305,6 @@ private struct Request: Sendable {
     var bookmarked: Bool?
     var captureListeners: [DesktopCaptureListener] = []
     var listenerIndex: Int?
-    var browserCAFingerprint: String?
     var attempt: String?
     var snapshot: String?
     var scope: String?
@@ -616,9 +615,6 @@ private struct Request: Sendable {
                 return nil
             }
             listenerIndex = index
-        case .browserCaAcknowledge:
-            guard keys == ["action", "sha256"], let fingerprint = Self.digest(fields["sha256"]) else { return nil }
-            browserCAFingerprint = fingerprint
         }
     }
 
@@ -1263,7 +1259,6 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
     private var replayPreparingAttempt: String?
     private var replayPreparationCancelled = false
     private var captureStatus = DesktopCaptureStatus.idle
-    private var captureCAFingerprint: String?
     private var terminating = false
     private var recoveringRenderer = false
     private var terminateAfterCommand = false
@@ -1861,12 +1856,6 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
         if request.action == .browserOpen, let listenerIndex = request.listenerIndex {
             return (await openBrowser(listenerIndex: listenerIndex), nil)
         }
-        if request.action == .browserCaAcknowledge, let fingerprint = request.browserCAFingerprint {
-            let valid = !terminating && !recoveringRenderer && !captureBusy && captureStatus.state == "running"
-                && capture != nil && project != nil && captureCAFingerprint == fingerprint
-                && browser.acknowledgeCA(fingerprint)
-            return (valid ? ["ok": true] : failure("browser_ca_setup_required"), nil)
-        }
         guard !terminating, !confirmingTemporaryDiscard, !recoveringRenderer,
               command == nil, !picking, !captureBusy else { return (failure("busy"), nil) }
         if request.action == .diagnostics { return (await respond(to: request), nil) }
@@ -1948,19 +1937,8 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
               let proxy = DesktopBrowser.proxyAddress(for: captureStatus, listenerIndex: listenerIndex) else {
             return failure("browser_requires_capture")
         }
-        let importPath: String?
-        if let fingerprint = captureCAFingerprint {
-            do { importPath = try browser.caImportPath(fingerprint: fingerprint) }
-            catch let error as POSIXError {
-                return failure(error.code == .EINVAL ? "browser_ca_invalid" : "browser_ca_unavailable")
-            }
-            catch { return failure("browser_ca_unavailable") }
-        } else {
-            importPath = nil
-        }
-        let setupRequired: Bool
         do {
-            setupRequired = try await browser.open(proxy: proxy, caFingerprint: captureCAFingerprint)
+            try await browser.open(proxy: proxy)
         } catch DesktopBrowser.OpenError.listenerInUse {
             return failure("browser_listener_in_use")
         } catch {
@@ -1969,47 +1947,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
         }
         guard captureIsCurrent() else { return failure("browser_requires_capture") }
         guard browser.isRunning(on: proxy) else { return failure("browser_launch_failed") }
-        if setupRequired, let fingerprint = captureCAFingerprint, let importPath {
-            return ["ok": true, "caSetupRequired": true, "sha256": fingerprint, "caImportPath": importPath]
-        }
         return ["ok": true]
-    }
-
-    private func prepareBrowserCA(project: SelectedProject) async -> (fingerprint: String?, error: String?) {
-        let settings = await respond(to: Request(action: .listenerSettingsLoad), project: project.url,
-                                     stamp: project.stamp, passphrase: project.passphrase)
-        guard settings["ok"] as? Bool == true, let document = settings["settings"] as? String,
-              let data = document.data(using: .utf8),
-              let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            return (nil, settings["error"] as? String ?? "listener_settings_load_failed")
-        }
-        var inspection = false
-        if let rawNetwork = parsed["network"] {
-            guard let network = rawNetwork as? [String: Any] else {
-                return (nil, "listener_settings_load_failed")
-            }
-            if let rawInspection = network["tlsInspection"] {
-                guard let flag = rawInspection as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else {
-                    return (nil, "listener_settings_load_failed")
-                }
-                inspection = flag.boolValue
-            }
-        }
-        guard inspection else { return (nil, nil) }
-        let created = await respond(to: Request(action: .caEnsure), project: project.url,
-                                    stamp: project.stamp, passphrase: project.passphrase)
-        guard created["ok"] as? Bool == true, let fingerprint = Request.digest(created["sha256"]) else {
-            return (nil, created["error"] as? String ?? "browser_ca_invalid")
-        }
-        guard let destination = try? browser.prepareCAExport(fingerprint: fingerprint) else {
-            return (nil, "browser_ca_unavailable")
-        }
-        let copied = await respond(to: Request(action: .caExport), project: project.url,
-                                   stamp: project.stamp, passphrase: project.passphrase, destination: destination)
-        guard copied["ok"] as? Bool == true, copied["sha256"] as? String == fingerprint else {
-            return (nil, copied["error"] as? String ?? "browser_ca_invalid")
-        }
-        return (fingerprint, nil)
     }
 
     private func handleCapture(_ request: Request, action: DesktopCaptureProcess.Action) async -> [String: Any] {
@@ -2022,9 +1960,6 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
         if action == .captureStart {
             guard capture == nil else { return failure(currentProject == nil ? "capture_unconfirmed" : "project_busy") }
             guard let currentProject else { return failure("no_project") }
-            let ca = await prepareBrowserCA(project: currentProject)
-            if let error = ca.error { return failure(error) }
-            captureCAFingerprint = ca.fingerprint
             approvedAPI = nil
             guard let first = request.captureListeners.first else { return failure("invalid_request") }
             let extra = request.captureListeners.dropFirst()
@@ -2062,7 +1997,6 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
         case let .stopped(status, stamp):
             capture = nil
             captureStatus = status
-            captureCAFingerprint = nil
             project = SelectedProject(url: currentProject.url, stamp: stamp, passphrase: currentProject.passphrase)
             await browser.close()
         case let .projectRead(data):
@@ -2106,7 +2040,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
             }
             return reply
         case let .failure(error, alive):
-            if !alive { capture = nil; captureCAFingerprint = nil }
+            if !alive { capture = nil }
             if error == "project_changed" || error == "capture_unconfirmed" {
                 project = nil
                 captureStatus = .idle
@@ -2166,7 +2100,7 @@ private final class DesktopApplication: NSObject, NSApplicationDelegate, NSWindo
                   settings.utf8.count <= listenerSettingsLimit else { return .failure("capture_unconfirmed") }
             return .success(settings)
         case let .failure(error, alive):
-            if !alive { capture = nil; captureCAFingerprint = nil; browser.stop() }
+            if !alive { capture = nil; browser.stop() }
             if error == "project_changed" || error == "capture_unconfirmed" {
                 project = nil
                 captureStatus = .idle

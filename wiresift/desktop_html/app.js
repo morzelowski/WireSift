@@ -69,7 +69,6 @@
   const browserAvailable = window.wiresiftBrowserAvailable === true;
   const browserErrors = new Set([
     "browser_unavailable", "browser_requires_capture", "browser_listener_in_use", "browser_launch_failed",
-    "browser_ca_unavailable", "browser_ca_invalid",
   ]);
   const captureActions = new Set(["captureStart", "captureStatus", "captureStop"]);
   const captureHostPresets = new Set(["127.0.0.1", "::1", "0.0.0.0"]);
@@ -205,7 +204,7 @@
   let reopenDraft = null;
   let pendingAnnotation = null;
   const capture = { pending: "", snapshot: null, requested: [], error: "", uncertain: false, searchDeferred: false };
-  const browserLauncher = { version: -1, pending: false, outcome: "", caSha256: "", caImportPath: "", setupError: "" };
+  const browserLauncher = { version: -1, pending: false, outcome: "" };
   const captureActive = () => capture.uncertain || capture.snapshot?.state === "running";
   const captureLocked = () => Boolean(capture.pending) || captureActive();
   const harBusy = () => Boolean(har?.pending);
@@ -7279,7 +7278,7 @@
     $("browser-controls").hidden = !browserAvailable;
     if (!browserAvailable) return;
     const newSession = browserLauncher.version !== captureVersion;
-    if (newSession) Object.assign(browserLauncher, { version: captureVersion, pending: false, outcome: "", caSha256: "", caImportPath: "", setupError: "" });
+    if (newSession) Object.assign(browserLauncher, { version: captureVersion, pending: false, outcome: "" });
     const addresses = browserListenerAddresses();
     const picker = $("browser-listener");
     const labels = addresses.map((address, index) => `${listenerName(index)} · ${address}`);
@@ -7299,36 +7298,18 @@
     picker.disabled = addresses.length < 2 || browserLauncher.pending;
     const button = $("browser-open");
     button.disabled = !addresses.length || browserLauncher.pending;
-    const setup = $("browser-ca-setup");
-    const showingSetup = browserLauncher.outcome === "browserCaSetupRequired" && !$("capture-controls").hidden;
-    setup.hidden = !showingSetup;
-    for (const [id, value] of [["browser-ca-path", browserLauncher.caImportPath],
-      ["browser-ca-fingerprint", browserLauncher.caSha256]]) {
-      const input = $(id);
-      const shown = showingSetup ? value : "";
-      if (input.value !== shown) input.value = shown;
-    }
-    const setupError = $("browser-ca-error");
-    setupError.hidden = !showingSetup || !browserLauncher.setupError;
-    setupError.textContent = showingSetup && browserLauncher.setupError ? tr(browserLauncher.setupError) : "";
-    const acknowledge = $("browser-ca-acknowledge");
-    acknowledge.disabled = !showingSetup || !addresses.length || Boolean(browserLauncher.pending)
-      || !/^[0-9a-f]{64}$/.test(browserLauncher.caSha256);
     const waiting = Boolean(capture.pending) || capture.uncertain;
     const outcome = browserLauncher.outcome;
     const phase = !addresses.length ? (waiting ? "waiting" : "stopped")
-      : browserLauncher.pending === "acknowledge" ? "confirming" : browserLauncher.pending ? "opening"
-      : outcome === "browserOpened" ? "opened" : outcome === "browserCaAcknowledged" ? "acknowledged"
-        : outcome === "browserCaSetupRequired" ? "setup"
-        : outcome ? "error" : "ready";
+      : browserLauncher.pending ? "opening"
+        : outcome === "browserOpened" ? "opened" : outcome ? "error" : "ready";
     const tunnelOnly = listenerSettings.network.tlsInspection !== true;
-    const label = { opening: "browserOpening", confirming: "browserCaAcknowledging",
+    const label = { opening: "browserOpening",
       opened: tunnelOnly ? "browserHttpsTunnelOnly" : "browserOpened",
-      acknowledged: "browserCaAcknowledged", setup: "browserCaSetupSummary", error: outcome,
       stopped: "browser_requires_capture" }[phase];
     const status = $("browser-status");
     const text = label ? tr(label)
-      : phase === "ready" && tunnelOnly ? tr("browserHttpsTunnelOnly") : "";
+      : phase === "ready" ? tr(tunnelOnly ? "browserHttpsTunnelOnly" : "browserCertUnchecked") : "";
     if (status.textContent !== text) status.textContent = text;
     status.hidden = !text;
     status.dataset.state = phase;
@@ -7347,49 +7328,18 @@
     const isCurrent = () => version === captureVersion && browserListenerAddresses()[listenerIndex] === address;
     browserLauncher.pending = "open";
     browserLauncher.outcome = "";
-    browserLauncher.caSha256 = "";
-    browserLauncher.caImportPath = "";
-    browserLauncher.setupError = "";
     syncBrowserControls();
     const result = await send({ action: "browserOpen", listenerIndex }, isCurrent);
     if (version !== captureVersion) return;
     browserLauncher.pending = false;
     if (isCurrent()) {
-      const caPath = result.caImportPath;
-      const validCaPath = typeof caPath === "string" && caPath.length > 1 && caPath.length <= 4096
-        && (/^\//.test(caPath) || /^[A-Za-z]:[\\/]/.test(caPath) || /^\\\\/.test(caPath))
-        && !/[\x00-\x1f\x7f]/.test(caPath);
-      browserLauncher.outcome = result.ok === true && result.caSetupRequired === true
-        && Object.keys(result).length === 4 && /^[0-9a-f]{64}$/.test(result.sha256) && validCaPath ? "browserCaSetupRequired"
-        : result.ok === true && Object.keys(result).length === 1 ? "browserOpened"
-          : browserErrors.has(result.error) ? result.error : "browser_launch_failed";
-      browserLauncher.caSha256 = browserLauncher.outcome === "browserCaSetupRequired" ? result.sha256 : "";
-      browserLauncher.caImportPath = browserLauncher.outcome === "browserCaSetupRequired" ? caPath : "";
+      browserLauncher.outcome = result.ok === true && Object.keys(result).length === 1
+        ? "browserOpened" : browserErrors.has(result.error) ? result.error : "browser_launch_failed";
     }
     syncBrowserControls();
     if (restoreFocus && document.activeElement === document.body && !button.disabled && !button.closest("[hidden]")) {
       button.focus({ preventScroll: true });
     }
-  }
-
-  async function acknowledgeBrowserCa() {
-    const button = $("browser-ca-acknowledge");
-    if (button.disabled || browserLauncher.outcome !== "browserCaSetupRequired") return;
-    const sha256 = browserLauncher.caSha256;
-    const version = captureVersion;
-    const isCurrent = () => version === captureVersion && browserLauncher.caSha256 === sha256;
-    browserLauncher.pending = "acknowledge";
-    syncBrowserControls();
-    const result = await send({ action: "browserCaAcknowledge", sha256 }, isCurrent);
-    if (!isCurrent()) return;
-    browserLauncher.pending = false;
-    if (result.ok === true && Object.keys(result).length === 1) {
-      browserLauncher.outcome = "browserCaAcknowledged";
-      browserLauncher.caSha256 = "";
-      browserLauncher.caImportPath = "";
-      browserLauncher.setupError = "";
-    } else browserLauncher.setupError = browserErrors.has(result.error) ? result.error : "browser_ca_invalid";
-    syncBrowserControls();
   }
 
   function syncCaptureControls() {
@@ -8997,10 +8947,6 @@
   }
   if (captureAvailable) {
     $("browser-open").addEventListener("click", openBrowser);
-    $("browser-ca-acknowledge").addEventListener("click", () => void acknowledgeBrowserCa());
-    for (const id of ["browser-ca-path", "browser-ca-fingerprint"]) {
-      $(id).addEventListener("focus", event => event.currentTarget.select());
-    }
     $("proxy-settings-toggle").addEventListener("click", () => {
       if (settings.source) closeSettings();
       else openSettings("proxy");

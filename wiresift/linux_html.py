@@ -18,7 +18,6 @@ from threading import Lock
 from time import monotonic
 
 from .capture import HttpListenerConfig
-from .ca_store import ca_public_path
 from .desktop_capture import _capture_listeners
 from .diagnostics import MAX_EVENTS, DiagnosticRecord, Event
 from .html_preferences import load_preferences, preference_directory, save_preference, valid_preference
@@ -66,7 +65,6 @@ _RUNNING_CAPTURE_CONTROLS = {"captureStatus", "captureStop"}
 _CAPTURE_ACTIONS = {"captureStart", *_RUNNING_CAPTURE_CONTROLS}
 _BROWSER_ERRORS = {
     "browser_unavailable", "browser_requires_capture", "browser_listener_in_use", "browser_launch_failed",
-    "browser_ca_unavailable", "browser_ca_invalid",
 }
 _CAPTURE_ERRORS = {
     "capture_unavailable", "capture_start_failed", "capture_stop_failed", "capture_unconfirmed",
@@ -1926,15 +1924,7 @@ class DesktopWindow:
             return result, keep
         if not keep or listener_index >= len(client.bound_addresses):
             return _failure("browser_requires_capture"), keep
-        public_ca = None
-        if client.inspect_tls:
-            try:
-                public_ca = ca_public_path()
-            except (OSError, ValueError):
-                return _failure("browser_ca_invalid"), keep
-            if public_ca is None:
-                return _failure("browser_ca_invalid"), keep
-        error = self._browser.open(browser_proxy(client.bound_addresses[listener_index]), ca_path=public_ca)
+        error = self._browser.open(browser_proxy(client.bound_addresses[listener_index]))
         return ({"ok": True} if error is None else _failure(error)), keep
 
     def _capture_ready(self, request: _Request, selection: _Selection | None, client: CaptureClient, future) -> bool:

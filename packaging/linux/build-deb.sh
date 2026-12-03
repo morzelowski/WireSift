@@ -56,7 +56,7 @@ if [ -n "$chromium_archive$chromium_digest$chromium_license$chromium_credits" ];
     fi
     architecture=$(python3 "$packaging_dir/embed-chromium.py" "$chromium_archive" "$chromium_digest" \
         "$chromium_license" "$chromium_credits" "$package_dir")
-    dependencies="$dependencies, libasound2t64 | libasound2, libgbm1, libnspr4, libnss3, libnss3-tools, libx11-xcb1, libxss1, libvulkan1, fonts-liberation"
+    dependencies="$dependencies, libasound2t64 | libasound2, libgbm1, libnspr4, libnss3, libx11-xcb1, libxss1, libvulkan1, fonts-liberation"
 fi
 
 mkdir -p "$package_dir/DEBIAN" "$package_dir/usr/bin"
@@ -73,7 +73,7 @@ Description: $description
 EOF_CONTROL
 
 if [ "$package_name" = "wiresift-html" ]; then
-    for module in __init__ browser_ca_profile ca_store capture desktop_capture desktop_project diagnostics har_import html_preferences http_evidence l10n linux_browser linux_capture linux_html linux_mcp \
+    for module in __init__ ca_store capture desktop_capture desktop_project diagnostics har_import html_preferences http_evidence l10n linux_browser linux_capture linux_html linux_mcp \
         linux_project_dialogs listener_settings mcp_history mcp_stdio message_preview message_search model native_proxy openapi_inventory packet_archive packet_metadata \
         passive_review pcap preview_geometry project project_cipher project_copy project_file proxy relay report_file resource_map resource_report resource_summary \
         catalogs/__init__ catalogs/de catalogs/fr catalogs/pt_br; do

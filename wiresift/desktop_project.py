@@ -24,7 +24,6 @@ from time import monotonic
 from urllib.parse import unquote_plus, urlsplit
 
 from .ca_store import ca_status, ensure_ca
-from .browser_ca_profile import provision_profile_ca
 from .diagnostics import DiagnosticLog, MAX_EVENTS, diagnostics_path
 from .har_import import HAR_ENTRY_LIMIT, HAR_SOURCE_PATH_BYTES, HarInvalid, HarLimit, HarSourceChanged, read_har
 from .http_evidence import evidence_document, har_evidence_document
@@ -1815,12 +1814,6 @@ def _unique_json_object(fields: list[tuple[str, object]]) -> dict:
 
 
 def main() -> None:
-    if len(sys.argv) == 6 and sys.argv[1] == "--desktop-browser-ca-trust":
-        profile, ca_path, fingerprint, chromium_version = sys.argv[2:]
-        if provision_profile_ca(Path(profile), Path(ca_path), fingerprint, chromium_version):
-            sys.stdout.write(fingerprint)
-            return
-        raise SystemExit(1)
     if sys.argv[1:] == ["--desktop-diagnostics"]:
         sys.stdout.buffer.write(_reply_frame(_read_diagnostics()))
         return
