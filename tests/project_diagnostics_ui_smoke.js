@@ -88,7 +88,7 @@ async function main() {
   context.hooks.renderActivityDetails();
   assert.equal(detailPanel.children[0].text, "Client disconnected");
   assert.equal(detailPanel.children[1].text, "example.com · Send response body");
-  assert.equal(detailPanel.children.some(child => child.className === "activity-next-check"), false);
+  assert.equal(detailPanel.children.some(child => child.className === "activity-next-check"), true);
   const fields = detailPanel.children.find(child => child.fields).fields;
   assert.equal(fields.find(field => field.name === "Host").value, "example.com");
   assert.equal(fields.find(field => field.name === "Stage").value,

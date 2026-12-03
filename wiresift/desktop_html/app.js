@@ -6231,8 +6231,8 @@
       node("h3", activityEventTitle(row), "activity-detail-summary"),
       node("p", failureContext || tr(`diag_detail_${row.event}`), "activity-detail-description"),
     );
-    const check = row.detail?.reason ? tr(`diag_check_reason_${row.detail.reason}`)
-      : tr(`diag_check_${row.event}`);
+    const check = (row.detail?.reason && tr(`diag_check_reason_${row.detail.reason}`))
+      || tr(`diag_check_${row.event}`);
     if (check) {
       const next = node("section", "", "activity-next-check");
       next.append(node("h4", tr("activityNextCheck")), node("p", check));
