@@ -202,13 +202,22 @@ impl Route {
         } else {
             "origin_connect"
         };
+        let mut phase = connect_stage;
+        let mut phase_host = endpoint.host();
         timeout(IDLE_TIMEOUT, async {
             if let Some(gateway) = gateway {
+                phase = if matches!(gateway.host, Host::Dns(_)) {
+                    "dns_resolution"
+                } else {
+                    "upstream_connect"
+                };
+                phase_host = gateway.host();
                 let gateways = self
-                    .resolve(gateway, move |address| {
+                    .resolve(gateway, "upstream_connect", move |address| {
                         is_connectable_address(address) && !is_listener(address, listener)
                     })
                     .await?;
+                phase = "upstream_connect";
                 let pinned_by_override = matches!(&endpoint.host, Host::Dns(name)
                     if self.dns_overrides.contains_key(name));
                 if proxy_http && !pinned_by_override {
@@ -242,11 +251,19 @@ impl Route {
                         true,
                     ));
                 }
+                phase = if matches!(endpoint.host, Host::Dns(_)) {
+                    "dns_resolution"
+                } else {
+                    "upstream_connect"
+                };
+                phase_host = endpoint.host();
                 let destinations = self
-                    .resolve(endpoint, move |address| {
+                    .resolve(endpoint, "upstream_connect", move |address| {
                         is_connectable_address(address) && !is_listener(address, listener)
                     })
                     .await?;
+                phase = "upstream_connect";
+                phase_host = gateway.host();
                 if destinations
                     .iter()
                     .any(|destination| gateways.contains(destination))
@@ -262,11 +279,18 @@ impl Route {
                     connect_via_gateway(&gateways, &destinations, &gateway.host()).await?;
                 return Ok((Some(address), stream, false));
             }
+            phase = if matches!(endpoint.host, Host::Dns(_)) {
+                "dns_resolution"
+            } else {
+                "origin_connect"
+            };
+            phase_host = endpoint.host();
             let destinations = self
-                .resolve(endpoint, move |address| {
+                .resolve(endpoint, "origin_connect", move |address| {
                     is_connectable_address(address) && !is_listener(address, listener)
                 })
                 .await?;
+            phase = "origin_connect";
             let stream = dial(&destinations, "origin_connect", &endpoint.host()).await?;
             let destination = stream.peer_addr().map_err(|error| {
                 RouteFailure::new(
@@ -279,22 +303,23 @@ impl Route {
             Ok((Some(destination), BufReader::new(stream), false))
         })
         .await
-        .map_err(|_| RouteFailure::new(504, connect_stage, "timeout", &endpoint.host()))?
+        .map_err(|_| RouteFailure::new(504, phase, "timeout", &phase_host))?
     }
 
     async fn resolve(
         &self,
         endpoint: &Endpoint,
+        numeric_stage: &'static str,
         allowed: impl Fn(SocketAddr) -> bool + Send + 'static,
     ) -> Result<Vec<SocketAddr>, RouteFailure> {
         let mut addresses = match &endpoint.host {
             Host::Ip(address) => {
                 checked_addresses([SocketAddr::new(*address, endpoint.port)], allowed).map_err(
-                    |status| {
+                    |error| {
                         RouteFailure::new(
-                            status,
-                            "origin_connect",
-                            "destination_rejected",
+                            error.status(),
+                            numeric_stage,
+                            error.reason(),
                             &endpoint.host(),
                         )
                     },
@@ -303,11 +328,11 @@ impl Route {
             Host::Dns(name) => {
                 if let Some(address) = self.dns_overrides.get(name) {
                     checked_addresses([SocketAddr::new(*address, endpoint.port)], allowed).map_err(
-                        |status| {
+                        |error| {
                             RouteFailure::new(
-                                status,
+                                error.status(),
                                 "dns_resolution",
-                                "destination_rejected",
+                                error.reason(),
                                 name,
                             )
                         },
@@ -330,15 +355,11 @@ impl Route {
                         let answers = (name.as_str(), port).to_socket_addrs().map_err(|_| {
                             RouteFailure::new(502, "dns_resolution", "dns_lookup_failed", &name)
                         })?;
-                        checked_addresses(answers, allowed).map_err(|status| {
+                        checked_addresses(answers, allowed).map_err(|error| {
                             RouteFailure::new(
-                                status,
+                                error.status(),
                                 "dns_resolution",
-                                if status == 403 {
-                                    "destination_rejected"
-                                } else {
-                                    "no_addresses"
-                                },
+                                error.reason(),
                                 &name,
                             )
                         })
@@ -518,24 +539,48 @@ fn is_listener(destination: SocketAddr, listener: SocketAddr) -> bool {
     !matches!(UdpSocket::bind((destination.ip(), 0)), Err(error) if error.kind() == io::ErrorKind::AddrNotAvailable)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AddressFailure {
+    TooMany,
+    Rejected,
+    Empty,
+}
+
+impl AddressFailure {
+    fn status(self) -> u16 {
+        match self {
+            Self::Rejected => 403,
+            Self::TooMany | Self::Empty => 502,
+        }
+    }
+
+    fn reason(self) -> &'static str {
+        match self {
+            Self::TooMany => "too_many_addresses",
+            Self::Rejected => "destination_rejected",
+            Self::Empty => "no_addresses",
+        }
+    }
+}
+
 fn checked_addresses(
     addresses: impl IntoIterator<Item = SocketAddr>,
     allowed: impl Fn(SocketAddr) -> bool,
-) -> Result<Vec<SocketAddr>, u16> {
+) -> Result<Vec<SocketAddr>, AddressFailure> {
     let mut result = Vec::new();
     for (index, address) in addresses.into_iter().enumerate() {
         if index >= ADDRESS_LIMIT {
-            return Err(502);
+            return Err(AddressFailure::TooMany);
         }
         if !allowed(address) {
-            return Err(403);
+            return Err(AddressFailure::Rejected);
         }
         if !result.contains(&address) {
             result.push(address);
         }
     }
     if result.is_empty() {
-        return Err(502);
+        return Err(AddressFailure::Empty);
     }
     Ok(result)
 }
@@ -713,7 +758,10 @@ mod tests {
         )
         .unwrap();
         let endpoint = Endpoint::gateway("example.test", 8081).unwrap();
-        let denied = route.resolve(&endpoint, |_| false).await.unwrap_err();
+        let denied = route
+            .resolve(&endpoint, "origin_connect", |_| false)
+            .await
+            .unwrap_err();
         assert_eq!(
             (
                 denied.status,
@@ -880,7 +928,7 @@ mod tests {
                     [socket("8.8.8.8:443"), socket(address)],
                     is_connectable_address
                 ),
-                Err(403),
+                Err(AddressFailure::Rejected),
                 "{address}"
             );
         }
@@ -893,6 +941,19 @@ mod tests {
             checked_addresses([a, b, a, c, d, e], is_connectable_address).unwrap(),
             vec![a, b, c, d, e]
         );
+    }
+
+    #[test]
+    fn address_limit_has_distinct_reason_from_empty_dns_answer() {
+        use std::net::Ipv4Addr;
+        let many = (1..=33).map(|port| SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port));
+        let overflow = checked_addresses(many, |_| true).unwrap_err();
+        assert_eq!(
+            (overflow.status(), overflow.reason()),
+            (502, "too_many_addresses")
+        );
+        let empty = checked_addresses([], |_| true).unwrap_err();
+        assert_eq!((empty.status(), empty.reason()), (502, "no_addresses"));
     }
 
     #[test]
@@ -974,7 +1035,10 @@ mod tests {
         let endpoint =
             Endpoint::for_request("SERVICE.invalid:9443", "service.invalid:9443", 80, false)
                 .unwrap();
-        let addresses = route.resolve(&endpoint, |_| true).await.unwrap();
+        let addresses = route
+            .resolve(&endpoint, "origin_connect", |_| true)
+            .await
+            .unwrap();
         assert_eq!(addresses, vec![socket("127.0.0.1:9443")]);
     }
 
@@ -1080,7 +1144,12 @@ mod tests {
         .unwrap();
         assert!(matches!(
             route.connect_http(&remote_only, listener).await,
-            Err(RouteFailure { status: 403, .. })
+            Err(RouteFailure {
+                status: 403,
+                stage: "upstream_connect",
+                reason: "destination_rejected",
+                ..
+            })
         ));
     }
 
