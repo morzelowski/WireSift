@@ -360,7 +360,8 @@ impl Counters {
             .failure_details
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let drained = details.drain(..limit.min(FAILURE_DETAIL_LIMIT)).collect();
+        let count = limit.min(FAILURE_DETAIL_LIMIT).min(details.len());
+        let drained = details.drain(..count).collect();
         let dropped = self.failure_detail_drops.swap(0, Relaxed);
         (drained, dropped)
     }
@@ -1712,6 +1713,7 @@ mod tests {
     #[test]
     fn failure_details_are_bounded_and_exclude_request_paths() {
         let counters = Counters::default();
+        assert!(counters.drain_failure_details(64).0.is_empty());
         for _ in 0..FAILURE_DETAIL_LIMIT + 3 {
             counters.failure(FailureDetail::new(
                 "proxy_network_failed",
