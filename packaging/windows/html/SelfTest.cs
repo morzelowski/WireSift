@@ -142,8 +142,10 @@ internal sealed class SelfTest(
                 document.querySelector('#request-message').textContent.includes('capture-two') &&
                 document.querySelector('#request-message').textContent.includes('large-live-request') &&
                 document.querySelector('#response-message').textContent.includes('large-live-response') &&
-                !document.querySelector('#request-notice').hidden &&
-                !document.querySelector('#response-notice').hidden
+                document.querySelector('#request-message').textContent.includes('q'.repeat(9216)) &&
+                document.querySelector('#response-message').textContent.includes('r'.repeat(9216)) &&
+                document.querySelector('#request-notice').hidden &&
+                document.querySelector('#response-notice').hidden
                 """;
             await Wait("capture capability", "window.wiresiftCapabilities?.capture === true");
             await Script("document.querySelector('#proxy-settings-toggle').click()");
