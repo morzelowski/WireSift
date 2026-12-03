@@ -44,11 +44,12 @@ class BrowserCaProfileTest(unittest.TestCase):
 
     def test_unknown_version_or_user_distrust_preserves_profile(self) -> None:
         self.assertFalse(provision_profile_ca(self.profile, self.ca_path, self.fingerprint, "159.0.0.0"))
+        self.assertFalse(provision_profile_ca(self.profile, self.ca_path, self.fingerprint, "158.0.8127.88-1.1"))
         self.assertFalse(self.database.exists())
-        self.assertTrue(provision_profile_ca(self.profile, self.ca_path, self.fingerprint, "158.0.8127.88-1.1"))
+        self.assertTrue(provision_profile_ca(self.profile, self.ca_path, self.fingerprint, "157.0.8103.78"))
         with sqlite3.connect(self.database) as connection:
             connection.execute("UPDATE certificates SET trust_settings=?", (b"\x0a\x02\x08\x02",))
-        self.assertFalse(provision_profile_ca(self.profile, self.ca_path, self.fingerprint, "158.0.8127.88-1.1"))
+        self.assertFalse(provision_profile_ca(self.profile, self.ca_path, self.fingerprint, "157.0.8103.78"))
         with sqlite3.connect(self.database) as connection:
             self.assertEqual(connection.execute("SELECT trust_settings FROM certificates").fetchone(),
                              (b"\x0a\x02\x08\x02",))

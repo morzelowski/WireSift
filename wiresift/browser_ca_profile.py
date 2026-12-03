@@ -15,7 +15,7 @@ import stat
 from tempfile import mkstemp
 
 
-_SUPPORTED_CHROMIUM = {"157.0.8103.78", "158.0.8127.88-1.1"}
+_SUPPORTED_CHROMIUM = {"157.0.8103.78"}  # Bundled macOS build verified with Chromium.
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _TRUSTED_CA = b"\x0a\x02\x08\x03"  # CertificateMetadata.trust.trust_type = TRUSTED.
 _MAX_CA_BYTES = 16_384

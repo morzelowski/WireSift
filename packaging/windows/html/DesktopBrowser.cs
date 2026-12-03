@@ -5,7 +5,6 @@ using System.Runtime.InteropServices;
 using System.Security;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
@@ -96,9 +95,9 @@ internal sealed class DesktopBrowser(Func<string?, DirectoryInfo> createProfile)
         if (!IsAvailable()) return "browser_unavailable";
         if (HasManagedOverrides()) return "browser_launch_failed";
         var profile = createProfile(caFingerprint);
-        bool caTrusted = caFingerprint is not null && await TrustCaAsync(profile, caFingerprint, cancellation);
         cancellation.ThrowIfCancellationRequested();
-        var active = Start(profile, proxy, caFingerprint, caTrusted);
+        // The bundled Windows Chromium trust database has not been verified on an installed build.
+        var active = Start(profile, proxy, caFingerprint, caTrusted: false);
         session = active;
         _ = ObserveExitAsync(active);
         try
@@ -133,47 +132,6 @@ internal sealed class DesktopBrowser(Func<string?, DirectoryInfo> createProfile)
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException) { return true; }
         return false;
-    }
-
-    private static async Task<bool> TrustCaAsync(DirectoryInfo profile, string fingerprint, CancellationToken cancellation)
-    {
-        try
-        {
-            using var manifest = JsonDocument.Parse(File.ReadAllText(Payload));
-            const string version = "158.0.8127.88-1.1";
-            if (manifest.RootElement.GetProperty("version").GetString() != version) return false;
-            var start = ProjectBridge.StartHelper("--desktop-browser-ca-trust");
-            start.ArgumentList.Add(profile.FullName);
-            start.ArgumentList.Add(Path.Combine(profile.FullName, "WireSift-CA.pem"));
-            start.ArgumentList.Add(fingerprint);
-            start.ArgumentList.Add(version);
-            using var child = new Process { StartInfo = start };
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-            timeout.CancelAfter(TimeSpan.FromSeconds(8));
-            bool started = false;
-            try
-            {
-                if (!child.Start()) return false;
-                started = true;
-                child.StandardInput.Close();
-                var output = child.StandardOutput.ReadToEndAsync(timeout.Token);
-                await child.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
-                await child.WaitForExitAsync(timeout.Token);
-                return child.ExitCode == 0 && await output == fingerprint;
-            }
-            catch (Exception error) when (error is IOException or OperationCanceledException or Win32Exception)
-            {
-                if (started)
-                {
-                    try { if (!child.HasExited) child.Kill(entireProcessTree: true); }
-                    catch (Exception cleanupError) when (cleanupError is InvalidOperationException or Win32Exception) { }
-                }
-                return false;
-            }
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or
-                                      InvalidOperationException or KeyNotFoundException)
-        { return false; }
     }
 
     internal Task CloseAsync()
