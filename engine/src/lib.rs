@@ -44,7 +44,8 @@ static NEXT_CAPTURE_ID: AtomicU64 = AtomicU64::new(1);
 pub struct Origin {
     scheme: &'static str,
     host: String,
-    address: SocketAddr,
+    port: u16,
+    address: Option<SocketAddr>,
     tls: Option<tls::Client>,
 }
 
@@ -67,7 +68,8 @@ impl Origin {
         Ok(Self {
             scheme,
             host,
-            address: SocketAddr::new(address, port),
+            port,
+            address: Some(SocketAddr::new(address, port)),
             tls,
         })
     }
@@ -82,15 +84,15 @@ impl Origin {
         } else {
             self.host.clone()
         };
-        if self.address.port() != self.default_port() {
-            authority.push_str(&format!(":{}", self.address.port()));
+        if self.port != self.default_port() {
+            authority.push_str(&format!(":{}", self.port));
         }
         authority
     }
 
     fn check_authority(&self, authority: &str) -> Result<(), u16> {
         let (host, address) = parse_authority(authority, self.default_port())?;
-        if host != self.host || address != self.address {
+        if host != self.host || Some(address) != self.address {
             return Err(403);
         }
         Ok(())
@@ -137,7 +139,8 @@ impl Origin {
         let origin = Self {
             scheme: "http",
             host,
-            address,
+            port: address.port(),
+            address: Some(address),
             tls: None,
         };
         origin.check_authority(host_header)?;
@@ -354,7 +357,15 @@ impl Routing {
         &'a self,
         request: &http::RequestHead,
         listener: SocketAddr,
-    ) -> Result<(Cow<'a, Origin>, String, BufReader<TcpStream>), u16> {
+    ) -> Result<
+        (
+            Cow<'a, Origin>,
+            String,
+            Option<String>,
+            BufReader<TcpStream>,
+        ),
+        u16,
+    > {
         if let Self::Desktop { route, .. } = self {
             let (scheme, authority, path) = absolute_target(&request.target)?;
             if !scheme.eq_ignore_ascii_case("http") {
@@ -366,14 +377,17 @@ impl Routing {
             }
             let endpoint =
                 public_web::Endpoint::for_request(authority, request_host(request)?, 80, false)?;
-            let (address, upstream) = route.connect(&endpoint, listener).await?;
+            let (address, upstream, proxied) = route.connect_http(&endpoint, listener).await?;
             let origin = Origin {
                 scheme: "http",
                 host: endpoint.host(),
+                port: endpoint.port(),
                 address,
                 tls: None,
             };
-            return Ok((Cow::Owned(origin), origin_form(path), upstream));
+            let target = origin_form(path);
+            let wire_target = proxied.then(|| format!("http://{}{target}", origin.authority()));
+            return Ok((Cow::Owned(origin), target, wire_target, upstream));
         }
         let (origin, target) = match self {
             Self::Fixed(origin) => (Cow::Borrowed(origin.as_ref()), origin.target(request)?),
@@ -382,11 +396,14 @@ impl Routing {
                 (Cow::Owned(origin), target)
             }
         };
-        let upstream = timeout(IDLE_TIMEOUT, TcpStream::connect(origin.address))
-            .await
-            .map_err(|_| 504u16)?
-            .map_err(|_| 502u16)?;
-        Ok((origin, target, BufReader::new(upstream)))
+        let upstream = timeout(
+            IDLE_TIMEOUT,
+            TcpStream::connect(origin.address.ok_or(502u16)?),
+        )
+        .await
+        .map_err(|_| 504u16)?
+        .map_err(|_| 502u16)?;
+        Ok((origin, target, None, BufReader::new(upstream)))
     }
 }
 
@@ -403,6 +420,7 @@ impl Capture {
         upstream: Option<(&str, u16)>,
         dns_preference: &str,
         dns_overrides: &[(String, String)],
+        upstream_rules: &[(String, Option<(String, u16)>)],
         ca_directory: Option<&Path>,
     ) -> io::Result<(Self, mpsc::Receiver<CaptureEvent>)> {
         let inspection = ca_directory
@@ -411,7 +429,12 @@ impl Capture {
             .map(Arc::new);
         Self::start_routed(
             Routing::Desktop {
-                route: public_web::Route::new(upstream, dns_preference, dns_overrides)?,
+                route: public_web::Route::new(
+                    upstream,
+                    dns_preference,
+                    dns_overrides,
+                    upstream_rules,
+                )?,
                 inspection,
             },
             bind_address,
@@ -666,7 +689,8 @@ async fn handle(
         .map_or(0, nanos);
     let mut response_started = false;
     let result = timeout_at(deadline, async {
-        let (origin, target, upstream) = routing.connect_http(&request, listener_endpoint).await?;
+        let (origin, target, wire_target, upstream) =
+            routing.connect_http(&request, listener_endpoint).await?;
         request.target = target;
         if let Some(tls) = &origin.tls {
             // Fixed HTTPS origins dial directly, so their reader is still empty.
@@ -679,6 +703,7 @@ async fn handle(
                         &mut upstream,
                         &origin,
                         request,
+                        wire_target.as_deref(),
                         &mut response_started,
                         Some(metadata),
                         true,
@@ -700,6 +725,7 @@ async fn handle(
                 &mut upstream,
                 &origin,
                 request,
+                wire_target.as_deref(),
                 &mut response_started,
                 None,
                 true,
@@ -834,7 +860,8 @@ async fn handle_inspected_connect<R, W>(
     let origin = Origin {
         scheme: "https",
         host,
-        address,
+        port: address.port(),
+        address: Some(address),
         tls: None,
     };
     loop {
@@ -869,6 +896,7 @@ async fn handle_inspected_connect<R, W>(
                 &mut upstream,
                 &origin,
                 request,
+                None,
                 &mut response_started,
                 Some(metadata.clone()),
                 false,
@@ -945,6 +973,7 @@ async fn forward<R, W, S>(
     mut upstream: &mut S,
     origin: &Origin,
     request: http::RequestHead,
+    wire_target: Option<&str>,
     response_started: &mut bool,
     tls: Option<TlsMetadata>,
     close_client: bool,
@@ -964,10 +993,13 @@ where
         request_headers.push(header("Content-Length", length.to_string().as_bytes()));
     }
     let request_first_line = format!("{} {} HTTP/1.1", request.method, request.target);
+    let wire_first_line = wire_target
+        .map(|target| format!("{} {target} HTTP/1.1", request.method))
+        .unwrap_or_else(|| request_first_line.clone());
     http::write_all(
         &mut upstream,
         &serialize_head(
-            &request_first_line,
+            &wire_first_line,
             &request_headers,
             false,
             close_client || request_close,
@@ -1001,6 +1033,9 @@ where
     let response = http::read_response(&mut upstream, &request.method, IDLE_TIMEOUT)
         .await
         .map_err(upstream_status)?;
+    if wire_target.is_some() && response.status == 407 {
+        return Err(502);
+    }
     let keep_alive = !request_close
         && !connection_close(&response.headers)
         && !matches!(response.framing, Framing::Eof)
@@ -1444,7 +1479,7 @@ mod tests {
         )
         .ok()
         .unwrap();
-        assert_eq!(origin.address, "127.0.0.1:8080".parse().unwrap());
+        assert_eq!(origin.address, Some("127.0.0.1:8080".parse().unwrap()));
         assert_eq!(origin.authority(), "localhost:8080");
         assert_eq!(path, "/a//%2F?");
 
@@ -1454,7 +1489,7 @@ mod tests {
         )
         .ok()
         .unwrap();
-        assert_eq!(origin.address, "[::1]:80".parse().unwrap());
+        assert_eq!(origin.address, Some("[::1]:80".parse().unwrap()));
         assert_eq!(origin.authority(), "[::1]");
         assert_eq!(path, "/?x=1");
     }
@@ -1518,6 +1553,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ordered_http_proxy_rule_uses_absolute_form_and_preserves_history_origin() {
+        use tokio::io::AsyncReadExt;
+
+        timeout(Duration::from_secs(5), async {
+            let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin_port = origin.local_addr().unwrap().port();
+            let origin_service = tokio::spawn(async move {
+                let mut connection = BufReader::new(origin.accept().await.unwrap().0);
+                let request = http::read_request(&mut connection, IDLE_TIMEOUT)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(request.target, "/check");
+                assert!(request.headers.iter().any(|header| {
+                    header.name == "Host"
+                        && header.value == format!("fixture.invalid:{origin_port}").as_bytes()
+                }));
+                connection
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+                    .await
+                    .unwrap();
+            });
+            let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let gateway_port = gateway.local_addr().unwrap().port();
+            let gateway_service = tokio::spawn(async move {
+                let mut connection = BufReader::new(gateway.accept().await.unwrap().0);
+                let request = http::read_request(&mut connection, IDLE_TIMEOUT)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(request.method, "GET");
+                let (_, authority, path) = absolute_target(&request.target).unwrap();
+                let mut upstream = TcpStream::connect((Ipv4Addr::LOCALHOST, origin_port))
+                    .await
+                    .unwrap();
+                upstream
+                    .write_all(format!("GET {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n").as_bytes())
+                    .await
+                    .unwrap();
+                tokio::io::copy(&mut upstream, &mut connection).await.unwrap();
+            });
+            let (mut capture, mut records) = Capture::start_desktop_proxy_inspecting(
+                "127.0.0.1:0".parse().unwrap(),
+                None,
+                "system",
+                &[],
+                &[("*.invalid".into(), Some(("127.0.0.1".into(), gateway_port)))],
+                None,
+            )
+            .unwrap();
+            let mut client = BufReader::new(
+                TcpStream::connect((Ipv4Addr::LOCALHOST, capture.port))
+                    .await
+                    .unwrap(),
+            );
+            client
+                .write_all(format!("GET http://fixture.invalid:{origin_port}/check HTTP/1.1\r\nHost: fixture.invalid:{origin_port}\r\nConnection: close\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            assert_eq!(
+                http::read_response(&mut client, "GET", IDLE_TIMEOUT)
+                    .await
+                    .unwrap()
+                    .status,
+                200
+            );
+            let mut body = [0; 2];
+            client.read_exact(&mut body).await.unwrap();
+            assert_eq!(&body, b"OK");
+            let exchange = next_exchange(&mut records).await.unwrap();
+            assert_eq!(exchange.url, format!("http://fixture.invalid:{origin_port}/check"));
+            assert_eq!(exchange.request_first_line, "GET /check HTTP/1.1");
+            capture.stop();
+            gateway_service.await.unwrap();
+            origin_service.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn busy_desktop_tunnels_leave_capacity_for_local_http() {
         use tokio::io::AsyncReadExt;
 
@@ -1547,22 +1663,24 @@ mod tests {
                     .await
                     .unwrap()
                     .unwrap();
-                assert_eq!(head.method, "CONNECT");
-                assert_eq!(head.target, authority.to_string());
+                assert_eq!(head.method, "GET");
+                assert_eq!(head.target, format!("http://{authority}/synthetic"));
                 let mut origin = TcpStream::connect(authority).await.unwrap();
-                local
-                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                origin
+                    .write_all(
+                        format!("GET /synthetic HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n")
+                            .as_bytes(),
+                    )
                     .await
                     .unwrap();
-                tokio::io::copy_bidirectional(&mut local, &mut origin)
-                    .await
-                    .unwrap();
+                tokio::io::copy(&mut origin, &mut local).await.unwrap();
                 connections
             });
             let (mut capture, mut records) = Capture::start_desktop_proxy_inspecting(
                 "127.0.0.1:0".parse().unwrap(),
                 Some(("127.0.0.1", gateway_port)),
                 "system",
+                &[],
                 &[],
                 None,
             )
@@ -1705,7 +1823,7 @@ mod tests {
             certificates: Mutex::new(HashMap::new()),
         };
         let route =
-            public_web::Route::new(Some(("127.0.0.1", gateway_port)), "system", &[]).unwrap();
+            public_web::Route::new(Some(("127.0.0.1", gateway_port)), "system", &[], &[]).unwrap();
         let (mut capture, mut records) = Capture::start_routed(
             Routing::Desktop {
                 route,

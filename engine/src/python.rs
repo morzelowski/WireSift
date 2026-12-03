@@ -17,6 +17,7 @@ use crate::{
 
 const TCP_BRIDGE_PAYLOAD_LIMIT: usize = 16 * 1024 * 1024;
 type ArchivedFrame<'py> = (u64, u32, u16, u32, Bound<'py, PyBytes>);
+type UpstreamRuleInput = (String, Option<(String, u16)>);
 type ArchivedSpan<'py> = (
     u32,
     u32,
@@ -48,6 +49,9 @@ impl Listener {
 
     #[classattr]
     const SUPPORTS_DNS_OVERRIDES: bool = true;
+
+    #[classattr]
+    const SUPPORTS_UPSTREAM_RULES: bool = true;
 
     #[new]
     #[pyo3(signature = (scheme, host, port, listen_port, ca_file=None, *, bind_host=None))]
@@ -87,7 +91,7 @@ impl Listener {
     }
 
     #[staticmethod]
-    #[pyo3(signature = (port, bind_host, upstream_host=None, upstream_port=None, dns_preference="system", *, inspect_tls=false, ca_directory=None, dns_overrides=None))]
+    #[pyo3(signature = (port, bind_host, upstream_host=None, upstream_port=None, dns_preference="system", *, inspect_tls=false, ca_directory=None, dns_overrides=None, upstream_rules=None))]
     #[expect(
         clippy::too_many_arguments,
         reason = "the Python bridge exposes listener and route options directly"
@@ -102,6 +106,7 @@ impl Listener {
         inspect_tls: bool,
         ca_directory: Option<PathBuf>,
         dns_overrides: Option<Vec<(String, String)>>,
+        upstream_rules: Option<Vec<UpstreamRuleInput>>,
     ) -> PyResult<Self> {
         let address = bind_address(Some(bind_host), port)?;
         let upstream = match (upstream_host, upstream_port) {
@@ -123,6 +128,7 @@ impl Listener {
             }
         };
         let dns_overrides = dns_overrides.unwrap_or_default();
+        let upstream_rules = upstream_rules.unwrap_or_default();
         let (capture, records) = py
             .detach(|| {
                 Capture::start_desktop_proxy_inspecting(
@@ -130,6 +136,7 @@ impl Listener {
                     upstream,
                     dns_preference,
                     &dns_overrides,
+                    &upstream_rules,
                     directory,
                 )
             })

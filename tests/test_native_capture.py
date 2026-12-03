@@ -30,7 +30,7 @@ from tests.http_fixture import (
 )
 from tests.tls_fixture import local_tls_material, openssl_path, serve_tls_origin
 from wiresift.capture import CaptureSession
-from wiresift.listener_settings import DnsOverride, NetworkSettings
+from wiresift.listener_settings import DnsOverride, NetworkSettings, UpstreamRule
 from wiresift.model import HttpClientSocket
 from wiresift.native_proxy import NativeProxy, NativeProxyUnavailable
 from wiresift.project import Project, ProjectEncryptionUnavailable
@@ -122,6 +122,27 @@ class NativeCaptureBridgeTests(unittest.TestCase):
             finally:
                 proxy.stop()
         legacy.from_request.assert_called_once_with(0, "127.0.0.1")
+
+    def test_upstream_rules_require_capability_and_keep_direct_exceptions(self):
+        native = SimpleNamespace(port=4321, receive=lambda: None, stop=lambda: None, counts=lambda: (0, 0, 0, 0))
+        modern = SimpleNamespace(SUPPORTS_NETWORK_SETTINGS=True, SUPPORTS_UPSTREAM_RULES=True,
+                                 from_desktop_proxy=Mock(return_value=native))
+        network = NetworkSettings(upstream_rules=(UpstreamRule("private.invalid", None),
+                                                  UpstreamRule("*", ("gateway.invalid", 3128))))
+        with patch.dict(sys.modules, {"wiresift._native_capture": SimpleNamespace(Listener=modern)}):
+            proxy = NativeProxy(None, lambda _: None, desktop_proxy=True, network=network)
+            try:
+                self.assertEqual(proxy.start(), 4321)
+            finally:
+                proxy.stop()
+        modern.from_desktop_proxy.assert_called_once_with(
+            0, "127.0.0.1", upstream_host=None, upstream_port=None, dns_preference="system",
+            upstream_rules=[("private.invalid", None), ("*", ("gateway.invalid", 3128))],
+        )
+        modern.SUPPORTS_UPSTREAM_RULES = False
+        with patch.dict(sys.modules, {"wiresift._native_capture": SimpleNamespace(Listener=modern)}):
+            with self.assertRaises(NativeProxyUnavailable):
+                NativeProxy(None, lambda _: None, desktop_proxy=True, network=network)
 
     def test_tls_inspection_requires_new_engine_and_passes_private_ca_directory(self):
         ca_directory = Path("/private/fixture/inspection-ca")

@@ -23,7 +23,7 @@ from wiresift import desktop_capture
 from wiresift.desktop_project import read_project, save_workbench_project
 from wiresift.capture import HTTP_LISTENER_LIMIT, CaptureSession, HttpListenerConfig
 from wiresift.diagnostics import DiagnosticLog, Event
-from wiresift.listener_settings import NetworkSettings
+from wiresift.listener_settings import NetworkSettings, UpstreamRule
 from wiresift.native_proxy import NativeProxyUnavailable
 from wiresift.project import (
     PROJECT_ERRORS, Project, ProjectBusyError, ProjectChangedError, closed_project_signature,
@@ -168,6 +168,32 @@ class DesktopCaptureTest(TestCase):
             error.assert_called_once_with("capture_unavailable")
             self._reject(path, previous, "127.0.0.1", "project_changed")
             self._reject(path, _stamp(path), "127.0.0.1", "invalid_request", network={})
+
+    def test_ordered_upstream_rules_reach_the_native_capture_from_the_project(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder).resolve() / "ordered.wiresift"
+            with closing(Project(path)):
+                pass
+            settings = json.dumps({
+                "version": 1, "listeners": [{"bindHost": "127.0.0.1", "port": 0}], "autoStart": False,
+                "network": {"dnsPreference": "system", "upstream": None,
+                            "upstreamRules": [{"destinationHost": "private.invalid", "proxy": None,
+                                               "description": "Direct"},
+                                              {"destinationHost": "*", "proxy": {"host": "127.0.0.1", "port": 3128},
+                                               "description": "Gateway"}]},
+            })
+            save_closed_listener_settings(path, settings, expected_stamp=_stamp(path))
+            start = {"action": "captureStart", "bindHost": "127.0.0.1", "port": 0,
+                     "_projectPath": str(path), "_projectStamp": _stamp(path)}
+            with (patch.object(sys, "argv", ["desktop_capture"]),
+                  patch.object(desktop_capture, "_read_frame", return_value=start),
+                  patch.object(desktop_capture, "CaptureSession", side_effect=NativeProxyUnavailable) as session,
+                  patch.object(desktop_capture, "_error") as error):
+                desktop_capture.main()
+            self.assertEqual(session.call_args.kwargs["network"].upstream_rules,
+                             (UpstreamRule("private.invalid", None, "Direct"),
+                              UpstreamRule("*", ("127.0.0.1", 3128), "Gateway")))
+            error.assert_called_once_with("capture_unavailable")
 
     def test_tls_inspection_is_enabled_by_saved_project_and_ensures_ca_on_start(self):
         with TemporaryDirectory() as folder:

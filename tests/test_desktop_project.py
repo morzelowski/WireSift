@@ -4,6 +4,7 @@ from base64 import b64decode
 from contextlib import closing
 from dataclasses import replace
 import errno
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 from ipaddress import IPv6Address, ip_address
 import json
@@ -32,8 +33,8 @@ from wiresift.desktop_project import (
     save_organizer_project, save_scope_project, save_workbench_project,
 )
 from wiresift.listener_settings import (
-    DEFAULT_LISTENER_SETTINGS, DNS_OVERRIDE_LIMIT, LISTENER_SETTINGS_BYTES, DnsOverride, NetworkSettings,
-    encode_listener_settings, listener_network_settings,
+    DEFAULT_LISTENER_SETTINGS, DNS_OVERRIDE_LIMIT, LISTENER_SETTINGS_BYTES, UPSTREAM_RULE_LIMIT, DnsOverride,
+    NetworkSettings, UpstreamRule, encode_listener_settings, listener_network_settings, selected_upstream,
 )
 from wiresift.model import Annotation, BodyChunk, ImportedHarExchange
 from wiresift.project import (
@@ -66,6 +67,33 @@ class _ReplayOrigin(BaseHTTPRequestHandler):
 
 
 class _ReplayConnectGateway(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_POST(self) -> None:
+        self.server.records.append(self.path)
+        if self.path in getattr(self.server, "reject", ()):
+            self.send_response(502)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        with closing(HTTPConnection("127.0.0.1", self.server.target_port, timeout=5)) as origin:
+            target = urlsplit(self.path)
+            origin.putrequest("POST", target.path + (f"?{target.query}" if target.query else ""),
+                              skip_host=True, skip_accept_encoding=True)
+            origin.putheader("Host", target.netloc)
+            for name, value in self.headers.items():
+                if name.lower() != "host":
+                    origin.putheader(name, value)
+            origin.endheaders(body)
+            with closing(origin.getresponse()) as response:
+                content = response.read()
+                self.send_response_only(response.status, response.reason)
+                for name, value in response.getheaders():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(content)
+
     def do_CONNECT(self) -> None:
         self.server.records.append(self.path)
         self.server.connect_headers.append(self.headers.get("Host"))
@@ -812,6 +840,43 @@ class DesktopProjectTest(unittest.TestCase):
         legacy["network"]["tlsInspection"] = True
         self.assertEqual(listener_network_settings(json.dumps(legacy)), NetworkSettings(tls_inspection=True))
 
+    def test_ordered_upstream_rules_validate_reopen_and_select_before_dns(self) -> None:
+        stamp = create_project(self.path)["_projectStamp"]
+        settings = {"version": 1, "listeners": [{"bindHost": "127.0.0.1", "port": 8080}],
+                    "autoStart": False, "network": {"dnsPreference": "system", "upstream": None,
+                    "upstreamRules": [
+                        {"destinationHost": "private.example", "proxy": None, "description": "Direct exception"},
+                        {"destinationHost": "*.example", "proxy": {"host": "GATEWAY.example.", "port": 3128},
+                         "description": "Team gateway"},
+                        {"destinationHost": "*", "proxy": {"host": "127.0.0.1", "port": 8081},
+                         "description": "Fallback"}]}}
+        document = json.dumps(settings)
+        network = listener_network_settings(document)
+        self.assertEqual(network.upstream_rules[0], UpstreamRule("private.example", None, "Direct exception"))
+        self.assertIsNone(selected_upstream(network, "PRIVATE.EXAMPLE"))
+        self.assertEqual(selected_upstream(network, "a.example"), ("gateway.example.", 3128))
+        self.assertEqual(selected_upstream(network, "other.test"), ("127.0.0.1", 8081))
+        saved = save_listener_settings_project(self.path, {"action": "listenerSettingsSave", "settings": document},
+                                               expected_stamp=stamp)
+        self.assertTrue(saved["ok"], saved)
+        reopened = read_project(self.path, {"action": "listenerSettingsLoad"}, expected_stamp=saved["_projectStamp"])
+        self.assertEqual(listener_network_settings(reopened["settings"]), network)
+        legacy = NetworkSettings(upstream=("gateway.example", 3128))
+        self.assertEqual(selected_upstream(legacy, "any.test"), legacy.upstream)
+        for invalid_rules in (
+            [{"destinationHost": "*", "proxy": None, "description": ""}] * (UPSTREAM_RULE_LIMIT + 1),
+            [{"destinationHost": "bad..name", "proxy": None, "description": ""}],
+            [{"destinationHost": "*.example", "proxy": {"host": "x", "port": 0}, "description": ""}],
+            [{"destinationHost": "*", "proxy": None, "description": "x" * 161}],
+        ):
+            settings["network"]["upstreamRules"] = invalid_rules
+            with self.subTest(invalid_rules=invalid_rules), self.assertRaises(ValueError):
+                encode_listener_settings(json.dumps(settings))
+        settings["network"]["upstreamRules"] = []
+        settings["network"]["upstream"] = {"host": "gateway.example", "port": 3128}
+        with self.assertRaises(ValueError):
+            encode_listener_settings(json.dumps(settings))
+
     def test_dns_overrides_validate_and_reopen_from_project(self) -> None:
         stamp = create_project(self.path)["_projectStamp"]
         settings = {"version": 1, "listeners": [{"bindHost": "127.0.0.1", "port": 8080}],
@@ -1245,7 +1310,7 @@ class DesktopProjectTest(unittest.TestCase):
         self.assertEqual([value for name, value in headers if name == "Host"], ["virtual.example"])
         self.assertNotIn("captured-secret", repr(headers))
 
-    def test_replay_honors_saved_upstream_and_dns_preference(self) -> None:
+    def test_replay_legacy_http_gateway_keeps_logical_host_across_local_dns_answers(self) -> None:
         origin = self.replay_origin()
         gateway = self.replay_origin(_ReplayConnectGateway)
         gateway.target_port = origin.server_port
@@ -1265,7 +1330,7 @@ class DesktopProjectTest(unittest.TestCase):
                 "path": "/gateway-check", "contentType": "", "bodyBase64": "", "headers": [],
             }, expected_stamp=saved["_projectStamp"])
         self.assertTrue(reply["ok"], reply)
-        self.assertEqual(gateway.records, ["93.184.216.34:8088"])
+        self.assertEqual(gateway.records, ["http://destination.example:8088/gateway-check"])
         self.assertEqual(origin.records[0][0], "POST /gateway-check HTTP/1.1")
         self.assertIn(("Host", "destination.example:8088"), origin.records[0][1])
         with self.replay_dns({"destination.example": "2001:db8::1"}):
@@ -1274,8 +1339,7 @@ class DesktopProjectTest(unittest.TestCase):
                 "path": "/ipv6-gateway-check", "contentType": "", "bodyBase64": "", "headers": [],
             }, expected_stamp=saved["_projectStamp"])
         self.assertTrue(reply["ok"], reply)
-        self.assertEqual(gateway.records[-1], "[2001:db8::1]:8088")
-        self.assertEqual(gateway.connect_headers[-1], "[2001:db8::1]:8088")
+        self.assertEqual(gateway.records[-1], "http://destination.example:8088/ipv6-gateway-check")
         self.assertEqual(origin.records[-1][0], "POST /ipv6-gateway-check HTTP/1.1")
         with self.replay_dns({"destination.example": "127.0.0.1"}):
             reply = replay_project(self.path, {
@@ -1283,8 +1347,122 @@ class DesktopProjectTest(unittest.TestCase):
                 "path": "/local-gateway-check", "contentType": "", "bodyBase64": "", "headers": [],
             }, expected_stamp=saved["_projectStamp"])
         self.assertTrue(reply["ok"], reply)
-        self.assertEqual(gateway.records[-1], "127.0.0.1:8088")
+        self.assertEqual(gateway.records[-1], "http://destination.example:8088/local-gateway-check")
         self.assertEqual(origin.records[-1][0], "POST /local-gateway-check HTTP/1.1")
+
+    def test_replay_http_gateway_resolves_remote_only_name_and_preserves_virtual_host(self) -> None:
+        origin = self.replay_origin()
+        gateway = self.replay_origin(_ReplayConnectGateway)
+        gateway.target_port = origin.server_port
+        with closing(Project(self.path)) as project:
+            source_id = str(project.append(EXCHANGE))
+        stamp = read_project(self.path, {"action": "open"})["_projectStamp"]
+        settings = json.dumps({
+            "version": 1, "listeners": [{"bindHost": "127.0.0.1", "port": 8080}], "autoStart": False,
+            "network": {"dnsPreference": "system", "upstream": None,
+                        "upstreamRules": [{"destinationHost": "*.invalid",
+                                           "proxy": {"host": "127.0.0.1", "port": gateway.server_port},
+                                           "description": "Remote resolution"}]},
+        })
+        saved = save_listener_settings_project(self.path, {"action": "listenerSettingsSave", "settings": settings},
+                                               expected_stamp=stamp)
+        self.assertTrue(saved["ok"], saved)
+        real_getaddrinfo = socket.getaddrinfo
+
+        def lookup(name, *args, **kwargs):
+            if name == "remote-only.invalid":
+                self.fail("The HTTP gateway must resolve the destination hostname")
+            return real_getaddrinfo(name, *args, **kwargs)
+
+        with patch("wiresift.desktop_project.socket.getaddrinfo", side_effect=lookup):
+            reply = replay_project(self.path, {
+                "action": "replay", "id": source_id,
+                "origin": f"http://remote-only.invalid:{origin.server_port}",
+                "method": "POST", "path": "/virtual", "contentType": "", "bodyBase64": "", "headers": [],
+            }, expected_stamp=saved["_projectStamp"])
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(gateway.records, [f"http://remote-only.invalid:{origin.server_port}/virtual"])
+        self.assertEqual(origin.records[0][0], "POST /virtual HTTP/1.1")
+        self.assertIn(("Host", f"remote-only.invalid:{origin.server_port}"), origin.records[0][1])
+
+    def test_replay_http_gateway_uses_connect_for_explicit_dns_override(self) -> None:
+        origin = self.replay_origin()
+        gateway = self.replay_origin(_ReplayConnectGateway)
+        gateway.target_port = origin.server_port
+        with closing(Project(self.path)) as project:
+            source_id = str(project.append(EXCHANGE))
+        stamp = read_project(self.path, {"action": "open"})["_projectStamp"]
+        settings = json.dumps({
+            "version": 1, "listeners": [{"bindHost": "127.0.0.1", "port": 8080}], "autoStart": False,
+            "network": {"dnsPreference": "system", "upstream": None,
+                        "dnsOverrides": [{"hostname": "mapped.invalid", "address": "127.0.0.1", "enabled": True}],
+                        "upstreamRules": [{"destinationHost": "*",
+                                           "proxy": {"host": "127.0.0.1", "port": gateway.server_port},
+                                           "description": "Pinned"}]},
+        })
+        saved = save_listener_settings_project(self.path, {"action": "listenerSettingsSave", "settings": settings},
+                                               expected_stamp=stamp)
+        self.assertTrue(saved["ok"], saved)
+        reply = replay_project(self.path, {
+            "action": "replay", "id": source_id, "origin": f"http://mapped.invalid:{origin.server_port}",
+            "method": "POST", "path": "/pinned", "contentType": "", "bodyBase64": "", "headers": [],
+        }, expected_stamp=saved["_projectStamp"])
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(gateway.records, [f"127.0.0.1:{origin.server_port}"])
+        self.assertEqual(origin.records[0][0], "POST /pinned HTTP/1.1")
+        self.assertIn(("Host", f"mapped.invalid:{origin.server_port}"), origin.records[0][1])
+
+    def test_replay_http_gateway_rejects_numeric_self_destination(self) -> None:
+        with closing(Project(self.path)) as project:
+            source_id = str(project.append(EXCHANGE))
+        stamp = read_project(self.path, {"action": "open"})["_projectStamp"]
+        settings = json.dumps({
+            "version": 1, "listeners": [{"bindHost": "127.0.0.1", "port": 8080}], "autoStart": False,
+            "network": {"dnsPreference": "system", "upstream": None,
+                        "upstreamRules": [{"destinationHost": "*",
+                                           "proxy": {"host": "127.0.0.1", "port": 3128},
+                                           "description": "Gateway"}]},
+        })
+        saved = save_listener_settings_project(self.path, {"action": "listenerSettingsSave", "settings": settings},
+                                               expected_stamp=stamp)
+        self.assertTrue(saved["ok"], saved)
+        reply = replay_project(self.path, {
+            "action": "replay", "id": source_id, "origin": "http://127.0.0.1:3128",
+            "method": "POST", "path": "/loop", "contentType": "", "bodyBase64": "", "headers": [],
+        }, expected_stamp=saved["_projectStamp"])
+        self.assertEqual(reply, {"ok": False, "error": "replay_invalid_destination"})
+
+    def test_replay_ordered_rule_direct_exception_and_gateway(self) -> None:
+        origin = self.replay_origin()
+        gateway = self.replay_origin(_ReplayConnectGateway)
+        gateway.target_port = origin.server_port
+        with closing(Project(self.path)) as project:
+            source_id = str(project.append(EXCHANGE))
+        stamp = read_project(self.path, {"action": "open"})["_projectStamp"]
+        settings = json.dumps({
+            "version": 1, "listeners": [{"bindHost": "127.0.0.1", "port": 8080}], "autoStart": False,
+            "network": {"dnsPreference": "system", "upstream": None,
+                        "dnsOverrides": [{"hostname": "direct.invalid", "address": "127.0.0.1",
+                                          "enabled": True}],
+                        "upstreamRules": [
+                            {"destinationHost": "direct.invalid", "proxy": None, "description": "Exception"},
+                            {"destinationHost": "*", "proxy": {"host": "127.0.0.1", "port": gateway.server_port},
+                             "description": "Gateway"}]},
+        })
+        saved = save_listener_settings_project(self.path, {"action": "listenerSettingsSave", "settings": settings},
+                                               expected_stamp=stamp)
+        self.assertTrue(saved["ok"], saved)
+        for name in ("direct.invalid", "via.invalid"):
+            reply = replay_project(self.path, {
+                "action": "replay", "id": source_id, "origin": f"http://{name}:{origin.server_port}",
+                "method": "POST", "path": f"/{name}", "contentType": "", "bodyBase64": "", "headers": [],
+            }, expected_stamp=saved["_projectStamp"])
+            self.assertTrue(reply["ok"], reply)
+        self.assertEqual(gateway.records, [f"http://via.invalid:{origin.server_port}/via.invalid"])
+        self.assertEqual([row[0] for row in origin.records],
+                         ["POST /direct.invalid HTTP/1.1", "POST /via.invalid HTTP/1.1"])
+        self.assertEqual([dict(row[1])["Host"] for row in origin.records],
+                         [f"direct.invalid:{origin.server_port}", f"via.invalid:{origin.server_port}"])
 
     def test_replay_uses_saved_hostname_override_and_preserves_http_host(self) -> None:
         origin = self.replay_origin()
@@ -1311,11 +1489,11 @@ class DesktopProjectTest(unittest.TestCase):
         lookup.assert_called_once_with("127.0.0.1", origin.server_port, socket.AF_UNSPEC, socket.SOCK_STREAM,
                                        flags=socket.AI_NUMERICHOST)
 
-    def test_replay_retries_alternate_numeric_destination_after_gateway_502(self) -> None:
+    def test_replay_does_not_bypass_failed_http_gateway(self) -> None:
         origin = self.replay_origin()
         gateway = self.replay_origin(_ReplayConnectGateway)
         gateway.target_port = origin.server_port
-        gateway.reject = {"93.184.216.34:8088"}
+        gateway.reject = {"http://destination.example:8088/gateway-retry"}
         with closing(Project(self.path)) as project:
             source_id = str(project.append(EXCHANGE))
         stamp = read_project(self.path, {"action": "open"})["_projectStamp"]
@@ -1332,8 +1510,9 @@ class DesktopProjectTest(unittest.TestCase):
                 "path": "/gateway-retry", "contentType": "", "bodyBase64": "", "headers": [],
             }, expected_stamp=saved["_projectStamp"])
         self.assertTrue(reply["ok"], reply)
-        self.assertEqual(gateway.records, ["93.184.216.34:8088", "[2001:db8::1]:8088"])
-        self.assertEqual(origin.records[0][0], "POST /gateway-retry HTTP/1.1")
+        self.assertEqual(reply["status"], 502)
+        self.assertEqual(gateway.records, ["http://destination.example:8088/gateway-retry"])
+        self.assertEqual(origin.records, [])
 
     @unittest.skipUnless(openssl_path(), "OpenSSL is required for the synthetic HTTPS fixture")
     def test_replay_https_verifies_server_certificate(self) -> None:

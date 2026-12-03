@@ -312,25 +312,35 @@
           </header>
           <form id="network-settings-form" class="network-settings-form" novalidate>
             <section class="surface settings-card" aria-labelledby="network-upstream-title">
-              <header class="panel-header"><h3 id="network-upstream-title" data-i18n="networkUpstream">Upstream proxy</h3></header>
-              <div class="network-settings-fields">
-                <label for="network-route" data-i18n="networkConnection">Connection</label>
-                <select id="network-route" aria-controls="network-upstream-fields" disabled>
-                  <option value="direct" data-i18n="networkDirect">Direct</option>
-                  <option value="upstream" data-i18n="networkConnectGateway">HTTP CONNECT gateway</option>
-                </select>
-                <div id="network-upstream-fields" class="network-upstream-fields" hidden>
-                  <label><span data-i18n="networkGatewayHost">Gateway host</span>
-                    <input id="network-upstream-host" type="text" maxlength="254" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="network-upstream-help" aria-errormessage="network-host-error" disabled>
-                  </label>
-                  <label><span data-i18n="capturePort">Port</span>
-                    <input id="network-upstream-port" type="number" min="1" max="65535" step="1" inputmode="numeric" aria-errormessage="network-port-error" disabled>
-                  </label>
-                  <p id="network-host-error" class="network-field-error" data-i18n="networkInvalidHost" hidden>Enter a hostname or IP address.</p>
-                  <p id="network-port-error" class="network-field-error" data-i18n="networkInvalidPort" hidden>Enter a whole number from 1 to 65535.</p>
-                  <p id="network-upstream-help" class="muted" data-i18n="networkGatewayHelp">The gateway must allow CONNECT to the selected destination port, including local destinations.</p>
+              <header class="panel-header"><h3 id="network-upstream-title" data-i18n="networkUpstream">Upstream proxy rules</h3></header>
+              <p class="muted network-rule-help" data-i18n="networkRuleHelp">The first destination hostname pattern that matches determines the route. Unmatched destinations connect directly. * matches any characters; ? matches one character within a DNS label.</p>
+              <p class="muted network-rule-dns-help" data-i18n="networkRuleDnsHelp">For ordinary HTTP, the gateway resolves the requested hostname. An explicit project DNS override uses CONNECT to its selected IP address.</p>
+              <div id="network-upstream-rules" class="network-rule-list" role="list" aria-labelledby="network-upstream-title"></div>
+              <div class="network-rule-editor">
+                <label><span data-i18n="networkRuleDestination">Destination hostname</span>
+                  <input id="network-rule-pattern" type="text" maxlength="253" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="*.example.com" disabled>
+                </label>
+                <label><span data-i18n="networkConnection">Connection</span>
+                  <select id="network-rule-route" disabled>
+                    <option value="upstream" data-i18n="networkProxy">HTTP proxy</option>
+                    <option value="direct" data-i18n="networkDirect">Direct</option>
+                  </select>
+                </label>
+                <label class="network-rule-gateway"><span data-i18n="networkGatewayHost">Proxy host</span>
+                  <input id="network-rule-host" type="text" maxlength="254" autocomplete="off" autocapitalize="off" spellcheck="false" disabled>
+                </label>
+                <label class="network-rule-gateway"><span data-i18n="capturePort">Port</span>
+                  <input id="network-rule-port" type="number" min="1" max="65535" step="1" inputmode="numeric" disabled>
+                </label>
+                <label class="network-rule-description"><span data-i18n="networkRuleDescription">Description (optional)</span>
+                  <input id="network-rule-description" type="text" maxlength="160" disabled>
+                </label>
+                <div class="network-rule-actions">
+                  <button id="network-rule-add" type="button" data-i18n="networkRuleAdd" disabled>Add rule</button>
+                  <button id="network-rule-cancel" type="button" data-i18n="cancel" hidden>Cancel</button>
                 </div>
               </div>
+              <p id="network-rule-error" class="network-field-error" role="status" aria-live="polite"></p>
             </section>
             <section class="surface settings-card" aria-labelledby="network-dns-title">
               <header class="panel-header"><h3 id="network-dns-title">DNS</h3></header>
@@ -341,7 +351,7 @@
                   <option value="ipv4" data-i18n="networkDnsIPv4">Prefer IPv4</option>
                   <option value="ipv6" data-i18n="networkDnsIPv6">Prefer IPv6</option>
                 </select>
-                <p id="network-dns-help" class="muted" data-i18n="networkDnsHelp">WireSift resolves destination names with the system resolver and checks each address. If needed, it tries the other IP version.</p>
+                <p id="network-dns-help" class="muted" data-i18n="networkDnsHelp">Direct destinations, HTTPS CONNECT targets and gateway hosts use the system resolver unless overridden. The selected IP version does not control names resolved by an HTTP gateway.</p>
                 <div class="network-dns-overrides">
                   <h4 id="network-dns-overrides-title" data-i18n="networkDnsOverrides">Hostname resolution overrides</h4>
                   <p class="muted" data-i18n="networkDnsOverridesHelp">Map a hostname to a numeric IP address for this project. The request keeps its original hostname.</p>

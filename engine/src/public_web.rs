@@ -53,6 +53,12 @@ pub(crate) struct Route {
     preference: DnsPreference,
     gateway: Option<Arc<Endpoint>>,
     dns_overrides: Arc<HashMap<String, IpAddr>>,
+    rules: Arc<Vec<UpstreamRule>>,
+}
+
+struct UpstreamRule {
+    destination_host: String,
+    gateway: Option<Endpoint>,
 }
 
 impl Route {
@@ -60,6 +66,7 @@ impl Route {
         upstream: Option<(&str, u16)>,
         dns_preference: &str,
         overrides: &[(String, String)],
+        rules: &[(String, Option<(String, u16)>)],
     ) -> io::Result<Self> {
         let preference = match dns_preference {
             "system" => DnsPreference::System,
@@ -76,6 +83,24 @@ impl Route {
             .map(|(host, port)| Endpoint::gateway(host, port))
             .transpose()?
             .map(Arc::new);
+        if rules.len() > 16 || gateway.is_some() && !rules.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid upstream rules",
+            ));
+        }
+        let rules = rules
+            .iter()
+            .map(|(pattern, proxy)| {
+                Ok(UpstreamRule {
+                    destination_host: route_pattern(pattern)?,
+                    gateway: proxy
+                        .as_ref()
+                        .map(|(host, port)| Endpoint::gateway(host, *port))
+                        .transpose()?,
+                })
+            })
+            .collect::<io::Result<Vec<_>>>()?;
         if overrides.len() > 16 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -103,6 +128,7 @@ impl Route {
             preference,
             gateway,
             dns_overrides: Arc::new(dns_overrides),
+            rules: Arc::new(rules),
         })
     }
 
@@ -111,15 +137,63 @@ impl Route {
         endpoint: &Endpoint,
         listener: SocketAddr,
     ) -> Result<(SocketAddr, BufReader<TcpStream>), u16> {
+        let (address, stream, _) = self.connect_selected(endpoint, listener, false).await?;
+        Ok((address.ok_or(502u16)?, stream))
+    }
+
+    pub(crate) async fn connect_http(
+        &self,
+        endpoint: &Endpoint,
+        listener: SocketAddr,
+    ) -> Result<(Option<SocketAddr>, BufReader<TcpStream>, bool), u16> {
+        self.connect_selected(endpoint, listener, true).await
+    }
+
+    fn gateway_for(&self, endpoint: &Endpoint) -> Option<&Endpoint> {
+        if self.rules.is_empty() {
+            return self.gateway.as_deref();
+        }
+        let host = endpoint.host();
+        self.rules
+            .iter()
+            .find(|rule| pattern_matches(&rule.destination_host, &host))
+            .and_then(|rule| rule.gateway.as_ref())
+    }
+
+    async fn connect_selected(
+        &self,
+        endpoint: &Endpoint,
+        listener: SocketAddr,
+        proxy_http: bool,
+    ) -> Result<(Option<SocketAddr>, BufReader<TcpStream>, bool), u16> {
         timeout(IDLE_TIMEOUT, async {
-            let destinations = self
-                .resolve(endpoint, move |address| {
-                    is_connectable_address(address) && !is_listener(address, listener)
-                })
-                .await?;
-            if let Some(gateway) = &self.gateway {
+            if let Some(gateway) = self.gateway_for(endpoint) {
                 let gateways = self
                     .resolve(gateway, move |address| {
+                        is_connectable_address(address) && !is_listener(address, listener)
+                    })
+                    .await?;
+                let pinned_by_override = matches!(&endpoint.host, Host::Dns(name)
+                    if self.dns_overrides.contains_key(name));
+                if proxy_http && !pinned_by_override {
+                    if let Host::Ip(ip) = &endpoint.host {
+                        let destination = SocketAddr::new(*ip, endpoint.port);
+                        if !is_connectable_address(destination)
+                            || is_listener(destination, listener)
+                            || gateways.contains(&destination)
+                        {
+                            return Err(403);
+                        }
+                    }
+                    if matches!(&endpoint.host, Host::Dns(name) if name == "localhost")
+                        && endpoint.port == listener.port()
+                    {
+                        return Err(403);
+                    }
+                    return Ok((None, BufReader::new(dial(&gateways).await?), true));
+                }
+                let destinations = self
+                    .resolve(endpoint, move |address| {
                         is_connectable_address(address) && !is_listener(address, listener)
                     })
                     .await?;
@@ -129,11 +203,17 @@ impl Route {
                 {
                     return Err(403);
                 }
-                return connect_via_gateway(&gateways, &destinations).await;
+                let (address, stream) = connect_via_gateway(&gateways, &destinations).await?;
+                return Ok((Some(address), stream, false));
             }
+            let destinations = self
+                .resolve(endpoint, move |address| {
+                    is_connectable_address(address) && !is_listener(address, listener)
+                })
+                .await?;
             let stream = dial(&destinations).await?;
             let destination = stream.peer_addr().map_err(|_| 502u16)?;
-            Ok((destination, BufReader::new(stream)))
+            Ok((Some(destination), BufReader::new(stream), false))
         })
         .await
         .map_err(|_| 504u16)?
@@ -176,6 +256,65 @@ impl Route {
         self.preference.order(&mut addresses);
         Ok(addresses)
     }
+}
+
+fn route_pattern(value: &str) -> io::Result<String> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid upstream destination pattern",
+        )
+    };
+    if value.is_empty() || value.len() > 253 || !value.is_ascii() {
+        return Err(invalid());
+    }
+    let canonical = value.to_ascii_lowercase();
+    let pattern = canonical.strip_suffix('.').unwrap_or(&canonical);
+    let literal = pattern
+        .strip_prefix('[')
+        .and_then(|part| part.strip_suffix(']'))
+        .unwrap_or(pattern);
+    if let Ok(ip) = literal.parse::<IpAddr>() {
+        return Ok(ip.to_string());
+    }
+    if pattern.is_empty()
+        || pattern.starts_with('.')
+        || pattern.ends_with('.')
+        || pattern.contains("..")
+        || !pattern.bytes().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || matches!(byte, b'.' | b'-' | b'*' | b'?')
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(pattern.to_owned())
+}
+
+fn pattern_matches(pattern: &str, host: &str) -> bool {
+    let pattern = pattern.as_bytes();
+    let host = host.as_bytes();
+    let (mut part, mut index, mut star, mut retry) = (0, 0, None, 0);
+    while index < host.len() {
+        if part < pattern.len()
+            && (pattern[part] == host[index] || pattern[part] == b'?' && host[index] != b'.')
+        {
+            part += 1;
+            index += 1;
+        } else if part < pattern.len() && pattern[part] == b'*' {
+            star = Some(part);
+            part += 1;
+            retry = index;
+        } else if let Some(previous) = star {
+            retry += 1;
+            index = retry;
+            part = previous + 1;
+        } else {
+            return false;
+        }
+    }
+    pattern[part..].iter().all(|byte| *byte == b'*')
 }
 
 async fn dial(addresses: &[SocketAddr]) -> Result<TcpStream, u16> {
@@ -313,6 +452,10 @@ impl Endpoint {
             Host::Ip(address) => address.to_string(),
             Host::Dns(name) => name.trim_end_matches('.').to_owned(),
         }
+    }
+
+    pub(crate) fn port(&self) -> u16 {
+        self.port
     }
 
     pub(crate) fn check_host(&self, authority: &str) -> Result<(), u16> {
@@ -536,7 +679,7 @@ mod tests {
     fn gateway_settings_and_dns_family_preference() {
         for gateway in ["proxy", "proxy.corp.", "127.0.0.1", "::1"] {
             assert!(
-                Route::new(Some((gateway, 3128)), "system", &[]).is_ok(),
+                Route::new(Some((gateway, 3128)), "system", &[], &[]).is_ok(),
                 "{gateway}"
             );
         }
@@ -551,12 +694,12 @@ mod tests {
             "224.0.0.1",
         ] {
             assert!(
-                Route::new(Some((gateway, 3128)), "system", &[]).is_err(),
+                Route::new(Some((gateway, 3128)), "system", &[], &[]).is_err(),
                 "{gateway}"
             );
         }
-        assert!(Route::new(Some(("proxy", 0)), "system", &[]).is_err());
-        assert!(Route::new(None, "other", &[]).is_err());
+        assert!(Route::new(Some(("proxy", 0)), "system", &[], &[]).is_err());
+        assert!(Route::new(None, "other", &[], &[]).is_err());
 
         for overrides in [
             vec![("host.invalid".to_owned(), "0.0.0.0".to_owned())],
@@ -567,7 +710,7 @@ mod tests {
                 ("HOST.invalid".to_owned(), "127.0.0.2".to_owned()),
             ],
         ] {
-            assert!(Route::new(None, "system", &overrides).is_err());
+            assert!(Route::new(None, "system", &overrides, &[]).is_err());
         }
 
         let a = socket("[2001:4860:4860::8888]:443");
@@ -594,6 +737,7 @@ mod tests {
             None,
             "system",
             &[("service.invalid".into(), "127.0.0.1".into())],
+            &[],
         )
         .unwrap();
         let endpoint =
@@ -601,6 +745,112 @@ mod tests {
                 .unwrap();
         let addresses = route.resolve(&endpoint, |_| true).await.unwrap();
         assert_eq!(addresses, vec![socket("127.0.0.1:9443")]);
+    }
+
+    #[test]
+    fn ordered_upstream_rules_select_first_matching_hostname() {
+        let route = Route::new(
+            None,
+            "system",
+            &[],
+            &[
+                ("private.example".into(), None),
+                ("api?.example".into(), Some(("127.0.0.1".into(), 3128))),
+                ("*".into(), Some(("127.0.0.1".into(), 8081))),
+            ],
+        )
+        .unwrap();
+        let selected = |name| Endpoint::gateway(name, 80).unwrap();
+        assert!(route.gateway_for(&selected("private.example")).is_none());
+        assert_eq!(
+            route.gateway_for(&selected("api1.example")).unwrap().port,
+            3128
+        );
+        assert_eq!(
+            route.gateway_for(&selected("api12.example")).unwrap().port,
+            8081
+        );
+        assert_eq!(
+            route.gateway_for(&selected("other.test")).unwrap().port,
+            8081
+        );
+        assert!(pattern_matches("*.example", "a.b.example"));
+        assert!(!pattern_matches("api?.example", "api.x.example"));
+        assert!(
+            Route::new(
+                Some(("127.0.0.1", 3128)),
+                "system",
+                &[],
+                &[("*".into(), None)]
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn http_dns_override_uses_numeric_connect_through_gateway() {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway = listener.local_addr().unwrap();
+        let service = tokio::spawn(async move {
+            let mut connection = BufReader::new(listener.accept().await.unwrap().0);
+            let request = http::read_request(&mut connection, IDLE_TIMEOUT)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.method, "CONNECT");
+            assert_eq!(request.target, "127.0.0.1:18443");
+            connection
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let route = Route::new(
+            None,
+            "system",
+            &[("mapped.invalid".into(), "127.0.0.1".into())],
+            &[("*".into(), Some(("127.0.0.1".into(), gateway.port())))],
+        )
+        .unwrap();
+        let endpoint = Endpoint::gateway("mapped.invalid", 18443).unwrap();
+        let (address, _, absolute_form) = route
+            .connect_http(&endpoint, socket("127.0.0.1:8080"))
+            .await
+            .unwrap();
+        assert_eq!(address, Some(socket("127.0.0.1:18443")));
+        assert!(!absolute_form);
+        service.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn http_gateway_route_rejects_numeric_self_destination_and_listener_gateway() {
+        let listener = socket("127.0.0.1:8080");
+        let numeric = Endpoint::gateway("127.0.0.1", 8080).unwrap();
+        let route = Route::new(
+            None,
+            "system",
+            &[],
+            &[("*".into(), Some(("127.0.0.1".into(), 3128)))],
+        )
+        .unwrap();
+        assert!(matches!(
+            route.connect_http(&numeric, listener).await,
+            Err(403)
+        ));
+        let remote_only = Endpoint::gateway("remote-only.invalid", 80).unwrap();
+        let route = Route::new(
+            None,
+            "system",
+            &[],
+            &[("*".into(), Some(("127.0.0.1".into(), 8080)))],
+        )
+        .unwrap();
+        assert!(matches!(
+            route.connect_http(&remote_only, listener).await,
+            Err(403)
+        ));
     }
 
     #[tokio::test]
@@ -672,7 +922,7 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let route = Route::new(Some(("127.0.0.1", gateway.port())), "system", &[]).unwrap();
+        let route = Route::new(Some(("127.0.0.1", gateway.port())), "system", &[], &[]).unwrap();
         let endpoint = Endpoint::gateway("127.0.0.1", target_port).unwrap();
         let (connected, _) = route
             .connect(&endpoint, socket("127.0.0.1:0"))

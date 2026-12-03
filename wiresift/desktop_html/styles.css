@@ -377,17 +377,22 @@ summary:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accen
   padding: 10px 12px;
 }
 .network-settings-fields :is(input, select) { min-width: 0; width: 100%; background: var(--bg); }
-.network-settings-fields > p, .network-upstream-fields, .network-dns-overrides { grid-column: 1 / -1; }
-.network-upstream-fields {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) min(30%, 110px);
-  gap: 7px 12px;
-  align-items: start;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-}
-.network-upstream-fields label { display: grid; gap: 4px; min-width: 0; }
-.network-upstream-fields p { grid-column: 1 / -1; }
+.network-settings-fields > p, .network-dns-overrides { grid-column: 1 / -1; }
+.network-rule-help { padding: 8px 12px; }
+.network-rule-dns-help { padding: 0 12px 8px; }
+.network-rule-list { display: grid; max-height: 230px; overflow: auto; padding: 0 12px; }
+.network-rule-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 9px; padding: 6px 0; border-top: 1px solid var(--border); }
+.network-rule-destination { flex: 1 1 135px; min-width: 0; font-weight: 630; overflow-wrap: anywhere; }
+.network-rule-proxy { flex: 1 1 155px; min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
+.network-rule-description { color: var(--muted); }
+.network-rule-editor { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; padding: 10px 12px; border-top: 1px solid var(--border); }
+.network-rule-editor label { display: grid; gap: 4px; min-width: 0; }
+.network-rule-editor .network-rule-gateway[hidden] { display: none; }
+.network-rule-editor input, .network-rule-editor select { width: 100%; min-width: 0; }
+.network-rule-editor .network-rule-description, .network-rule-actions { grid-column: 1 / -1; }
+.network-rule-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+#network-rule-error { padding: 0 12px 10px; }
+#network-rule-error:empty { display: none; }
 .network-dns-overrides { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
 .network-dns-overrides h4 { margin: 0; font-size: 12px; }
 .network-dns-list { display: grid; max-height: 220px; overflow: auto; }

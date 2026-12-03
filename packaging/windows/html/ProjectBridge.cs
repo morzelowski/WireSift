@@ -131,7 +131,7 @@ internal static class ProjectBridge
     internal const int WorkspaceFrameLimit = 9 * 1024 * 1024;
     private const int ScopeSnapshotLimit = 96 * 1024;
     private const int ScopeFrameLimit = 256 * 1024;
-    private const int ListenerSettingsLimit = 8192;
+    private const int ListenerSettingsLimit = 16384;
     private const int EvidenceDocumentLimit = 16 * 1024;
     private const int HarEntryLimit = 200;
     private const int ApiRowLimit = 384;

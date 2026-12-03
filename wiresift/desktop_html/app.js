@@ -75,9 +75,10 @@
   const captureHostPresets = new Set(["127.0.0.1", "::1", "0.0.0.0"]);
   const captureListenerLimit = 8;
   const dnsOverrideLimit = 16;
-  const listenerDocumentLimit = 8192;
+  const upstreamRuleLimit = 16;
+  const listenerDocumentLimit = 16384;
   const defaultListener = Object.freeze({ bindHost: "127.0.0.1", port: 8080 });
-  const defaultNetwork = Object.freeze({ dnsPreference: "system", upstream: null, tlsInspection: false, dnsOverrides: [] });
+  const defaultNetwork = Object.freeze({ dnsPreference: "system", upstream: null, upstreamRules: [], tlsInspection: false, dnsOverrides: [] });
   const networkDnsLabels = new Map([["system", "networkDnsSystem"], ["ipv4", "networkDnsIPv4"], ["ipv6", "networkDnsIPv6"]]);
   const listenerFieldErrors = new Set(["captureInvalidHost", "captureInvalidPort", "captureDuplicatePort"]);
   const captureAddress = /^(\[[0-9a-f:]+\]|[0-9.]+):([1-9]\d{0,4})$/;
@@ -6618,9 +6619,24 @@
     return address;
   }
 
+  function normalizeRoutePattern(value) {
+    if (typeof value !== "string" || !value.length || value.length > 253 || /[^\x00-\x7f]/.test(value)) return null;
+    const pattern = value.toLowerCase().replace(/\.$/, "");
+    const literal = pattern.startsWith("[") && pattern.endsWith("]") ? pattern.slice(1, -1) : pattern;
+    const address = normalizeListenerHost(literal);
+    if (address) return address;
+    return pattern && !pattern.startsWith(".") && !pattern.endsWith(".") && !pattern.includes("..")
+      && /^[a-z0-9.*?-]+$/.test(pattern) ? pattern : null;
+  }
+
+  function effectiveUpstreamRules(network) {
+    return network.upstreamRules?.length ? network.upstreamRules
+      : network.upstream ? [{ destinationHost: "*", proxy: network.upstream, description: "" }] : [];
+  }
+
   function parseNetworkSettings(network) {
     if (!network || !Object.hasOwn(network, "upstream") || !Object.hasOwn(network, "dnsPreference")
-        || Object.keys(network).some(key => !["dnsPreference", "upstream", "tlsInspection", "dnsOverrides"].includes(key))
+        || Object.keys(network).some(key => !["dnsPreference", "upstream", "upstreamRules", "tlsInspection", "dnsOverrides"].includes(key))
         || (Object.hasOwn(network, "tlsInspection") && typeof network.tlsInspection !== "boolean")
         || !networkDnsLabels.has(network.dnsPreference)) return null;
     const tlsInspection = network.tlsInspection === true;
@@ -6644,12 +6660,39 @@
           || port < 1 || port > 65535) return null;
       upstream = { host, port };
     }
-    return { dnsPreference: network.dnsPreference, upstream, tlsInspection, dnsOverrides };
+    const rawRules = network.upstreamRules ?? [];
+    if (!Array.isArray(rawRules) || rawRules.length > upstreamRuleLimit
+        || (Object.hasOwn(network, "upstreamRules") && upstream)) return null;
+    const upstreamRules = [];
+    for (const rawRule of rawRules) {
+      if (!rawRule || Object.keys(rawRule).length !== 3 || !Object.hasOwn(rawRule, "description")
+          || !Object.hasOwn(rawRule, "destinationHost") || !Object.hasOwn(rawRule, "proxy")) return null;
+      const destinationHost = normalizeRoutePattern(rawRule.destinationHost);
+      const description = rawRule.description;
+      if (!destinationHost || typeof description !== "string" || utf8Encoder.encode(description).length > 160
+          || /[\x00-\x1f\x7f]/.test(description)) return null;
+      let proxy = null;
+      if (rawRule.proxy !== null) {
+        const host = normalizeUpstreamHost(rawRule.proxy?.host);
+        const port = rawRule.proxy?.port;
+        if (!host || Object.keys(rawRule.proxy).length !== 2 || !Number.isInteger(port)
+            || port < 1 || port > 65535) return null;
+        proxy = { host, port };
+      }
+      upstreamRules.push({ destinationHost, proxy, description: description.trim() });
+    }
+    return { dnsPreference: network.dnsPreference, upstream,
+      ...(upstream ? {} : { upstreamRules }), tlsInspection, dnsOverrides };
   }
 
   function sameNetwork(left, right) {
-    return left.dnsPreference === right.dnsPreference && left.upstream?.host === right.upstream?.host
-      && left.upstream?.port === right.upstream?.port && left.tlsInspection === right.tlsInspection
+    const leftRules = effectiveUpstreamRules(left);
+    const rightRules = effectiveUpstreamRules(right);
+    return left.dnsPreference === right.dnsPreference && left.tlsInspection === right.tlsInspection
+      && leftRules.length === rightRules.length
+      && leftRules.every((rule, index) => rule.destinationHost === rightRules[index].destinationHost
+        && rule.proxy?.host === rightRules[index].proxy?.host && rule.proxy?.port === rightRules[index].proxy?.port
+        && rule.description === rightRules[index].description)
       && left.dnsOverrides.length === right.dnsOverrides.length
       && left.dnsOverrides.every((rule, index) => rule.hostname === right.dnsOverrides[index].hostname
         && rule.address === right.dnsOverrides[index].address && rule.enabled === right.dnsOverrides[index].enabled);
@@ -6664,7 +6707,7 @@
   function listenerSettingsState() {
     return { baseline: "", autoStart: false, autoPending: false, autoScheduled: false,
       loading: false, saving: false, saved: false, error: "", network: defaultNetwork, networkSaved: false,
-      dnsDrafts: [], dnsEditorIndex: null };
+      dnsDrafts: [], dnsEditorIndex: null, upstreamDrafts: [], upstreamEditorIndex: null };
   }
 
   function parseListenerDocument(document) {
@@ -6779,10 +6822,15 @@
     notice.dataset.error = String(Boolean(error));
   }
 
-  function setNetworkForm({ dnsPreference, upstream, tlsInspection, dnsOverrides }) {
-    $("network-route").value = upstream ? "upstream" : "direct";
-    $("network-upstream-host").value = upstream?.host ?? "";
-    $("network-upstream-port").value = upstream?.port ?? "";
+  function setNetworkForm(network) {
+    const { dnsPreference, tlsInspection, dnsOverrides } = network;
+    listenerSettings.upstreamDrafts = effectiveUpstreamRules(network).map(rule => ({
+      destinationHost: rule.destinationHost, proxy: rule.proxy ? { ...rule.proxy } : null,
+      description: rule.description,
+    }));
+    listenerSettings.upstreamEditorIndex = null;
+    clearUpstreamEditor();
+    $("network-upstream-rules").dataset.signature = "";
     $("network-dns-preference").value = dnsPreference;
     $("network-tls-inspection").checked = tlsInspection === true;
     listenerSettings.dnsDrafts = dnsOverrides.map(rule => ({ ...rule }));
@@ -6795,11 +6843,109 @@
     const dnsPreference = $("network-dns-preference").value;
     const tlsInspection = $("network-tls-inspection").checked;
     const dnsOverrides = listenerSettings.dnsDrafts.map(rule => ({ ...rule }));
-    if ($("network-route").value === "direct") return { dnsPreference, upstream: null, tlsInspection, dnsOverrides };
-    const host = normalizeUpstreamHost($("network-upstream-host").value.trim());
-    const input = $("network-upstream-port");
-    const port = input.validity.valid && input.valueAsNumber > 0 ? input.valueAsNumber : null;
-    return { dnsPreference, upstream: { host, port }, tlsInspection, dnsOverrides };
+    const upstreamRules = listenerSettings.upstreamDrafts.map(rule => ({ ...rule,
+      proxy: rule.proxy ? { ...rule.proxy } : null }));
+    return { dnsPreference, upstream: null, upstreamRules, tlsInspection, dnsOverrides };
+  }
+
+  function clearUpstreamEditor() {
+    $("network-rule-pattern").value = "";
+    $("network-rule-route").value = "upstream";
+    $("network-rule-host").value = "";
+    $("network-rule-port").value = "";
+    $("network-rule-description").value = "";
+  }
+
+  function upstreamEditorPending() {
+    return listenerSettings.upstreamEditorIndex !== null
+      || Boolean($("network-rule-pattern").value.trim() || $("network-rule-host").value.trim()
+        || $("network-rule-port").value.trim() || $("network-rule-description").value.trim());
+  }
+
+  function upstreamEditorError() {
+    if (!upstreamEditorPending()) return "";
+    if (!normalizeRoutePattern($("network-rule-pattern").value.trim())) return "networkRuleInvalidPattern";
+    if ($("network-rule-route").value === "upstream") {
+      if (!normalizeUpstreamHost($("network-rule-host").value.trim())) return "networkInvalidHost";
+      const port = $("network-rule-port");
+      if (!port.validity.valid || !Number.isInteger(port.valueAsNumber)
+          || port.valueAsNumber < 1 || port.valueAsNumber > 65535) return "networkInvalidPort";
+    }
+    const description = $("network-rule-description").value;
+    if (utf8Encoder.encode(description).length > 160 || /[\x00-\x1f\x7f]/.test(description))
+      return "networkRuleInvalidDescription";
+    if (listenerSettings.upstreamEditorIndex === null && listenerSettings.upstreamDrafts.length >= upstreamRuleLimit)
+      return "networkRuleLimit";
+    return "";
+  }
+
+  function renderUpstreamRules(locked) {
+    const list = $("network-upstream-rules");
+    const rules = listenerSettings.upstreamDrafts;
+    const signature = JSON.stringify([state.locale, rules]);
+    if (list.dataset.signature !== signature) {
+      const rows = rules.map((rule, index) => {
+        const row = document.createElement("div");
+        row.className = "network-rule-row";
+        row.dataset.index = String(index);
+        row.setAttribute("role", "listitem");
+        const destination = document.createElement("span");
+        destination.className = "network-rule-destination";
+        destination.textContent = rule.destinationHost;
+        const proxy = document.createElement("span");
+        proxy.className = "network-rule-proxy";
+        proxy.textContent = rule.proxy ? `${rule.proxy.host.includes(":") ? `[${rule.proxy.host}]` : rule.proxy.host}:${rule.proxy.port}` : tr("networkDirect");
+        if (rule.description) {
+          const description = document.createElement("span");
+          description.className = "network-rule-description";
+          description.textContent = rule.description;
+          row.append(destination, proxy, description);
+        } else row.append(destination, proxy);
+        for (const [action, key] of [["edit", "networkDnsEdit"], ["remove", "networkDnsRemove"],
+          ["up", "networkRuleUp"], ["down", "networkRuleDown"]]) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.dataset.upstreamAction = action;
+          button.textContent = tr(key);
+          row.append(button);
+        }
+        return row;
+      });
+      if (!rows.length) {
+        const empty = document.createElement("p");
+        empty.className = "muted";
+        empty.textContent = tr("networkRuleEmpty");
+        rows.push(empty);
+      }
+      list.replaceChildren(...rows);
+      list.dataset.signature = signature;
+    }
+    for (const row of list.querySelectorAll(".network-rule-row")) {
+      const index = Number(row.dataset.index);
+      for (const button of row.querySelectorAll("button")) {
+        button.disabled = locked || button.dataset.upstreamAction === "up" && index === 0
+          || button.dataset.upstreamAction === "down" && index === rules.length - 1;
+      }
+    }
+  }
+
+  function addUpstreamRule() {
+    if ($("network-rule-add").disabled) return;
+    const proxy = $("network-rule-route").value === "direct" ? null : {
+      host: normalizeUpstreamHost($("network-rule-host").value.trim()),
+      port: $("network-rule-port").valueAsNumber,
+    };
+    const rule = { destinationHost: normalizeRoutePattern($("network-rule-pattern").value.trim()),
+      proxy, description: $("network-rule-description").value.trim() };
+    const index = listenerSettings.upstreamEditorIndex;
+    if (index === null) listenerSettings.upstreamDrafts.push(rule);
+    else listenerSettings.upstreamDrafts[index] = rule;
+    listenerSettings.upstreamEditorIndex = null;
+    clearUpstreamEditor();
+    listenerSettings.networkSaved = false;
+    listenerSettings.autoPending = false;
+    syncControls();
+    $("network-rule-pattern").focus();
   }
 
   function dnsEditorError() {
@@ -6885,15 +7031,29 @@
   function syncNetworkSettings(locked) {
     const { baseline, network, loading, saving, networkSaved, error } = listenerSettings;
     const draft = networkDraft();
-    const upstream = draft.upstream;
-    const invalidHost = Boolean(upstream && !upstream.host);
-    const invalidPort = Boolean(upstream && !upstream.port);
     const dirty = !sameNetwork(draft, network);
+    const pendingUpstreamEditor = upstreamEditorPending();
+    const upstreamError = upstreamEditorError();
     const pendingDnsEditor = listenerSettings.dnsEditorIndex !== null
       || Boolean($("network-dns-hostname").value.trim() || $("network-dns-address").value.trim());
     const ruleError = dnsEditorError();
-    $("network-upstream-fields").hidden = !upstream;
-    $("network-route").disabled = $("network-dns-preference").disabled = locked;
+    $("network-dns-preference").disabled = locked;
+    renderUpstreamRules(locked);
+    const proxyFields = $("network-rule-route").value === "upstream";
+    for (const field of document.querySelectorAll(".network-rule-gateway")) field.hidden = !proxyFields;
+    for (const id of ["network-rule-pattern", "network-rule-route", "network-rule-description"])
+      $(id).disabled = locked;
+    $("network-rule-host").disabled = $("network-rule-port").disabled = locked || !proxyFields;
+    const addUpstream = $("network-rule-add");
+    addUpstream.disabled = locked || !pendingUpstreamEditor || Boolean(upstreamError);
+    addUpstream.textContent = tr(listenerSettings.upstreamEditorIndex === null ? "networkRuleAdd" : "networkRuleUpdate");
+    $("network-rule-cancel").hidden = !pendingUpstreamEditor;
+    $("network-rule-cancel").disabled = locked;
+    $("network-rule-error").textContent = upstreamError ? tr(upstreamError) : "";
+    $("network-rule-pattern").setAttribute("aria-invalid", String(upstreamError === "networkRuleInvalidPattern"));
+    $("network-rule-host").setAttribute("aria-invalid", String(upstreamError === "networkInvalidHost"));
+    $("network-rule-port").setAttribute("aria-invalid", String(upstreamError === "networkInvalidPort"));
+    $("network-rule-description").setAttribute("aria-invalid", String(upstreamError === "networkRuleInvalidDescription"));
     $("network-dns-hostname").disabled = $("network-dns-address").disabled = locked;
     renderDnsOverrides(locked);
     const addRule = $("network-dns-add");
@@ -6907,19 +7067,14 @@
     $("network-dns-address").setAttribute("aria-invalid", String(ruleError === "networkDnsInvalidAddress"));
     $("network-dns-error").textContent = ruleError ? tr(ruleError) : "";
     $("network-tls-inspection").disabled = locked;
-    $("network-upstream-host").disabled = $("network-upstream-port").disabled = locked || !upstream;
-    $("network-upstream-host").setAttribute("aria-invalid", String(invalidHost));
-    $("network-upstream-port").setAttribute("aria-invalid", String(invalidPort));
-    $("network-host-error").hidden = !invalidHost;
-    $("network-port-error").hidden = !invalidPort;
-    $("network-save").disabled = locked || !dirty || invalidHost || invalidPort || pendingDnsEditor;
+    $("network-save").disabled = locked || !dirty || pendingUpstreamEditor || pendingDnsEditor;
     const retry = $("network-retry");
     retry.hidden = Boolean(baseline) || !error;
     retry.disabled = loading || state.projectAction !== null || !state.project;
     const status = $("network-settings-status");
     const text = error ? tr(error) : !state.project ? tr("openPrompt") : loading ? tr("networkLoading")
       : saving ? tr("networkSaving") : captureLocked() ? tr("networkCaptureLocked")
-        : pendingDnsEditor ? tr("networkDnsFinishEdit")
+        : pendingUpstreamEditor ? tr("networkRuleFinishEdit") : pendingDnsEditor ? tr("networkDnsFinishEdit")
           : dirty ? tr("networkUnsaved") : networkSaved ? tr("networkSaved") : "";
     if (status.textContent !== text) status.textContent = text;
     status.dataset.error = String(Boolean(error));
@@ -6927,8 +7082,8 @@
     const applied = $("network-settings-applied");
     applied.hidden = !baseline || !dirty;
     if (!applied.hidden) {
-      const { host, port } = network.upstream ?? {};
-      const route = host ? `${host.includes(":") ? `[${host}]` : host}:${port}` : tr("networkDirect");
+      const count = effectiveUpstreamRules(network).length;
+      const route = count ? tr("networkRuleCount", { count }) : tr("networkDirect");
       applied.textContent = tr("networkSavedRoute", { route, dns: tr(networkDnsLabels.get(network.dnsPreference)) });
     }
     syncCaControls(locked);
@@ -8176,7 +8331,7 @@
 
   function focusSettings() {
     const control = settings.category === "appearance" ? $("settings-theme")
-      : settings.category === "network" ? ($("network-route").disabled ? $("settings-network-nav") : $("network-route"))
+      : settings.category === "network" ? ($("network-rule-pattern").disabled ? $("settings-network-nav") : $("network-rule-pattern"))
       : $("capture-host").disabled || settings.editorIndex === null ? $("settings-listeners-nav") : $("capture-host");
     (control.hidden ? $("settings-nav-search") : control).focus();
   }
@@ -8748,6 +8903,59 @@
       listenerSettings.autoPending = false;
       if (listenerSettings.baseline) listenerSettings.error = "";
       syncCaptureControls();
+    });
+    $("network-rule-route").addEventListener("change", () => syncControls());
+    $("network-rule-add").addEventListener("click", addUpstreamRule);
+    $("network-rule-cancel").addEventListener("click", () => {
+      listenerSettings.upstreamEditorIndex = null;
+      clearUpstreamEditor();
+      syncControls();
+      $("network-rule-pattern").focus();
+    });
+    for (const id of ["network-rule-pattern", "network-rule-host", "network-rule-port", "network-rule-description"]) {
+      $(id).addEventListener("keydown", event => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          addUpstreamRule();
+        }
+      });
+    }
+    $("network-upstream-rules").addEventListener("click", event => {
+      const button = event.target.closest("button[data-upstream-action]");
+      if (!button || button.disabled) return;
+      const index = Number(button.closest(".network-rule-row").dataset.index);
+      const rules = listenerSettings.upstreamDrafts;
+      const rule = rules[index];
+      if (!rule) return;
+      const action = button.dataset.upstreamAction;
+      if (action === "edit") {
+        listenerSettings.upstreamEditorIndex = index;
+        $("network-rule-pattern").value = rule.destinationHost;
+        $("network-rule-route").value = rule.proxy ? "upstream" : "direct";
+        $("network-rule-host").value = rule.proxy?.host ?? "";
+        $("network-rule-port").value = rule.proxy?.port ?? "";
+        $("network-rule-description").value = rule.description;
+        syncControls();
+        $("network-rule-pattern").focus();
+        return;
+      }
+      if (action === "remove") {
+        rules.splice(index, 1);
+        if (listenerSettings.upstreamEditorIndex === index) {
+          listenerSettings.upstreamEditorIndex = null;
+          clearUpstreamEditor();
+        } else if (listenerSettings.upstreamEditorIndex > index) listenerSettings.upstreamEditorIndex--;
+      } else {
+        const other = index + (action === "up" ? -1 : 1);
+        if (other < 0 || other >= rules.length) return;
+        [rules[index], rules[other]] = [rules[other], rules[index]];
+        if (listenerSettings.upstreamEditorIndex === index) listenerSettings.upstreamEditorIndex = other;
+        else if (listenerSettings.upstreamEditorIndex === other) listenerSettings.upstreamEditorIndex = index;
+      }
+      listenerSettings.networkSaved = false;
+      listenerSettings.autoPending = false;
+      syncControls();
+      $("network-upstream-rules").querySelector("button[data-upstream-action]")?.focus();
     });
     $("network-dns-add").addEventListener("click", addDnsOverride);
     $("network-dns-cancel").addEventListener("click", () => {

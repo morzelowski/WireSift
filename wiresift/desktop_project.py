@@ -27,7 +27,7 @@ from .ca_store import ca_status, ensure_ca
 from .diagnostics import DiagnosticLog, MAX_EVENTS, diagnostics_path
 from .har_import import HAR_ENTRY_LIMIT, HAR_SOURCE_PATH_BYTES, HarInvalid, HarLimit, HarSourceChanged, read_har
 from .http_evidence import evidence_document, har_evidence_document
-from .listener_settings import DnsOverride, InvalidListenerSettings, NetworkSettings, _upstream_host, listener_network_settings
+from .listener_settings import DnsOverride, InvalidListenerSettings, NetworkSettings, _upstream_host, listener_network_settings, selected_upstream
 from .message_preview import inline_http_message_text, visible_text
 from .message_search import parse_search_request, search_messages
 from .model import Annotation, HttpExchangePreview, HttpMessagePreview, SavedHistoryFilter
@@ -1469,6 +1469,14 @@ def _replay_authority(scheme: str, host: str, port: int) -> str:
     return named_host if port == (443 if scheme == "https" else 80) else f"{named_host}:{port}"
 
 
+def _is_numeric_host(host: str) -> bool:
+    try:
+        ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 def _replay_headers(
     supplied: object, content_type: str, scheme: str, host: str, port: int, method: str, body: bytes,
 ) -> tuple[tuple[str, str], ...] | None:
@@ -1580,20 +1588,27 @@ def _send_replay(
     deadline = started + _REPLAY_TIMEOUT
     use_gateway = False
     try:
-        destinations = _replay_addresses(host, port, network.dns_preference, network.dns_overrides)
-        use_gateway = network.upstream is not None
+        gateway_route = selected_upstream(network, host)
+        use_gateway = gateway_route is not None
+        pinned_override = any(rule.enabled and rule.hostname == host.lower().removesuffix(".")
+                              for rule in network.dns_overrides)
+        needs_local_destination = not use_gateway or scheme == "https" or pinned_override
+        destinations = (_replay_addresses(host, port, network.dns_preference, network.dns_overrides)
+                        if needs_local_destination else [])
         if use_gateway:
-            gateways = _replay_addresses(*network.upstream, network.dns_preference, network.dns_overrides)
+            gateways = _replay_addresses(*gateway_route, network.dns_preference, network.dns_overrides)
+            if not destinations and (host == "localhost" or _is_numeric_host(host)):
+                destinations = _replay_addresses(host, port, network.dns_preference, network.dns_overrides)
             if any(candidate[3] == gateway[3] and candidate[2][1] == gateway[2][1]
                    for candidate in destinations for gateway in gateways):
                 return {"ok": False, "error": "replay_invalid_destination"}
         route_addresses = gateways if use_gateway else destinations
-        connect_host, connect_port = route_addresses[0][3], network.upstream[1] if use_gateway else port
-        attempts = destinations if use_gateway else destinations[:1]
+        connect_host, connect_port = route_addresses[0][3], gateway_route[1] if use_gateway else port
+        attempts = destinations if use_gateway and scheme == "https" else (destinations[:1] or [None])
         for index, destination in enumerate(attempts):
             try:
                 with closing(HTTPConnection(connect_host, connect_port, timeout=_REPLAY_TIMEOUT)) as connection:
-                    if use_gateway:
+                    if use_gateway and (scheme == "https" or pinned_override):
                         numeric = destination[3]
                         authority = f"[{numeric}]:{port}" if ":" in numeric else f"{numeric}:{port}"
                         connection.set_tunnel(numeric, port, headers={"Host": authority})
@@ -1612,12 +1627,17 @@ def _send_replay(
                     timer = Timer(remaining, _interrupt_http, (watch,))
                     timer.start()
                     try:
-                        connection.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+                        request_target = path
+                        if use_gateway and scheme == "http" and not pinned_override:
+                            request_target = f"http://{_replay_authority(scheme, host, port)}{path}"
+                        connection.putrequest(method, request_target, skip_host=True, skip_accept_encoding=True)
                         for name, value in headers:
                             connection.putheader(name, value)
                         connection.endheaders(body if body else None)
                         with closing(connection.getresponse()) as response:
                             status = response.status
+                            if use_gateway and status == 407:
+                                return {"ok": False, "error": "replay_upstream_failed"}
                             if not 100 <= status <= 599:
                                 raise HTTPException
                             response_reason = response.reason

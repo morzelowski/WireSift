@@ -51,6 +51,8 @@ class NativeProxy:
                 raise NativeProxyUnavailable("The installed Rust engine does not support TLS inspection.")
             if self._active_dns_overrides and not getattr(Listener, "SUPPORTS_DNS_OVERRIDES", False):
                 raise NativeProxyUnavailable("The installed Rust engine does not support DNS overrides.")
+            if network.upstream_rules and not getattr(Listener, "SUPPORTS_UPSTREAM_RULES", False):
+                raise NativeProxyUnavailable("The installed Rust engine does not support ordered upstream rules.")
             if callable(desktop_listener):
                 self._request_listener = desktop_listener
             elif ip_address(self._bind_host).is_loopback:
@@ -103,6 +105,10 @@ class NativeProxy:
                 options = {"upstream_host": host, "upstream_port": port, "dns_preference": self._network.dns_preference}
                 if self._active_dns_overrides:
                     options["dns_overrides"] = list(self._active_dns_overrides)
+                if self._network.upstream_rules:
+                    options["upstream_rules"] = [
+                        (rule.destination_host, rule.proxy) for rule in self._network.upstream_rules
+                    ]
                 if self._network.tls_inspection:
                     options.update(inspect_tls=True, ca_directory=self._ca_directory)
                 return self._request_listener(self._port, self._bind_host, **options)
