@@ -6187,6 +6187,7 @@
   }
 
   function activityEventTitle(row) {
+    if (row.detail?.reason) return tr(`diag_reason_${row.detail.reason}`) || row.detail.reason;
     return tr(`diag_event_${row.event}`);
   }
 
@@ -6224,11 +6225,14 @@
     if (start && start !== row) fields.push(["activitySessionStarted", start.timeUtc]);
     if (stop && stop !== row) fields.push(["activitySessionStopped", stop.timeUtc]);
 
+    const failureContext = row.detail ? [row.detail.host, row.detail.stage
+      ? tr(`diag_stage_${row.detail.stage}`) || row.detail.stage : ""].filter(Boolean).join(" · ") : "";
     panel.replaceChildren(
       node("h3", activityEventTitle(row), "activity-detail-summary"),
-      node("p", tr(`diag_detail_${row.event}`), "activity-detail-description"),
+      node("p", failureContext || tr(`diag_detail_${row.event}`), "activity-detail-description"),
     );
-    const check = tr(`diag_check_${row.event}`);
+    const check = row.detail?.reason ? tr(`diag_check_reason_${row.detail.reason}`)
+      : tr(`diag_check_${row.event}`);
     if (check) {
       const next = node("section", "", "activity-next-check");
       next.append(node("h4", tr("activityNextCheck")), node("p", check));
